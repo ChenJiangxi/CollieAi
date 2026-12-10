@@ -1,0 +1,19 @@
+# 私有化部署：docker compose up -d --build
+# 密钥不写进文件：从宿主机环境变量透传（比如 secret exec ... -- docker compose up -d --build）
+services:
+  collie:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HTTP_HOST: 0.0.0.0
+      FEISHU_APP_ID: ${FEISHU_APP_ID:?}
+      FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:?}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      VISION_API_KEY: ${VISION_API_KEY:-}
+      ALARM_TOKEN: ${ALARM_TOKEN:-}
+    volumes:
+      - ./data:/app/data
+    ports:
+      - "127.0.0.1:8790:8790"

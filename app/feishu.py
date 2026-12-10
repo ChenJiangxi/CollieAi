@@ -1,0 +1,247 @@
+"""飞书开放平台的 REST 调用（异步、只写用到的接口）。收消息和卡片回调走 SDK 的长连接，见 events.py。"""
+
+import json
+import logging
+import time
+
+import httpx
+
+from .config import get_settings
+
+log = logging.getLogger(__name__)
+
+_client: httpx.AsyncClient | None = None
+_token: dict = {"value": "", "expires": 0.0}
+TOKEN_ERRORS = {99991661, 99991663, 99991664, 99991665, 99991668}
+
+
+class FeishuError(Exception):
+    def __init__(self, code: int, msg: str, path: str = ""):
+        super().__init__(f"飞书接口 {path} 出错 {code}: {msg}")
+        self.code = code
+
+
+def client() -> httpx.AsyncClient:
+    global _client
+    if _client is None:
+        _client = httpx.AsyncClient(base_url=get_settings().feishu_domain.rstrip("/"),
+                                    timeout=httpx.Timeout(20.0, connect=10.0))
+    return _client
+
+
+async def close() -> None:
+    global _client
+    if _client is not None:
+        await _client.aclose()
+        _client = None
+
+
+async def token(force: bool = False) -> str:
+    if not force and _token["value"] and _token["expires"] > time.time() + 120:
+        return _token["value"]
+    s = get_settings()
+    try:
+        r = await client().post("/open-apis/auth/v3/tenant_access_token/internal",
+                                json={"app_id": s.feishu_app_id, "app_secret": s.feishu_app_secret})
+        data = r.json()
+    except (httpx.HTTPError, ValueError) as e:
+        raise FeishuError(-1, f"{e.__class__.__name__}: {e}", "tenant_access_token") from e
+    if data.get("code") != 0:
+        raise FeishuError(data.get("code", -1), data.get("msg", ""), "tenant_access_token")
+    _token["value"] = data["tenant_access_token"]
+    _token["expires"] = time.time() + int(data.get("expire", 7200))
+    return _token["value"]
+
+
+async def call(method: str, path: str, params: dict | None = None, body: dict | None = None) -> dict:
+    for attempt in range(2):
+        t = await token(force=attempt > 0)
+        try:
+            r = await client().request(method, path, params=params, json=body,
+                                       headers={"Authorization": f"Bearer {t}"})
+        except httpx.HTTPError as e:  # 连不上、超时：统一成 FeishuError，调用方只需要接这一种
+            raise FeishuError(-1, f"{e.__class__.__name__}: {e}", path) from e
+        try:
+            data = r.json()
+        except ValueError:
+            raise FeishuError(r.status_code, r.text[:300], path)
+        code = data.get("code", 0)
+        if code in TOKEN_ERRORS and attempt == 0:
+            continue
+        if code != 0:
+            raise FeishuError(code, data.get("msg", ""), path)
+        return data.get("data") or {}
+    raise FeishuError(-1, "token 刷新后仍失败", path)
+
+
+# ---------- 机器人自己 ----------
+
+async def bot_info() -> dict:
+    t = await token()
+    try:
+        r = await client().get("/open-apis/bot/v3/info", headers={"Authorization": f"Bearer {t}"})
+        data = r.json()
+    except (httpx.HTTPError, ValueError) as e:
+        raise FeishuError(-1, f"{e.__class__.__name__}: {e}", "bot/v3/info") from e
+    if data.get("code") != 0:
+        raise FeishuError(data.get("code", -1), data.get("msg", ""), "bot/v3/info")
+    return data.get("bot") or {}
+
+
+# ---------- 消息 ----------
+
+def at(open_id: str) -> str:
+    """文本消息里的 @。"""
+    return f'<at user_id="{open_id}"></at>' if open_id else ""
+
+
+def card_at(open_id: str) -> str:
+    """卡片 lark_md 里的 @。"""
+    return f"<at id={open_id}></at>" if open_id else "未定"
+
+
+async def send_text(chat_id: str, text: str) -> str:
+    d = await call("POST", "/open-apis/im/v1/messages", {"receive_id_type": "chat_id"},
+                   {"receive_id": chat_id, "msg_type": "text", "content": json.dumps({"text": text}, ensure_ascii=False)})
+    return d.get("message_id", "")
+
+
+async def reply_text(message_id: str, text: str) -> str:
+    d = await call("POST", f"/open-apis/im/v1/messages/{message_id}/reply", None,
+                   {"msg_type": "text", "content": json.dumps({"text": text}, ensure_ascii=False)})
+    return d.get("message_id", "")
+
+
+async def send_card(chat_id: str, card: dict) -> str:
+    d = await call("POST", "/open-apis/im/v1/messages", {"receive_id_type": "chat_id"},
+                   {"receive_id": chat_id, "msg_type": "interactive", "content": json.dumps(card, ensure_ascii=False)})
+    return d.get("message_id", "")
+
+
+async def reply_card(message_id: str, card: dict) -> str:
+    d = await call("POST", f"/open-apis/im/v1/messages/{message_id}/reply", None,
+                   {"msg_type": "interactive", "content": json.dumps(card, ensure_ascii=False)})
+    return d.get("message_id", "")
+
+
+async def patch_card(message_id: str, card: dict) -> None:
+    """更新机器人发出的卡片（卡片 config 里要有 update_multi=true，所有人看到的都会变）。"""
+    await call("PATCH", f"/open-apis/im/v1/messages/{message_id}", None,
+               {"content": json.dumps(card, ensure_ascii=False)})
+
+
+async def download_resource(message_id: str, file_key: str, kind: str = "image",
+                            max_bytes: int = 8 * 1024 * 1024) -> tuple[bytes, str]:
+    """下载消息里的图片或文件，返回（内容, MIME）。太大或出错返回 (b"", "")。"""
+    try:
+        t = await token()
+    except FeishuError as e:
+        log.warning("下载 %s 前取 token 失败：%s", file_key, e)
+        return b"", ""
+    try:
+        async with client().stream("GET", f"/open-apis/im/v1/messages/{message_id}/resources/{file_key}",
+                                   params={"type": kind}, headers={"Authorization": f"Bearer {t}"}) as r:
+            mime = r.headers.get("content-type", "").split(";")[0]
+            if r.status_code != 200 or mime.startswith("application/json"):
+                log.warning("下载 %s 失败：HTTP %s %s", file_key, r.status_code, (await r.aread())[:200])
+                return b"", ""
+            buf = bytearray()
+            async for chunk in r.aiter_bytes():
+                buf.extend(chunk)
+                if len(buf) > max_bytes:
+                    log.info("图片超过 %s 字节，不看", max_bytes)
+                    return b"", ""
+            return bytes(buf), mime or "image/jpeg"
+    except httpx.HTTPError as e:
+        log.warning("下载 %s 出错：%s", file_key, e)
+        return b"", ""
+
+
+# ---------- 妙记 ----------
+
+async def minute_artifacts(minute_token: str) -> dict:
+    """妙记的 AI 产物：summary、minute_todos、minute_chapters、keywords。"""
+    return await call("GET", f"/open-apis/minutes/v1/minutes/{minute_token}/artifacts")
+
+
+async def minute_transcript(minute_token: str) -> str:
+    """妙记逐字稿（纯文本，带说话人和时间）。成功时接口直接返回文件内容，出错时返回 JSON。"""
+    t = await token()
+    try:
+        r = await client().get(f"/open-apis/minutes/v1/minutes/{minute_token}/transcript",
+                               params={"need_speaker": "true", "need_timestamp": "true", "file_format": "txt"},
+                               headers={"Authorization": f"Bearer {t}"})
+        if r.headers.get("content-type", "").startswith("application/json"):
+            data = r.json()
+            raise FeishuError(data.get("code", -1), data.get("msg", ""), "minutes transcript")
+    except (httpx.HTTPError, ValueError) as e:
+        raise FeishuError(-1, f"{e.__class__.__name__}: {e}", "minutes transcript") from e
+    if r.status_code != 200:
+        raise FeishuError(r.status_code, r.text[:200], "minutes transcript")
+    return r.content.decode("utf-8", "replace")
+
+
+async def minute_info(minute_token: str) -> dict:
+    d = await call("GET", f"/open-apis/minutes/v1/minutes/{minute_token}", {"user_id_type": "open_id"})
+    return d.get("minute") or {}
+
+
+# ---------- 群 ----------
+
+async def chat_info(chat_id: str) -> dict:
+    return await call("GET", f"/open-apis/im/v1/chats/{chat_id}", {"user_id_type": "open_id"})
+
+
+async def chat_members(chat_id: str) -> list[dict]:
+    items: list[dict] = []
+    page = ""
+    for _ in range(50):
+        params = {"member_id_type": "open_id", "page_size": 100}
+        if page:
+            params["page_token"] = page
+        d = await call("GET", f"/open-apis/im/v1/chats/{chat_id}/members", params)
+        items.extend(d.get("items") or [])
+        if not d.get("has_more"):
+            break
+        page = d.get("page_token", "")
+    return items
+
+
+# ---------- 多维表 ----------
+
+async def bitable_create_app(name: str) -> dict:
+    d = await call("POST", "/open-apis/bitable/v1/apps", None, {"name": name})
+    return d.get("app") or {}
+
+
+async def bitable_list_tables(app_token: str) -> list[dict]:
+    d = await call("GET", f"/open-apis/bitable/v1/apps/{app_token}/tables", {"page_size": 100})
+    return d.get("items") or []
+
+
+async def bitable_create_table(app_token: str, name: str, fields: list[dict]) -> str:
+    d = await call("POST", f"/open-apis/bitable/v1/apps/{app_token}/tables", None,
+                   {"table": {"name": name, "default_view_name": "全部", "fields": fields}})
+    return d.get("table_id", "")
+
+
+async def bitable_delete_table(app_token: str, table_id: str) -> None:
+    await call("DELETE", f"/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}")
+
+
+async def bitable_create_record(app_token: str, table_id: str, fields: dict) -> str:
+    d = await call("POST", f"/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records",
+                   {"user_id_type": "open_id"}, {"fields": fields})
+    return (d.get("record") or {}).get("record_id", "")
+
+
+async def bitable_update_record(app_token: str, table_id: str, record_id: str, fields: dict) -> None:
+    await call("PUT", f"/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/{record_id}",
+               {"user_id_type": "open_id"}, {"fields": fields})
+
+
+async def grant(token_: str, doc_type: str, open_id: str, perm: str) -> None:
+    """给某人开云文档权限（perm: view / edit / full_access）。"""
+    await call("POST", f"/open-apis/drive/v1/permissions/{token_}/members",
+               {"type": doc_type, "need_notification": "false"},
+               {"member_type": "openid", "member_id": open_id, "perm": perm})

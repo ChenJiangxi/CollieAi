@@ -1,0 +1,339 @@
+"""飞书长连接：收消息、收卡片按钮回调、机器人进群。
+
+SDK 的长连接跑在单独的线程里（它有自己的事件循环），这里的回调是同步函数：
+收到事件就转交给主线程的事件循环处理，自己马上返回。卡片按钮要在 3 秒内回应，
+最多等 2.5 秒拿到新卡片；来不及就先回一个提示，处理完再改卡片。
+"""
+
+import asyncio
+import json
+import logging
+import threading
+from concurrent.futures import TimeoutError as FutureTimeout
+
+import lark_oapi as lark
+from lark_oapi.api.im.v1 import P2ImChatMemberBotAddedV1, P2ImMessageReceiveV1
+from lark_oapi.event.callback.model.p2_card_action_trigger import (
+    CallBackCard, CallBackToast, P2CardActionTrigger, P2CardActionTriggerResponse)
+
+from . import assistant, cards, db, extractor, feishu, llm, minutes, people, tickets
+from . import timeutil as tu
+from .config import get_settings
+
+log = logging.getLogger(__name__)
+
+MAIN_LOOP: asyncio.AbstractEventLoop | None = None
+BOT_OPEN_ID = ""
+
+
+def _to_dict(obj) -> dict:
+    return json.loads(lark.JSON.marshal(obj) or "{}")
+
+
+# ---------- 消息内容转文字 ----------
+
+def _flatten(node, out: list[str]) -> None:
+    if isinstance(node, dict):
+        tag = node.get("tag")
+        if tag == "at":
+            out.append("@" + (node.get("user_name") or node.get("user_id") or ""))
+            return
+        if tag == "img":
+            out.append("[图片]")
+            return
+        for k in ("text", "content", "title"):
+            v = node.get(k)
+            if isinstance(v, str):
+                out.append(v)
+            elif v is not None:
+                _flatten(v, out)
+        for k, v in node.items():
+            if k not in ("text", "content", "title") and isinstance(v, (dict, list)):
+                _flatten(v, out)
+    elif isinstance(node, list):
+        for x in node:
+            _flatten(x, out)
+
+
+def message_text(msg_type: str, content: str, mentions: list[dict]) -> str:
+    try:
+        c = json.loads(content or "{}")
+    except ValueError:
+        return content or ""
+    if msg_type == "text":
+        text = c.get("text", "")
+        for m in mentions:
+            text = text.replace(m.get("key", "\0"), "@" + (m.get("name") or ""))
+        return text.strip()
+    if msg_type == "post":
+        body = c if "content" in c else next((v for v in c.values() if isinstance(v, dict)), {})
+        out: list[str] = []
+        if body.get("title"):
+            out.append(body["title"])
+        for para in body.get("content") or []:
+            line: list[str] = []
+            _flatten(para, line)
+            out.append("".join(line))
+        text = "\n".join(x for x in out if x)
+        for m in mentions:
+            text = text.replace(m.get("key", "\0"), "@" + (m.get("name") or ""))
+        return text.strip()
+    simple = {"image": "[图片]", "audio": "[语音]", "media": "[视频]", "sticker": "[表情]",
+              "merge_forward": "[合并转发的聊天记录]", "share_chat": "[分享的群]", "share_user": "[名片]"}
+    if msg_type in simple:
+        return simple[msg_type]
+    if msg_type == "file":
+        return f"[文件 {c.get('file_name', '')}]"
+    out = []
+    _flatten(c, out)  # 其他机器人发的卡片（比如设备告警）等：把文字都抽出来
+    return " ".join(x.strip() for x in out if x and x.strip())[:2000] or f"[{msg_type}]"
+
+
+def image_keys(msg_type: str, content: str) -> list[str]:
+    try:
+        c = json.loads(content or "{}")
+    except ValueError:
+        return []
+    if msg_type == "image":
+        return [c["image_key"]] if c.get("image_key") else []
+    keys: list[str] = []
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            if node.get("tag") == "img" and node.get("image_key"):
+                keys.append(node["image_key"])
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for x in node:
+                walk(x)
+
+    if msg_type == "post":
+        walk(c)
+    return keys[:3]
+
+
+async def describe_images(message_id: str, msg_type: str, content: str, text: str) -> str:
+    """配了看图模型时，把文字里的「[图片]」换成「[图片：描述]」。"""
+    keys = image_keys(msg_type, content)
+    if not keys or not llm.vision_enabled():
+        return text
+    for key in keys:
+        data, mime = await feishu.download_resource(message_id, key, "image")
+        desc = await llm.describe_image(data, mime) if data else ""
+        if desc:
+            text = text.replace("[图片]", f"[图片：{desc}]", 1) if "[图片]" in text else f"{text} [图片：{desc}]"
+    return text
+
+
+# ---------- 处理（在主事件循环里跑） ----------
+
+async def on_message(ev: dict) -> None:
+    msg = ev.get("message") or {}
+    sender = ev.get("sender") or {}
+    message_id = msg.get("message_id") or ""
+    chat_id = msg.get("chat_id") or ""
+    chat_type = msg.get("chat_type") or "group"
+    if not message_id or not chat_id:
+        return
+    mentions = msg.get("mentions") or []
+    sender_open_id = ((sender.get("sender_id") or {}).get("open_id")) or ""
+    sender_type = sender.get("sender_type") or "user"
+    mentions_bot = any(((m.get("id") or {}).get("open_id")) == BOT_OPEN_ID for m in mentions) if BOT_OPEN_ID else False
+    text = message_text(msg.get("message_type") or "text", msg.get("content") or "", mentions)
+    created = int(int(msg.get("create_time") or 0) / 1000) or tu.now()
+
+    exists = await db.fetchone("SELECT id FROM messages WHERE message_id=?", (message_id,))
+    if exists:  # 飞书可能重推
+        return
+    rid = await db.insert_ignore(
+        "INSERT OR IGNORE INTO messages(message_id, chat_id, chat_type, sender_open_id, sender_type, msg_type, text,"
+        " parent_id, root_id, mentions_bot, processed, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (message_id, chat_id, chat_type, sender_open_id, sender_type, msg.get("message_type") or "", text,
+         msg.get("parent_id") or "", msg.get("root_id") or "", 1 if mentions_bot else 0,
+         1 if (mentions_bot or chat_type == "p2p") else 0, created))
+    if not rid:
+        return
+
+    described = await describe_images(message_id, msg.get("message_type") or "", msg.get("content") or "", text)
+    if described != text:
+        text = described
+        await db.execute("UPDATE messages SET text=? WHERE id=?", (text, rid))
+
+    others: dict[str, str] = {}
+    for m in mentions:
+        oid = (m.get("id") or {}).get("open_id") or ""
+        if oid and oid != BOT_OPEN_ID:
+            others[m.get("name") or oid] = oid
+            if chat_type != "p2p":
+                await people.remember_name(chat_id, oid, m.get("name") or "")
+
+    if chat_type != "p2p":
+        chat = await people.ensure_chat(chat_id)
+        known = await db.fetchone("SELECT 1 FROM members WHERE chat_id=? AND open_id=?", (chat_id, sender_open_id))
+        if sender_type == "user" and not known and tu.now() - (chat or {}).get("members_synced_at", 0) > 300:
+            await people.ensure_chat(chat_id, force=True)  # 新进群的人，刷新一下名字
+        if sender_type == "user" and sender_open_id:  # 读不到成员列表时，至少记下发过言的人在这个群（权限判断要用）
+            await db.execute("INSERT OR IGNORE INTO members(chat_id, open_id, name, updated_at) VALUES(?,?,?,?)",
+                             (chat_id, sender_open_id, "", tu.now()))
+        if await minutes.handle(chat_id, message_id, text, sender_open_id):  # 妙记链接：整理会上的待办
+            await db.execute("UPDATE messages SET processed=1 WHERE id=?", (rid,))
+            return
+
+    if mentions_bot or chat_type == "p2p":
+        row = await db.fetchone("SELECT * FROM messages WHERE id=?", (rid,))
+        await assistant.handle(row, others)
+    else:
+        extractor.schedule(chat_id)
+
+
+async def on_bot_added(ev: dict) -> None:
+    chat_id = ev.get("chat_id") or ""
+    if not chat_id:
+        return
+    await people.ensure_chat(chat_id, force=True)
+    try:
+        await feishu.send_card(chat_id, cards.welcome_card(get_settings().bot_name))
+    except feishu.FeishuError as e:
+        log.warning("发欢迎卡片失败：%s", e)
+
+
+async def on_card_action(value: dict, operator: str) -> tuple[str, str, dict | None]:
+    """返回（提示文字, 提示类型 success/info/error, 新卡片或 None）。"""
+    action = value.get("a")
+    try:
+        tid = int(value.get("t") or 0)
+    except ValueError:
+        return "按钮数据不对", "error", None
+    if action == "confirm":
+        ok, msg = await tickets.confirm(tid, operator)
+    elif action == "drop":
+        ok, msg = await tickets.drop(tid, operator)
+    elif action == "resolve":
+        ok, msg = await tickets.resolve(tid, operator)
+    elif action == "snooze1h":
+        t = await tickets.get(tid)
+        base = max(tu.now(), (t or {}).get("due_at") or 0)
+        ok, msg = await tickets.snooze(tid, base + 3600, operator)
+    elif action == "snooze_morning":
+        ok, msg = await tickets.snooze(tid, tu.next_morning(9), operator)
+    elif action == "accept":
+        ok, msg = await tickets.accept(tid, operator)
+    elif action == "reject":
+        ok, msg = await tickets.reject(tid, operator)
+    elif action == "undo":
+        ok, msg = await tickets.undo(int(value.get("e") or 0), operator)
+        if ok:
+            return msg, "success", cards.plain_card(f"<font color='grey'>#{tid} 这次改动已撤销</font>")
+        return msg, "error", None
+    else:
+        return "不认识的按钮", "error", None
+    # 工单卡片已经由 tickets.refresh 用接口更新过，这里只回提示，不再回卡片（免得互相覆盖）
+    return msg, "success" if ok else "error", None
+
+
+# ---------- SDK 回调（在长连接线程里跑） ----------
+
+CARD_WAIT = 1.5  # 飞书要求 3 秒内回应；长连接线程等的时候收不了别的事件，所以等短一点
+WS_THREAD: threading.Thread | None = None
+
+
+def _log_failure(fut) -> None:
+    if fut.cancelled():
+        return
+    e = fut.exception()
+    if e is not None:
+        log.error("处理飞书事件出错", exc_info=e)
+
+
+def _submit(coro):
+    assert MAIN_LOOP is not None
+    fut = asyncio.run_coroutine_threadsafe(coro, MAIN_LOOP)
+    fut.add_done_callback(_log_failure)  # 不然协程里的异常不会留下任何日志
+    return fut
+
+
+def _h_message(data: P2ImMessageReceiveV1) -> None:
+    ev = _to_dict(data).get("event") or {}
+    _submit(on_message(ev))
+
+
+def _h_bot_added(data: P2ImChatMemberBotAddedV1) -> None:
+    ev = _to_dict(data).get("event") or {}
+    _submit(on_bot_added(ev))
+
+
+async def _card_action_late_aware(value: dict, operator: str, message_id: str,
+                                  timed_out: threading.Event) -> tuple[str, str, dict | None]:
+    """按钮处理超过等待时间时，提示已经回过「处理中」；如果最后是失败，在卡片下面补一句原因。"""
+    text, kind, card = await on_card_action(value, operator)
+    if timed_out.is_set() and kind == "error" and message_id:
+        try:
+            await feishu.reply_text(message_id, f"{feishu.at(operator)} {text}")
+        except feishu.FeishuError as e:
+            log.warning("补发按钮结果失败：%s", e)
+    return text, kind, card
+
+
+def _h_card(data: P2CardActionTrigger) -> P2CardActionTriggerResponse:
+    ev = _to_dict(data).get("event") or {}
+    value = (ev.get("action") or {}).get("value") or {}
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            value = {}
+    operator = (ev.get("operator") or {}).get("open_id") or ""
+    message_id = (ev.get("context") or {}).get("open_message_id") or ""
+    timed_out = threading.Event()
+    fut = _submit(_card_action_late_aware(value, operator, message_id, timed_out))
+    resp = P2CardActionTriggerResponse()
+    try:
+        text, kind, card = fut.result(timeout=CARD_WAIT)
+    except FutureTimeout:
+        timed_out.set()
+        text, kind, card = "处理中，稍等", "info", None
+    except Exception as e:
+        text, kind, card = f"出错了：{e}", "error", None
+    resp.toast = CallBackToast({"type": kind, "content": text})
+    if card is not None:
+        resp.card = CallBackCard({"type": "raw", "data": card})
+    return resp
+
+
+def ws_alive() -> bool:
+    return WS_THREAD is not None and WS_THREAD.is_alive()
+
+
+def start_ws(loop: asyncio.AbstractEventLoop, bot_open_id: str, on_dead) -> threading.Thread:
+    """on_dead：长连接线程退出时在主循环里调用（让进程退出，交给守护进程重启）。"""
+    global MAIN_LOOP, BOT_OPEN_ID, WS_THREAD
+    MAIN_LOOP = loop
+    BOT_OPEN_ID = bot_open_id
+    s = get_settings()
+
+    def runner() -> None:
+        try:
+            import lark_oapi.ws.client as wsc
+            wsc.loop = asyncio.new_event_loop()  # SDK 用模块级的 loop，换成这个线程自己的
+            asyncio.set_event_loop(wsc.loop)
+            handler = (lark.EventDispatcherHandler.builder("", "")
+                       .register_p2_im_message_receive_v1(_h_message)
+                       .register_p2_im_chat_member_bot_added_v1(_h_bot_added)
+                       .register_p2_card_action_trigger(_h_card)
+                       .build())
+            cli = lark.ws.Client(s.feishu_app_id, s.feishu_app_secret, event_handler=handler,
+                                 log_level=lark.LogLevel.INFO, domain=s.feishu_domain)
+            cli.start()
+            log.critical("飞书长连接意外结束")
+        except BaseException:
+            log.critical("飞书长连接断了，收不到消息了（检查 App ID/Secret、后台是否选了长连接）", exc_info=True)
+        finally:
+            try:
+                loop.call_soon_threadsafe(on_dead)
+            except RuntimeError:  # 主循环已经关了（正常退出时）
+                pass
+
+    WS_THREAD = threading.Thread(target=runner, name="feishu-ws", daemon=True)
+    WS_THREAD.start()
+    return WS_THREAD

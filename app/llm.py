@@ -1,0 +1,124 @@
+"""OpenAI 兼容的 /chat/completions（DeepSeek、通义、Kimi 等）。不走流式：群里回复一次发完。
+
+配了 LLM_FALLBACK_* 时，主用出错（连不上、超时、限流、5xx）就换备用再发一次。
+"""
+
+import json
+import logging
+import re
+
+import httpx
+
+from .config import get_settings
+
+log = logging.getLogger(__name__)
+
+_clients: dict[str, httpx.AsyncClient] = {}
+REQUEST_FAULTS = {400, 404, 413, 422}
+
+
+class LLMError(Exception):
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+def _providers() -> list[tuple[str, str, str, str]]:
+    s = get_settings()
+    out = [("primary", s.llm_base_url, s.llm_api_key, s.llm_model)]
+    if s.llm_fallback_base_url and s.llm_fallback_api_key and s.llm_fallback_model:
+        out.append(("fallback", s.llm_fallback_base_url, s.llm_fallback_api_key, s.llm_fallback_model))
+    return out
+
+
+def _client(name: str, base: str, key: str) -> httpx.AsyncClient:
+    c = _clients.get(name)
+    if c is None:
+        c = httpx.AsyncClient(base_url=base.rstrip("/"), headers={"Authorization": f"Bearer {key}"},
+                              timeout=httpx.Timeout(get_settings().llm_timeout, connect=10.0))
+        _clients[name] = c
+    return c
+
+
+async def close() -> None:
+    for c in list(_clients.values()):
+        await c.aclose()
+    _clients.clear()
+
+
+async def chat(messages: list[dict], tools: list[dict] | None = None, json_mode: bool = False,
+               temperature: float = 0.2) -> dict:
+    """返回 assistant 消息：{"content": str, "tool_calls": [...]}。"""
+    providers = _providers()
+    last: Exception | None = None
+    for i, (name, base, key, model) in enumerate(providers):
+        body: dict = {"model": model, "messages": messages, "temperature": temperature}
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        try:
+            r = await _client(name, base, key).post("/chat/completions", json=body)
+            if r.status_code != 200:
+                raise LLMError(f"模型接口 HTTP {r.status_code}: {r.text[:300]}", r.status_code)
+            data = r.json()
+            msg = (data.get("choices") or [{}])[0].get("message") or {}
+            return {"content": msg.get("content") or "", "tool_calls": msg.get("tool_calls") or []}
+        except (LLMError, httpx.HTTPError, ValueError) as e:
+            last = e
+            status = getattr(e, "status", None)
+            if status in REQUEST_FAULTS or i == len(providers) - 1:
+                break
+            log.warning("模型服务 %s 出错（%s），换备用", name, str(e)[:120])
+    raise LLMError(str(last)[:500], getattr(last, "status", None))
+
+
+def parse_json(text: str) -> dict:
+    """容忍模型在 JSON 外面包了 ```json。"""
+    text = (text or "").strip()
+    m = re.search(r"\{.*\}", text, re.S)
+    if not m:
+        return {}
+    try:
+        v = json.loads(m.group(0))
+        return v if isinstance(v, dict) else {}
+    except ValueError:
+        return {}
+
+
+async def json_call(system: str, user: str) -> dict:
+    res = await chat([{"role": "system", "content": system}, {"role": "user", "content": user}], json_mode=True)
+    return parse_json(res["content"])
+
+
+VISION_PROMPT = ("这是企业工作群里有人发的一张图。用一两句话客观描述和工作有关的内容：拍的是什么设备、零件或单据，"
+                 "能看到什么异常（裂纹、变形、漏油、报警灯、读数超限等），以及画面里能看清的编号、读数和文字。"
+                 "看不清的不要猜。只输出描述本身。")
+
+
+def vision_enabled() -> bool:
+    s = get_settings()
+    return bool(s.vision_base_url and s.vision_api_key and s.vision_model)
+
+
+async def describe_image(data: bytes, mime: str = "image/jpeg") -> str:
+    """用看图模型描述一张图；没配置或出错返回空字符串。"""
+    import base64
+
+    if not vision_enabled() or not data:
+        return ""
+    s = get_settings()
+    url = f"data:{mime};base64,{base64.b64encode(data).decode()}"
+    body = {"model": s.vision_model, "temperature": 0.1, "messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": url}}, {"type": "text", "text": VISION_PROMPT}]}]}
+    try:
+        r = await _client("vision", s.vision_base_url, s.vision_api_key).post("/chat/completions", json=body)
+        if r.status_code != 200:
+            log.warning("看图模型 HTTP %s：%s", r.status_code, r.text[:200])
+            return ""
+        msg = (r.json().get("choices") or [{}])[0].get("message") or {}
+        return (msg.get("content") or "").strip().replace("\n", " ")[:300]
+    except (httpx.HTTPError, ValueError) as e:
+        log.warning("看图失败：%s", e)
+        return ""

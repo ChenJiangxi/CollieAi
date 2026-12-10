@@ -1,0 +1,74 @@
+"""配置：从环境变量和项目根目录的 .env 读。密钥用 `secret exec` 注入环境变量，不写进 .env。"""
+
+import os
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT / ".env")
+
+
+def _env(*names: str, default: str = "") -> str:
+    for n in names:
+        v = os.environ.get(n)
+        if v:
+            return v.strip()
+    return default
+
+
+def _int(name: str, default: int) -> int:
+    try:
+        return int(_env(name, default=str(default)))
+    except ValueError:
+        return default
+
+
+@dataclass(frozen=True)
+class Settings:
+    feishu_app_id: str = field(default_factory=lambda: _env("FEISHU_APP_ID"))
+    feishu_app_secret: str = field(default_factory=lambda: _env("FEISHU_APP_SECRET"))
+    feishu_domain: str = field(default_factory=lambda: _env("FEISHU_DOMAIN", default="https://open.feishu.cn"))
+    bot_name: str = field(default_factory=lambda: _env("BOT_NAME", default="边牧"))
+
+    llm_base_url: str = field(default_factory=lambda: _env("LLM_BASE_URL", "DEEPSEEK_BASE_URL", default="https://api.deepseek.com"))
+    llm_api_key: str = field(default_factory=lambda: _env("LLM_API_KEY", "DEEPSEEK_API_KEY"))
+    llm_model: str = field(default_factory=lambda: _env("LLM_MODEL", default="deepseek-chat"))
+    llm_fallback_base_url: str = field(default_factory=lambda: _env("LLM_FALLBACK_BASE_URL"))
+    llm_fallback_api_key: str = field(default_factory=lambda: _env("LLM_FALLBACK_API_KEY"))
+    llm_fallback_model: str = field(default_factory=lambda: _env("LLM_FALLBACK_MODEL"))
+    llm_timeout: int = field(default_factory=lambda: _int("LLM_TIMEOUT", 90))
+
+    # 看图模型（OpenAI 兼容、支持 image_url，比如通义千问 VL、GLM-4V、豆包视觉）。不配就不看图，只记「[图片]」
+    vision_base_url: str = field(default_factory=lambda: _env("VISION_BASE_URL"))
+    vision_api_key: str = field(default_factory=lambda: _env("VISION_API_KEY"))
+    vision_model: str = field(default_factory=lambda: _env("VISION_MODEL"))
+
+    tz_name: str = field(default_factory=lambda: _env("TZ_NAME", default="Asia/Shanghai"))
+    db_path: str = field(default_factory=lambda: _env("DB_PATH", default=str(ROOT / "data" / "collie.db")))
+
+    # 群里有新消息后，安静多少秒再整理一次；一直有人说话时最多等多久
+    extract_quiet_seconds: int = field(default_factory=lambda: _int("EXTRACT_QUIET_SECONDS", 20))
+    extract_max_wait_seconds: int = field(default_factory=lambda: _int("EXTRACT_MAX_WAIT_SECONDS", 90))
+    remind_before_minutes: int = field(default_factory=lambda: _int("REMIND_BEFORE_MINUTES", 30))
+    escalate_after_minutes: int = field(default_factory=lambda: _int("ESCALATE_AFTER_MINUTES", 60))
+    daily_report_time: str = field(default_factory=lambda: _env("DAILY_REPORT_TIME", default="18:00"))
+    # 周报：每周一这个时间发上周的统计；off 不发
+    weekly_report_time: str = field(default_factory=lambda: _env("WEEKLY_REPORT_TIME", default="09:00"))
+    # 群消息原文保留天数（工单和经验不受影响）；0 表示一直留
+    message_retention_days: int = field(default_factory=lambda: _int("MESSAGE_RETENTION_DAYS", 90))
+
+    # 能改群设置、开通多维表的人（open_id，逗号分隔）；为空时群主也算
+    admin_open_ids: tuple[str, ...] = field(
+        default_factory=lambda: tuple(x.strip() for x in _env("ADMIN_OPEN_IDS").split(",") if x.strip()))
+
+    alarm_token: str = field(default_factory=lambda: _env("ALARM_TOKEN"))
+    http_host: str = field(default_factory=lambda: _env("HTTP_HOST", default="127.0.0.1"))
+    http_port: int = field(default_factory=lambda: _int("HTTP_PORT", 8790))
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
