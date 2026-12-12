@@ -81,7 +81,7 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 
 ## 业务数据与风险监控配置
 
-在 `DATASOURCES_FILE`（默认 `data/datasources.json`）里写数据源和监控规则，格式见 `app/datasources.py` 开头的说明。支持 SQLite、PostgreSQL、MySQL；后两种要另装 `asyncpg` 或 `aiomysql`。带密码的连接串放进环境变量，用 `dsn_env` 指定变量名。
+在 `DATASOURCES_FILE`（默认 `data/datasources.json`）里写数据源和监控规则，格式见 `app/datasources.py` 开头的说明。支持 SQLite、PostgreSQL、MySQL；后两种要另装 `asyncpg` 或 `aiomysql`。带密码的连接串放进环境变量，用 `dsn_env` 指定变量名。外部群（有企业外的人）不在 `"chats": "*"` 的范围里，要查必须把群 ID 单独写进 `chats`；全局管理员在外部群里也一样。
 
 最稳妥的做法是在数据库那边建一个只读账号，只开放需要的视图。Collie 这边也做了限制：只接受一条 SELECT、用只读连接、设超时、限行数。
 

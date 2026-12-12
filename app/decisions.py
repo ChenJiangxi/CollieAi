@@ -21,6 +21,20 @@ async def get(did: int) -> dict | None:
     return await db.fetchone("SELECT * FROM decisions WHERE id=?", (did,))
 
 
+def parse_id(v) -> int | None:
+    """规矩编号：模型可能给 3、"3"、"D-3"。认不出返回 None。"""
+    try:
+        n = int(str(v or "").strip().upper().replace("D-", "").lstrip("#"))
+    except ValueError:
+        return None
+    return n if n > 0 else None
+
+
+async def can_change(d: dict, actor: str) -> bool:
+    """撤销、停用、替换一条规矩：定规矩的人、群负责人或管理员；机器人按群聊识别时也可以。"""
+    return actor == "bot" or actor == d["decided_by"] or await people.is_manager(d["chat_id"], actor)
+
+
 async def active_in_chat(chat_id: str, limit: int = 20) -> list[dict]:
     return await db.fetchall("SELECT * FROM decisions WHERE chat_id=? AND status='active' ORDER BY id DESC LIMIT ?",
                              (chat_id, limit))
@@ -56,8 +70,9 @@ async def record(chat_id: str, content: str, decided_by: str = "", equipment: st
         d = {**d, "subject": " ".join([d["subject"], *json.loads((e or {}).get("aliases") or "[]")])}
     await db.execute("INSERT INTO decisions_fts(rowid, body) VALUES(?, ?)", (did, _body(d)))
     old = None
+    replaces = parse_id(replaces)
     if replaces:
-        old = await get(int(replaces))
+        old = await get(replaces)
         if old and old["chat_id"] == chat_id and old["status"] == "active":
             await db.execute("UPDATE decisions SET status='superseded', superseded_by=?, ended_at=? WHERE id=?",
                              (did, now, old["id"]))
@@ -106,7 +121,7 @@ async def end(did: int, actor: str, how: str = "revoked") -> tuple[bool, str]:
     d = await get(did)
     if not d or d["status"] != "active":
         return False, "这条规矩已经不在用了"
-    if actor != "bot" and actor != d["decided_by"] and not await people.is_manager(d["chat_id"], actor):
+    if not await can_change(d, actor):
         return False, "只有定这条规矩的人、群负责人或管理员能撤"
     await db.execute("UPDATE decisions SET status=?, ended_at=?, ended_by=? WHERE id=?", (how, tu.now(), actor, did))
     await _patch(await get(did))

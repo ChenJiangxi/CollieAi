@@ -107,8 +107,11 @@ async def forward(body: ForwardBody) -> dict:
     """快进时间，然后马上跑一轮提醒（到期、超时、验收、交接班、早间私信、日报）。"""
     minutes = body.minutes
     if body.until:
-        h, m = (int(x) for x in body.until.split(":"))
-        target = tu.local().replace(hour=h, minute=m, second=0, microsecond=0)
+        try:
+            h, m = (int(x) for x in body.until.split(":"))
+            target = tu.local().replace(hour=h, minute=m, second=0, microsecond=0)
+        except ValueError:
+            raise HTTPException(400, "时间要写成 HH:MM")
         if target.timestamp() <= tu.now():
             target = target + timedelta(days=1)
         minutes = int((target.timestamp() - tu.now()) / 60) + 1

@@ -23,8 +23,8 @@ async def ticket_ids_for(chat_id: str) -> list[int]:
 async def internal_chats(exclude: str = "") -> list[dict]:
     """可以联动的群：内部、经验共享的群。"""
     rows = await db.fetchall("SELECT * FROM chats WHERE chat_id!=? ORDER BY name", (exclude,))
-    return [r for r in rows if people.knowledge_scope(r) == "shared" and not r.get("external")
-            and not r["chat_id"].startswith("oc_p2p")]
+    # 私聊会话也可能进 chats 表（ID 同样以 oc_ 开头），它们没有群名，靠这个排除
+    return [r for r in rows if people.knowledge_scope(r) == "shared" and not r.get("external") and r.get("name")]
 
 
 async def link(ticket_id: int, chat_id: str, reason: str = "", actor: str = "bot") -> tuple[bool, str]:
@@ -39,7 +39,7 @@ async def link(ticket_id: int, chat_id: str, reason: str = "", actor: str = "bot
         return False, "已经同步过这个群了"
     target = await people.ensure_chat(chat_id)
     origin = await people.ensure_chat(t["chat_id"])
-    if not target or target.get("external") or people.knowledge_scope(target) != "shared" \
+    if not target or not target.get("name") or target.get("external") or people.knowledge_scope(target) != "shared" \
             or people.knowledge_scope(origin) != "shared":
         return False, "只在内部群之间同步工单"
     await db.execute("INSERT INTO ticket_links(ticket_id, chat_id, reason, created_by, created_at) VALUES(?,?,?,?,?)",

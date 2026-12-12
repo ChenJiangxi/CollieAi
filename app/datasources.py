@@ -5,7 +5,8 @@
   "sources": [{"name": "mes", "label": "生产系统", "type": "sqlite|postgres|mysql",
                "dsn": "连接串，或者用 dsn_env 指定放连接串的环境变量（带密码的用 secret exec 注入）",
                "tables": {"orders": "订单：order_no 订单号, qty 数量, due_date 交期 ……"},
-               "chats": "*" 或 ["oc_xxx"]（哪些群能查）, "max_rows": 200}],
+               "chats": "*"（所有内部群）或 ["oc_xxx"]（只给列出的群；外部群必须这样单独列出才能查）,
+               "max_rows": 200}],
   "watches": [{"name": "本周交付风险", "source": "mes", "chat": "oc_xxx", "every_minutes": 60,
                "sql": "SELECT ……", "hint": "这条监控在看什么"}]
 }
@@ -14,6 +15,7 @@
 - 只接受一条 SELECT 或 WITH 语句，挡掉写操作和危险函数；没写 LIMIT 的自动加上。
 - 用只读方式连接（SQLite 用 mode=ro，PostgreSQL 和 MySQL 用只读事务），并设超时。
 - 每次查询记进 data_queries。
+- 外部群（有企业外的人）不吃 "*"，全局管理员在外部群里也只能查配置里明确列了这个群的数据源。
 - 最稳妥的做法仍是在数据库那边给一个只读账号，只开放需要的视图。
 """
 
@@ -63,11 +65,14 @@ def config() -> dict:
     return _cache["data"]
 
 
-def sources_for(chat_id: str, asker: str = "") -> list[dict]:
+def sources_for(chat_id: str, asker: str = "", external: bool = False) -> list[dict]:
+    """这个群能查哪些数据源。全局管理员在内部群和私聊里能查全部；在外部群里也只按配置来，
+    否则管理员在供应商群里一问，内部数据就发到了企业外的人面前。"""
     out = []
+    admin = bool(asker) and people.is_admin(asker) and not external
     for s in config().get("sources") or []:
         allowed = s.get("chats", [])
-        if allowed == "*" or chat_id in (allowed or []) or (asker and people.is_admin(asker)):
+        if (allowed == "*" and not external) or chat_id in (allowed or []) or admin:
             out.append(s)
     return out
 
@@ -166,7 +171,8 @@ def _schema(srcs: list[dict]) -> str:
 
 
 async def ask(question: str, chat_id: str, asker: str) -> dict:
-    srcs = sources_for(chat_id, asker)
+    chat = await db.fetchone("SELECT external FROM chats WHERE chat_id=?", (chat_id,))
+    srcs = sources_for(chat_id, asker, bool((chat or {}).get("external")))
     if not srcs:
         return {"error": "这个群还没有接业务数据，或者没有查询权限"}
     system = SQL_SYSTEM.format(today=tu.local().strftime("%Y-%m-%d"))
@@ -221,7 +227,8 @@ async def run_watches() -> None:
             await db.execute("UPDATE watch_state SET last_hash=? WHERE name=?", (digest, name))
             continue  # 没有风险，或者和上次一样：不重复报
         await db.execute("UPDATE watch_state SET last_hash=?, last_alert=? WHERE name=?", (digest, tu.now(), name))
-        await db.kv_set(f"watch_rows:{name}", {"rows": rows[:30], "hint": w.get("hint", ""), "chat": w["chat"]})
+        await db.kv_set(f"watch_rows:{name}", {"rows": rows[:30], "hint": w.get("hint", ""), "chat": w["chat"],
+                                               "at": tu.now()})
         points: list[str] = []
         try:
             data = await llm.json_call(SUMMARY_SYSTEM, f"监控：{name}（{w.get('hint', '')}）\n数据：\n"
@@ -241,10 +248,20 @@ async def ticket_from_alert(name: str, chat_id: str, actor: str) -> tuple[bool, 
     saved = await db.kv_get(f"watch_rows:{name}")
     if not saved:
         return False, "找不到这条预警的数据了"
+    if saved.get("ticket"):  # 同一次预警只建一张（按钮可能被连点）
+        return False, f"这次预警已经建过单 #{saved['ticket']}"
+    once = f"watch_ticket:{name}:{saved.get('at') or 0}"
+    if not await db.claim(once):
+        return False, "正在建，稍等"
     rows = saved.get("rows") or []
     detail = (saved.get("hint") or name) + "。" + "；".join(
         "，".join(f"{k} {v}" for k, v in list(r.items())[:4]) for r in rows[:5])
-    t = await tickets.create(chat_id or saved.get("chat"), title=f"跟进：{name}"[:40], detail=detail[:800],
-                             priority="高", category="风险", assignee=actor, reporter=actor,
-                             due_at=tu.now() + 4 * 3600, status="open", source="ask", actor=actor)
+    try:
+        t = await tickets.create(chat_id or saved.get("chat"), title=f"跟进：{name}"[:40], detail=detail[:800],
+                                 priority="高", category="风险", assignee=actor, reporter=actor,
+                                 due_at=tu.now() + 4 * 3600, status="open", source="ask", actor=actor)
+    except Exception:
+        await db.release(once)
+        raise
+    await db.kv_set(f"watch_rows:{name}", {**saved, "ticket": t["id"]})
     return True, f"已建单 #{t['id']}"

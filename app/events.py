@@ -215,7 +215,10 @@ async def on_card_action(value: dict, operator: str, chat_id: str = "") -> tuple
         if action == "rootfix":
             ok, msg = await learning.create_rootfix(int(value.get("t") or 0), operator)
             return msg, "success" if ok else "error", None
-        if action == "ack":
+        if action == "ack":  # 收起复发提醒会连「建根治单」按钮一起收掉，所以只给管事的人点
+            src = await tickets.get(int(value.get("t") or 0))
+            if not await people.is_manager((src or {}).get("chat_id") or chat_id, operator):
+                return "群主、群负责人或管理员才能收起这条提醒", "error", None
             who = await people.name_of(operator, chat_id)
             return "好的", "success", cards.plain_card(f"<font color='grey'>反复出问题的提醒，{who} 已知悉</font>")
         if action == "unlink":
@@ -235,6 +238,9 @@ async def on_card_action(value: dict, operator: str, chat_id: str = "") -> tuple
             from . import review
             sid = int(value.get("s") or 0)
             if action == "std_keep":
+                sd = await learning.get_standard(sid)
+                if not sd or not await people.is_manager(sd["chat_id"], operator):
+                    return "群主、群负责人或管理员才能决定先不改", "error", None
                 return "好的，先不改", "success", cards.plain_card(f"<font color='grey'>S-{sid} 暂不修订</font>")
             ok, msg = await review.revise_standard(sid, operator)
             return msg, "success" if ok else "error", None

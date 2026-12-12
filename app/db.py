@@ -347,6 +347,15 @@ async def execute(sql: str, params: tuple | list = ()) -> int:
     return rid or 0
 
 
+async def update(sql: str, params: tuple | list = ()) -> int:
+    """UPDATE / DELETE：返回改动的行数（带条件的更新靠它判断有没有抢到）。"""
+    c = await connect()
+    cur = await c.execute(sql, params)
+    n = cur.rowcount
+    await cur.close()
+    return max(n, 0)
+
+
 async def insert_ignore(sql: str, params: tuple | list = ()) -> int:
     """INSERT OR IGNORE：真插进去了返回新行 id，被忽略返回 0。"""
     c = await connect()
@@ -383,3 +392,13 @@ async def kv_get(key: str, default: Any = None) -> Any:
 async def kv_set(key: str, value: Any) -> None:
     await execute("INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                   (key, json.dumps(value, ensure_ascii=False)))
+
+
+async def claim(key: str) -> bool:
+    """只该做一次的动作（卡片按钮可能被连点，飞书超时也会重推）：第一次占到返回 True，之后返回 False。
+    占到之后用 kv_set 写结果；做失败了用 release 放掉。"""
+    return bool(await insert_ignore("INSERT OR IGNORE INTO kv(key, value) VALUES(?, ?)", (key, '""')))
+
+
+async def release(key: str) -> None:
+    await execute("DELETE FROM kv WHERE key=?", (key,))

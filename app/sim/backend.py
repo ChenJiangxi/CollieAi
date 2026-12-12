@@ -139,6 +139,7 @@ REPLACED = {
     "download_resource": download_resource, "send_text_to_user": send_text_to_user,
     "send_card_to_user": send_card_to_user,
     "minute_info": _unsupported, "minute_artifacts": _unsupported, "minute_transcript": _unsupported,
+    "wiki_node": _unsupported, "docx_meta": _unsupported, "docx_raw": _unsupported,  # 不然演示里贴文档链接会去连真飞书
     "bitable_create_app": _unsupported, "bitable_list_tables": _unsupported, "bitable_create_table": _unsupported,
     "bitable_delete_table": _unsupported, "bitable_create_record": _unsupported,
     "bitable_update_record": _unsupported, "grant": _unsupported,

@@ -177,13 +177,25 @@ async def create_rootfix(source_tid: int, actor: str) -> tuple[bool, str]:
         return False, "找不到原工单"
     if not await people.is_manager(t["chat_id"], actor):
         return False, "群主、群负责人或管理员才能建根治单"
+    once = f"rootfix:{source_tid}"
+    if not await db.claim(once):
+        done = await db.kv_get(once)
+        if not done:
+            return False, "正在建，稍等"
+        if (await tickets.get(int(done)) or {}).get("status") != "dropped":
+            return False, f"已经建过根治单 #{done}"
     key = t.get("equipment") or t.get("part") or t["title"]
-    new = await tickets.create(
-        t["chat_id"], title=f"根治：{key} 反复出问题"[:40],
-        detail=f"{RECUR_DAYS} 天内多次出问题，最近一次是 #{t['id']}「{t['title']}」。查清根本原因，定下长期措施。",
-        priority="高", category="改进", equipment=t.get("equipment") or "", part=t.get("part") or "",
-        process=t.get("process") or "", assignee=actor, reporter=actor, due_at=tu.now() + 7 * 86400,
-        status="open", source="ask", actor=actor)
+    try:
+        new = await tickets.create(
+            t["chat_id"], title=f"根治：{key} 反复出问题"[:40],
+            detail=f"{RECUR_DAYS} 天内多次出问题，最近一次是 #{t['id']}「{t['title']}」。查清根本原因，定下长期措施。",
+            priority="高", category="改进", equipment=t.get("equipment") or "", part=t.get("part") or "",
+            process=t.get("process") or "", assignee=actor, reporter=actor, due_at=tu.now() + 7 * 86400,
+            status="open", source="ask", actor=actor)
+    except Exception:
+        await db.release(once)
+        raise
+    await db.kv_set(once, new["id"])
     return True, f"已建根治单 #{new['id']}"
 
 
@@ -285,19 +297,23 @@ async def decide_standard(sid: int, actor: str, approve: bool) -> tuple[bool, st
         return False, "群主、群负责人或管理员才能批准"
     now = tu.now()
     if approve:
-        await db.execute("UPDATE standards SET status='approved', approved_by=?, approved_at=?, updated_at=? WHERE id=?",
-                         (actor, now, now, sid))
+        # 带条件更新：两个人同时点批准，只有一个能改成功（另一个再插一次全文索引会报主键冲突）
+        if not await db.update("UPDATE standards SET status='approved', approved_by=?, approved_at=?, updated_at=? "
+                               "WHERE id=? AND status='draft'", (actor, now, now, sid)):
+            return False, "这份草稿已经处理过了"
         await db.execute("INSERT INTO standards_fts(rowid, body) VALUES(?, ?)", (sid, std_body(s)))
-        if s.get("supersedes"):
-            await db.execute("UPDATE standards SET status='superseded', updated_at=? WHERE id=?", (now, s["supersedes"]))
+        if s.get("supersedes") and await db.update(
+                "UPDATE standards SET status='superseded', updated_at=? WHERE id=? AND status='approved'",
+                (now, s["supersedes"])):
             old = await get_standard(s["supersedes"])
             if old and old.get("card_message_id"):
                 try:
                     await feishu.patch_card(old["card_message_id"], cards.standard_card(old))
                 except feishu.FeishuError:
                     pass
-    else:
-        await db.execute("UPDATE standards SET status='rejected', approved_by=?, updated_at=? WHERE id=?", (actor, now, sid))
+    elif not await db.update("UPDATE standards SET status='rejected', approved_by=?, updated_at=? "
+                             "WHERE id=? AND status='draft'", (actor, now, sid)):
+        return False, "这份草稿已经处理过了"
     s = await get_standard(sid)
     if s.get("card_message_id"):
         try:

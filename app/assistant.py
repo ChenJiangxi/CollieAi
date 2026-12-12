@@ -297,6 +297,8 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         return {"ok": True, "说明": "入门卡片已经发到群里了，回复里不用重复内容，简单说一句就好"}
 
     if name == "mentor":
+        if ctx.chat_type == "p2p":
+            return {"error": "带教要在对应的群里安排"}
         mentor = await resolve_person(ctx, args.get("mentor"))
         mentee = await resolve_person(ctx, args.get("mentee"))
         if not (mentor and mentee):
@@ -315,12 +317,19 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         dup = await decisions.duplicate_of(ctx.chat_id, str(args.get("content") or ""))
         if dup:
             return {"ok": False, "说明": f"已经记过了：D-{dup['id']} {dup['content']}"}
+        replaces = decisions.parse_id(args.get("replaces"))
+        if replaces:  # 替换别人定的规矩，和撤销一样要有权限
+            old = await decisions.get(replaces)
+            if not old or old["chat_id"] != ctx.chat_id or old["status"] != "active":
+                return {"error": f"本群没有在用的规矩 D-{replaces}"}
+            if not await decisions.can_change(old, ctx.asker):
+                return {"error": f"D-{replaces} 不是你定的，要定这条规矩的人、群负责人或管理员来改"}
         d = await decisions.record(ctx.chat_id, str(args.get("content") or ""), ctx.asker, str(args.get("equipment") or ""),
-                                   str(args.get("part") or ""), "", [], args.get("replaces"))
+                                   str(args.get("part") or ""), "", [], replaces)
         return {"ok": bool(d), "编号": f"D-{d['id']}" if d else "", "说明": "卡片已发到群里" if d else "这条已经记过了"}
 
     if name == "end_rule":
-        ok, msg = await decisions.end(int(args.get("id") or 0), ctx.asker, "stopped")
+        ok, msg = await decisions.end(decisions.parse_id(args.get("id")) or 0, ctx.asker, "stopped")
         return {"ok": ok, "说明": msg}
 
     if name == "experts":

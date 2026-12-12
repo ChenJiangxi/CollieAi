@@ -16,10 +16,13 @@ async def add(chat_id: str, mentor: str, mentee: str, topic: str, actor: str) ->
         return False, "群主、群负责人或管理员才能安排带教"
     if mentor == mentee:
         return False, "带的人和学的人是同一个"
+    topic = topic.strip()
+    if not topic:
+        return False, "要说清学哪一类问题，比如「540T」"
     await db.execute("UPDATE mentorships SET active=0 WHERE chat_id=? AND mentor=? AND mentee=? AND topic=?",
                      (chat_id, mentor, mentee, topic))
     await db.execute("INSERT INTO mentorships(chat_id, mentor, mentee, topic, created_by, created_at) VALUES(?,?,?,?,?,?)",
-                     (chat_id, mentor, mentee, topic.strip(), actor, tu.now()))
+                     (chat_id, mentor, mentee, topic, actor, tu.now()))
     return True, f"好的，以后{await people.name_of(mentor, chat_id)}处理「{topic}」相关的单，会拉上{await people.name_of(mentee, chat_id)}一起"
 
 

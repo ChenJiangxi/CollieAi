@@ -30,8 +30,9 @@ async def due() -> None:
 
 async def _rules() -> None:
     cutoff = tu.now() - RULE_REVIEW_DAYS * 86400
-    rows = await db.fetchall("SELECT * FROM decisions WHERE status='active' AND COALESCE(reviewed_at, created_at)<? "
-                             "ORDER BY created_at", (cutoff,))
+    # reviewed_at 是后补的列，旧数据是 0 而不是 NULL，要先把 0 当成没复查过
+    rows = await db.fetchall("SELECT * FROM decisions WHERE status='active' AND "
+                             "COALESCE(NULLIF(reviewed_at, 0), created_at)<? ORDER BY created_at", (cutoff,))
     asked: dict[str, int] = {}
     for d in rows:
         if asked.get(d["chat_id"], 0) >= PER_CHAT_PER_DAY:
@@ -50,8 +51,8 @@ async def _rules() -> None:
 
 async def _standards() -> None:
     cutoff = tu.now() - STD_REVIEW_DAYS * 86400
-    stds = await db.fetchall("SELECT * FROM standards WHERE status='approved' AND COALESCE(reviewed_at, approved_at, 0)<?",
-                             (cutoff,))
+    stds = await db.fetchall("SELECT * FROM standards WHERE status='approved' AND "
+                             "COALESCE(NULLIF(reviewed_at, 0), approved_at, 0)<?", (cutoff,))
     stats = await learning.use_stats("standard", [s["id"] for s in stds])
     for s in stds:
         st = stats.get(s["id"]) or {}
@@ -72,6 +73,8 @@ async def keep_rule(did: int, actor: str) -> tuple[bool, str]:
     d = await db.fetchone("SELECT * FROM decisions WHERE id=?", (did,))
     if not d or d["status"] != "active":
         return False, "这条规矩已经不在用了"
+    if actor != d["decided_by"] and not await people.is_manager(d["chat_id"], actor):  # 和停用同样的权限
+        return False, "只有定这条规矩的人、群负责人或管理员能确认"
     await db.execute("UPDATE decisions SET reviewed_at=? WHERE id=?", (tu.now(), did))
     return True, "好的，继续执行"
 
@@ -84,9 +87,18 @@ async def revise_standard(sid: int, actor: str) -> tuple[bool, str]:
         return False, "找不到这份标准做法"
     if not await people.is_manager(s["chat_id"], actor):
         return False, "群主、群负责人或管理员才能安排修订"
+    once = f"std_revise:{sid}:{s.get('reviewed_at') or 0}"  # 每次复查提醒只建一张修订单
+    if not await db.claim(once):
+        done = await db.kv_get(once)
+        return False, f"已经建过修订单 #{done}" if done else "正在建，稍等"
     steps = "；".join(json.loads(s["steps"] or "[]"))
-    t = await tickets.create(
-        s["chat_id"], title=f"修订标准做法 S-{sid}"[:40], detail=f"「{s['title']}」最近多次没管用。现行步骤：{steps}",
-        priority="中", category="改进", equipment=s["equipment"], part=s["part"], process=s["process"],
-        assignee=actor, reporter=actor, due_at=tu.now() + 7 * 86400, status="open", source="ask", actor=actor)
+    try:
+        t = await tickets.create(
+            s["chat_id"], title=f"修订标准做法 S-{sid}"[:40], detail=f"「{s['title']}」最近多次没管用。现行步骤：{steps}",
+            priority="中", category="改进", equipment=s["equipment"], part=s["part"], process=s["process"],
+            assignee=actor, reporter=actor, due_at=tu.now() + 7 * 86400, status="open", source="ask", actor=actor)
+    except Exception:
+        await db.release(once)
+        raise
+    await db.kv_set(once, t["id"])
     return True, f"已建修订单 #{t['id']}"

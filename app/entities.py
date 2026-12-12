@@ -3,12 +3,14 @@
 工单、经验、规矩里的设备和件号写进库之前先换成标准名，这样「540T」「540T 压力机」「冲压 B 线 540T」
 会算成同一台，复发统计、谁懂什么、看板才准。
 
-- 认得的写法（标准名或别名，去掉空格和符号后相同；或者文字里包含一个不少于 3 个字的别名）换成标准名
+- 认得的写法（标准名或别名，去掉空格和符号后相同；或者文字里包含一个不少于 3 个字的别名，
+  别名两头不能紧挨着字母数字，免得件号 B23125 被认成 B2312）换成标准名
 - 不认得的设备、件号自动建档，以后群负责人可以说「540T 就是冲压 B 线 540T」把两个合并
 """
 
 import json
 import logging
+import re
 
 from . import db
 from . import timeutil as tu
@@ -24,8 +26,31 @@ async def all_of(kind: str) -> list[dict]:
     return await db.fetchall("SELECT * FROM entities WHERE kind=? ORDER BY name", (kind,))
 
 
+SHORT_NAME_KINDS = ("客户", "项目", "供应商")  # 只有这几类允许用简称；设备、件号的简称容易认错
+
+
 def _names(e: dict) -> list[str]:
     return [e["name"], *json.loads(e.get("aliases") or "[]")]
+
+
+def _contains(key: str, nn: str) -> bool:
+    """key 里有没有 nn 这一段，而且接缝处不会把一个编号拆开（b2312 不算 b23125 的一部分）。"""
+    for m in re.finditer(re.escape(nn), key):
+        before = key[m.start() - 1] if m.start() else ""
+        after = key[m.end()] if m.end() < len(key) else ""
+        if (before.isascii() and before.isalnum() and nn[0].isascii() and nn[0].isalnum()) or \
+                (after.isascii() and after.isalnum() and nn[-1].isascii() and nn[-1].isalnum()):
+            continue
+        return True
+    return False
+
+
+async def exact(kind: str, text: str) -> dict | None:
+    """只认标准名或别名完全相同（去掉空格和符号后），不做包含和简称匹配。"""
+    key = norm(text)
+    if not key:
+        return None
+    return next((e for e in await all_of(kind) if any(norm(n) == key for n in _names(e))), None)
 
 
 async def resolve(kind: str, text: str) -> dict | None:
@@ -40,11 +65,11 @@ async def resolve(kind: str, text: str) -> dict | None:
     for e in rows:
         for n in _names(e):
             nn = norm(n)
-            if len(nn) >= 3 and nn in key and len(nn) > best_len:
+            if len(nn) >= 3 and len(nn) > best_len and _contains(key, nn):
                 best, best_len = e, len(nn)
     if best:
         return best
-    if len(key) >= 2:  # 简称：「西南」只被一个档案的名字或别名包含，就是它
+    if kind in SHORT_NAME_KINDS and len(key) >= 2:  # 简称：「西南」只被一个档案的名字或别名包含，就是它
         hits = [e for e in rows if any(key in norm(n) for n in _names(e))]
         if len(hits) == 1:
             return hits[0]
@@ -74,11 +99,14 @@ async def canonical_fields(d: dict) -> dict:
 
 async def merge(kind: str, keep: str, other: str) -> tuple[bool, str]:
     """把 other 并进 keep：other 和它的别名都变成 keep 的别名，历史记录里的写法统一改成 keep。"""
-    a = await resolve(kind, keep) or None
+    if kind not in KINDS or not norm(keep) or not norm(other):
+        return False, "要写清标准名和另一种写法"
+    # 合并会删档、改历史记录，两边都只认完全相同的写法：模糊匹配可能把不相干的档案删掉
+    a = await exact(kind, keep)
     if not a:
         await db.execute("INSERT OR IGNORE INTO entities(kind, name, created_at) VALUES(?,?,?)", (kind, keep.strip(), tu.now()))
         a = await db.fetchone("SELECT * FROM entities WHERE kind=? AND name=?", (kind, keep.strip()))
-    b = await resolve(kind, other)
+    b = await exact(kind, other)
     if b and b["id"] == a["id"]:
         return False, f"「{other}」已经是「{a['name']}」的别名了"
     names = set(_names(a)) | {other.strip()}
@@ -92,6 +120,9 @@ async def merge(kind: str, keep: str, other: str) -> tuple[bool, str]:
         for table in ("tickets", "experiences", "standards", "decisions"):
             for n in names:
                 await db.execute(f"UPDATE {table} SET {field}=? WHERE {field}=?", (a["name"], n))
+    else:  # 客户、项目、供应商：约定挂在对象名上，也要统一，不然档案里查不到被并进来的那家的约定
+        for n in names:
+            await db.execute("UPDATE decisions SET subject=? WHERE subject_kind=? AND subject=?", (a["name"], kind, n))
     return True, f"以后「{'」「'.join(sorted(names))}」都算「{a['name']}」"
 
 
