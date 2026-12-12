@@ -318,6 +318,14 @@ MIGRATIONS = [
     ("standards", "bitable_synced", "TEXT DEFAULT '{}'"),
     ("decisions", "bitable_record_id", "TEXT DEFAULT ''"),
     ("decisions", "bitable_synced", "TEXT DEFAULT '{}'"),
+    # 知识管理：经验可以标「过时」不再推荐，标准做法可以停用，停用规矩时记下原因
+    ("experiences", "outdated_at", "INTEGER DEFAULT 0"),
+    ("experiences", "outdated_by", "TEXT DEFAULT ''"),
+    ("experiences", "outdated_reason", "TEXT DEFAULT ''"),
+    ("standards", "retired_at", "INTEGER DEFAULT 0"),
+    ("standards", "retired_by", "TEXT DEFAULT ''"),
+    ("standards", "retired_reason", "TEXT DEFAULT ''"),
+    ("decisions", "end_reason", "TEXT DEFAULT ''"),
 ]
 
 

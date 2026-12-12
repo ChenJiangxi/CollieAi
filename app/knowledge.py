@@ -95,6 +95,29 @@ async def archive(t: dict) -> dict | None:
     return e
 
 
+async def mark_outdated(eid: int, actor: str, outdated: bool = True, reason: str = "") -> tuple[bool, str]:
+    """把一条经验标成「过时」（做法不对了、设备换了），之后不再推荐；也可以取消。
+    群主、群负责人、管理员可以改；没有群的经验只有全局管理员能改。"""
+    from . import people
+
+    e = await db.fetchone("SELECT * FROM experiences WHERE id=?", (eid,))
+    if not e:
+        return False, "没有这条经验"
+    allowed = await people.is_manager(e["chat_id"], actor) if e.get("chat_id") else people.is_admin(actor)
+    if not allowed:
+        return False, "群主、群负责人或管理员才能改"
+    if outdated:
+        if not await db.update("UPDATE experiences SET outdated_at=?, outdated_by=?, outdated_reason=? "
+                               "WHERE id=? AND outdated_at=0", (tu.now(), actor, reason.strip()[:200], eid)):
+            return False, "这条经验已经标过过时了"
+    elif not await db.update("UPDATE experiences SET outdated_at=0, outdated_by='', outdated_reason='' "
+                             "WHERE id=? AND outdated_at!=0", (eid,)):
+        return False, "这条经验没有标过时"
+    log.info("经验 E-%s %s（%s）%s", eid, "标为过时" if outdated else "恢复推荐", actor, reason)
+    bg.spawn(bitable.sync_experience(e), "sync_experience")
+    return True, "已标为过时，之后不再推荐" if outdated else "已恢复，之后会照常推荐"
+
+
 def _match_expr(text: str) -> tuple[str, list[str]]:
     """把查询拆成 trigram 能匹配的三字片段（OR 起来），两个字的词留给 LIKE。"""
     segs = [s for s in re.split(r"[\s，。,.;；:：、/（）()「」\"'!！?？\-]+", text) if s]
@@ -119,14 +142,16 @@ def _match_expr(text: str) -> tuple[str, list[str]]:
     return expr, short[:8]
 
 
-async def search(query: str, limit: int = 8, chat_ids: list[str] | None = None) -> list[dict]:
-    """chat_ids：只在这些群沉淀的经验里找；None 表示不限（只给全局管理员用）。"""
+async def search(query: str, limit: int = 8, chat_ids: list[str] | None = None,
+                 include_outdated: bool = False) -> list[dict]:
+    """chat_ids：只在这些群沉淀的经验里找；None 表示不限（只给全局管理员用）。
+    标了「过时」的经验默认不出现（新单参考、问答、起草标准做法都不再用它）。"""
     if chat_ids is not None and not chat_ids:
         return []
     expr, short = _match_expr(query)
-    scope_sql, scope_params = "", []
+    scope_sql, scope_params = "" if include_outdated else " AND e.outdated_at=0", []
     if chat_ids is not None:
-        scope_sql = f" AND e.chat_id IN ({','.join('?' * len(chat_ids))})"
+        scope_sql += f" AND e.chat_id IN ({','.join('?' * len(chat_ids))})"
         scope_params = list(chat_ids)
     found: dict[int, dict] = {}
     if expr:

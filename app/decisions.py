@@ -116,14 +116,17 @@ async def _patch(d: dict) -> None:
             log.warning("更新规矩卡片失败：%s", e)
 
 
-async def end(did: int, actor: str, how: str = "revoked") -> tuple[bool, str]:
-    """撤销（记错了）或停用（不再执行）。定规矩的人、群负责人或管理员可以；机器人按群聊识别时也可以。"""
+async def end(did: int, actor: str, how: str = "revoked", reason: str = "") -> tuple[bool, str]:
+    """撤销（记错了）或停用（不再执行）。定规矩的人、群负责人或管理员可以；机器人按群聊识别时也可以。
+    reason 是看板上停用时填的原因，写在卡片上。"""
     d = await get(did)
     if not d or d["status"] != "active":
         return False, "这条规矩已经不在用了"
     if not await can_change(d, actor):
         return False, "只有定这条规矩的人、群负责人或管理员能撤"
-    await db.execute("UPDATE decisions SET status=?, ended_at=?, ended_by=? WHERE id=?", (how, tu.now(), actor, did))
+    if not await db.update("UPDATE decisions SET status=?, ended_at=?, ended_by=?, end_reason=? WHERE id=? AND status='active'",
+                           (how, tu.now(), actor, reason.strip()[:200], did)):
+        return False, "这条规矩已经不在用了"
     await _patch(await get(did))
     return True, "已撤销" if how == "revoked" else "已停用"
 

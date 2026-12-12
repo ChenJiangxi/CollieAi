@@ -44,7 +44,7 @@
 <header>
   <div class="bar">
     <b>管理者看板</b>
-    <nav class="tabs" aria-label="看板页面"><a href="/admin" aria-current="page">总览</a><a href="/admin/tickets">工单</a><a href="/admin/chats">群设置</a></nav>
+    <nav class="tabs" aria-label="看板页面"><a href="/admin" aria-current="page">总览</a><a href="/admin/tickets">工单</a><a href="/admin/knowledge">知识</a><a href="/admin/chats">群设置</a></nav>
     <span class="grow"></span>
     <div class="seg" role="group" aria-label="统计周期">
       <button data-days="7">7 天</button><button data-days="30">30 天</button><button data-days="90">90 天</button>
@@ -123,14 +123,14 @@ function render(d) {
     <section id="people"><h2>谁懂什么<small>最近 ${d.days} 天结案最多的人</small></h2>${d.people.length ? `<table>
       <tr><th>人</th><th class="n">结案</th><th class="n">用时中位</th><th>常处理</th></tr>
       ${d.people.map((p) => `<tr><td>${esc(p.name)}</td><td class="n">${p.closed}</td><td class="n">${esc(p.median)}</td><td><div class="chips">${p.areas.map((a) => `<span class="chip">${esc(a)}</span>`).join("")}</div></td></tr>`).join("")}</table>` : `<div class="empty">这段时间还没有结案。</div>`}</section>
-    <section><h2>在用的规矩<small>群里定下的，最近的在前</small></h2>${d.decisions.length ? `<div class="list">${d.decisions.map((x) => `
+    <section><h2>在用的规矩<small>群里定下的，最近的在前 · <a href="/admin/knowledge?kind=decisions">全部规矩</a></small></h2>${d.decisions.length ? `<div class="list">${d.decisions.map((x) => `
       <div class="item"><div class="main"><div class="t">D-${x.id} ${esc(x.content)}</div><div class="s">${esc(x.chat)} · ${esc(x.by || "群里")} · ${esc(x.date)}${x.reason ? " · 为什么：" + esc(x.reason) : ""}</div></div>${x.breaches ? `<span class="num bad">没照做 ${x.breaches} 次</span>` : ""}</div>`).join("")}</div>` : `<div class="empty">还没有记下的规矩。</div>`}</section>
   </div>`);
 
   html.push(`<div class="row half">
     <section id="overdue"><h2>超时未结<small>超时最久的在前</small></h2>${d.overdue.length ? `<div class="list">${d.overdue.map((t) => `
       <div class="item"><div class="main"><div class="t"><a class="go" href="/admin/tickets?id=${t.id}">#${t.id} ${t.priority === "高" ? "【高】" : ""}${esc(t.title)}</a></div><div class="s">${esc(t.chat)} · ${esc(t.assignee)}</div></div><span class="num bad">超 ${esc(t.late)}</span></div>`).join("")}</div>` : `<div class="empty">没有超时的单。</div>`}</section>
-    <section><h2>已批准的标准做法</h2>${stdList(d.standards.filter((s) => s.status === "approved"), false)}</section>
+    <section><h2>已批准的标准做法<small><a href="/admin/knowledge?kind=standards">全部标准做法</a></small></h2>${stdList(d.standards.filter((s) => s.status === "approved"), false)}</section>
   </div>`);
 
   html.push(`<div class="row half">

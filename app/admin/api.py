@@ -226,7 +226,7 @@ async def overview(days: int = 30, user: dict = Depends(current)) -> dict:
                              "assignee": await people.name_of(t["assignee_open_id"]) if t["assignee_open_id"] else "未定",
                              "late": tu.duration(now - t["due_at"]), "priority": t["priority"]})
 
-    exp_total = await db.fetchone(f"SELECT COUNT(*) AS n FROM experiences WHERE {q}", ids)
+    exp_total = await db.fetchone(f"SELECT COUNT(*) AS n FROM experiences WHERE {q} AND outdated_at=0", ids)
     return {
         "user": {"name": user.get("name"), "role": user["role"]}, "days": days, "now": tu.fmt_model(now),
         "kpis": kpis, "trend": trend, "teams": teams, "recurring": recurring, "risks": risks, "people": team_people,

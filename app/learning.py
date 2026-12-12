@@ -323,6 +323,48 @@ async def decide_standard(sid: int, actor: str, approve: bool) -> tuple[bool, st
     return True, "已批准，之后同类问题优先推荐这份做法" if approve else "已标记不采用"
 
 
+async def _patch_standard(sid: int) -> None:
+    s = await get_standard(sid)
+    if s and s.get("card_message_id"):
+        try:
+            await feishu.patch_card(s["card_message_id"], cards.standard_card(s))
+        except feishu.FeishuError:
+            pass
+
+
+async def retire_standard(sid: int, actor: str, reason: str = "") -> tuple[bool, str]:
+    """停用一份在用的标准做法：之后不再优先推荐，也不再提议修订。群主、群负责人或管理员可以停用。"""
+    s = await get_standard(sid)
+    if not s or s["status"] != "approved":
+        return False, "这份标准做法不在用"
+    if not await people.is_manager(s["chat_id"], actor):
+        return False, "群主、群负责人或管理员才能停用"
+    now = tu.now()
+    if not await db.update("UPDATE standards SET status='retired', retired_at=?, retired_by=?, retired_reason=?, "
+                           "updated_at=? WHERE id=? AND status='approved'", (now, actor, reason.strip()[:200], now, sid)):
+        return False, "这份标准做法不在用"
+    log.info("标准做法 S-%s 停用（%s）%s", sid, actor, reason)
+    await _patch_standard(sid)
+    return True, "已停用，之后不再优先推荐"
+
+
+async def restore_standard(sid: int, actor: str) -> tuple[bool, str]:
+    """恢复停用的标准做法。已经有新版在用（停用后又批准了修订版）就不能恢复，免得两版同时推荐。"""
+    s = await get_standard(sid)
+    if not s or s["status"] != "retired":
+        return False, "这份标准做法没有停用"
+    if not await people.is_manager(s["chat_id"], actor):
+        return False, "群主、群负责人或管理员才能恢复"
+    newer = await db.fetchone("SELECT id FROM standards WHERE supersedes=? AND status='approved'", (sid,))
+    if newer:
+        return False, f"已经有新版 S-{newer['id']} 在用，不能再恢复旧版"
+    if not await db.update("UPDATE standards SET status='approved', retired_at=0, retired_by='', retired_reason='', "
+                           "updated_at=? WHERE id=? AND status='retired'", (tu.now(), sid)):
+        return False, "这份标准做法没有停用"
+    await _patch_standard(sid)  # 全文索引在批准时建过，停用时没删，恢复不用重建
+    return True, "已恢复，同类问题会重新优先推荐"
+
+
 def after_archive(t: dict, e: dict | None) -> None:
     """结案存经验之后的两件事，都在后台跑。"""
     bg.spawn(record_uses(t), f"uses_{t['id']}")

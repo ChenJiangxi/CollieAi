@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 
 KEY = "bitable"
 ACTOR = "bitable"
-VERSION = 2  # 2：加了标准做法、规矩两张表和工单的「同步备注」列；旧表在拉回前补齐
+VERSION = 3  # 2：加了标准做法、规矩两张表和工单的「同步备注」列；3：经验库加「状态」列（在用、已过时）。旧表在拉回前补齐
 RECORD_GONE = {1254043}  # RecordIdNotFound：有人在多维表里删了这一行，下次重新建
 _lock = asyncio.Lock()   # 推送和拉回排队做，免得同一行同时新建两条记录、或者拉回读到推了一半的值
 
@@ -69,6 +69,7 @@ EXPERIENCE_FIELDS = [
     {"field_name": "来源工单", "type": 1},
     {"field_name": "用时（分钟）", "type": 2, "property": INT},
     {"field_name": "入库时间", "type": 5, "property": DATE},
+    {"field_name": "状态", "type": 1},
 ]
 
 STANDARD_FIELDS = [
@@ -115,7 +116,8 @@ TABLES = {
     "decisions": ("规矩", DECISION_FIELDS),
 }
 
-STANDARD_STATUS = {"draft": "待批准", "approved": "在用", "superseded": "已被新版替换", "rejected": "不采用"}
+STANDARD_STATUS = {"draft": "待批准", "approved": "在用", "superseded": "已被新版替换", "rejected": "不采用",
+                   "retired": "已停用"}
 DECISION_STATUS = {"active": "在用", "revoked": "已撤销", "stopped": "已停用", "superseded": "已被替换"}
 SOURCE = {"chat": "群聊", "alarm": "设备告警", "ask": "@机器人", "meeting": "会议妙记"}
 
@@ -164,7 +166,7 @@ async def ensure(name: str) -> dict:
 
 
 async def _upgrade(b: dict) -> None:
-    """旧版本建的多维表：补上标准做法、规矩两张表和工单的「同步备注」列。调用方持有 _lock。"""
+    """旧版本建的多维表：补上缺的表和列（标准做法、规矩两张表，工单的「同步备注」，经验库的「状态」）。调用方持有 _lock。"""
     if b.get("version", 1) >= VERSION:
         return
     for kind, (title, fields) in TABLES.items():
@@ -245,6 +247,7 @@ async def _experience_fields(e: dict) -> dict:
         "来源工单": f"#{e['ticket_id']}" if e.get("ticket_id") else "",
         "用时（分钟）": (e["duration_seconds"] // 60) if e.get("duration_seconds") is not None else None,
         "入库时间": _ms(e["created_at"]),
+        "状态": "已过时" if e.get("outdated_at") else "在用",
     }
 
 

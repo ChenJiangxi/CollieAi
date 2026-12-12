@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>知识 · 管理者看板 · Collie</title>
+<link rel="stylesheet" href="/admin/assets/base.css">
+<style>
+  .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .filters input[type="search"] { flex: 1; min-width: 220px; }
+  .kinds button .c { font-variant-numeric: tabular-nums; opacity: .7; margin-left: 4px; }
+  .kinds button[aria-pressed="true"] .c { opacity: .8; }
+  .pager { display: flex; justify-content: flex-end; gap: 8px; align-items: center; margin-top: 12px; font-size: 12px; color: var(--ink-3); }
+  .notice { font-size: 13px; color: var(--green); min-height: 0; }
+  .notice:empty { display: none; }
+  .k-list { display: grid; }
+  .k { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; padding: 12px 0; border-bottom: 1px solid var(--line-2); }
+  .k:first-child { padding-top: 0; }
+  .k:last-child { border-bottom: 0; padding-bottom: 0; }
+  .k .t { grid-column: 1; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+  .k .t .code { color: var(--ink-3); font-weight: 400; font-variant-numeric: tabular-nums; margin-right: 6px; }
+  .k .t .tag { font-weight: 400; vertical-align: 1px; }
+  .k .meta { font-size: 12px; color: var(--ink-3); grid-column: 1; }
+  .k .meta span + span::before { content: "·"; margin: 0 6px; }
+  .k .body { grid-column: 1; font-size: 13px; overflow-wrap: anywhere; }
+  .k .body .lbl { color: var(--ink-3); margin-right: 6px; }
+  .k .body p { margin: 2px 0; }
+  .k .body ol, .k .body ul { margin: 4px 0; padding-left: 20px; }
+  .k .clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .k details summary { font-size: 12px; color: var(--ink-2); cursor: pointer; margin-top: 4px; width: max-content; }
+  .k details[open] summary { margin-bottom: 4px; }
+  .k .note { grid-column: 1; font-size: 12px; color: var(--ink-2); background: var(--bg); border-radius: 6px; padding: 4px 8px; width: max-content; max-width: 100%; }
+  .k .acts { grid-column: 2; grid-row: 1 / span 3; display: flex; gap: 6px; align-items: flex-start; justify-content: flex-end; }
+  .k .confirm { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; background: var(--bg); border-radius: 8px; padding: 8px 10px; }
+  .k .confirm input { flex: 1; min-width: 200px; border: 1px solid #d0d3d6; border-radius: 6px; padding: 4px 8px; font-size: 13px; background: var(--panel); }
+  .k .confirm .q { font-size: 13px; }
+  .k .confirm .e { color: var(--red); font-size: 12px; width: 100%; }
+  .k.off .t { color: var(--ink-2); }
+  .st-approved, .st-active { background: #e8f5e9; color: var(--green); }
+  .st-draft { background: #f3e8fd; color: #7b2fbf; }
+  .st-retired, .st-stopped, .st-revoked, .st-superseded, .st-rejected, .st-outdated { background: var(--hover); color: var(--ink-3); }
+  .stat-bad { color: var(--red); }
+  @media (max-width: 760px) {
+    .k { grid-template-columns: 1fr; }
+    .k .acts { grid-column: 1; grid-row: auto; justify-content: flex-start; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <b>管理者看板</b>
+    <nav class="tabs" aria-label="看板页面"><a href="/admin">总览</a><a href="/admin/tickets">工单</a><a href="/admin/knowledge" aria-current="page">知识</a><a href="/admin/chats">群设置</a></nav>
+    <span class="grow"></span>
+    <span class="who" id="who"></span>
+  </div>
+</header>
+<main>
+  <section class="filters" aria-label="筛选">
+    <div class="seg kinds" id="f-kind" role="group" aria-label="类别">
+      <button data-v="experiences">经验<span class="c" id="c-experiences"></span></button><button data-v="standards">标准做法<span class="c" id="c-standards"></span></button><button data-v="decisions">规矩<span class="c" id="c-decisions"></span></button>
+    </div>
+    <div class="seg" id="f-state" role="group" aria-label="状态"></div>
+    <select id="f-chat" aria-label="群"><option value="">全部群</option></select>
+    <input type="search" id="f-q" aria-label="关键字">
+  </section>
+  <div class="notice" id="notice" role="status"></div>
+  <section id="list" aria-live="polite"><div class="empty">加载中……</div></section>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const params = new URLSearchParams(location.search);
+const KINDS = {
+  experiences: { states: [["", "在用"], ["outdated", "已过时"], ["all", "全部"]], placeholder: "问题、现象、原因、处理、设备、件号或编号", empty: "还没有经验。工单结案后会自动整理进来。" },
+  standards: { states: [["", "在用"], ["draft", "待批准"], ["retired", "已停用"], ["old", "已替换或不采用"], ["all", "全部"]], placeholder: "标题、适用范围、步骤、设备、件号或编号", empty: "还没有标准做法。同类经验攒够 3 条会自动起草。" },
+  decisions: { states: [["", "在用"], ["ended", "已停用或撤销"], ["all", "全部"]], placeholder: "规矩内容、理由、对象、设备、件号或编号", empty: "还没有规矩。群里定下的规矩会自动记下来。" },
+};
+const state = { kind: KINDS[params.get("kind")] ? params.get("kind") : "experiences", state: params.get("state") || "",
+                chat: params.get("chat") || "", q: params.get("q") || "", offset: 0 };
+let filled = false, items = new Map();
+
+function syncUrl() {
+  const p = new URLSearchParams();
+  if (state.kind !== "experiences") p.set("kind", state.kind);
+  for (const k of ["state", "chat", "q"]) if (state[k]) p.set(k, state[k]);
+  history.replaceState(null, "", "/admin/knowledge" + (p.toString() ? "?" + p : ""));
+}
+
+async function call(url, body) {
+  const r = await fetch(url, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : undefined);
+  if (r.status === 401) { location.href = "/admin/login"; throw new Error("没登录"); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || "操作失败");
+  return data;
+}
+
+function drawFilters() {
+  document.querySelectorAll("#f-kind button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === state.kind));
+  $("#f-state").innerHTML = KINDS[state.kind].states.map(([v, label]) => `<button data-v="${v}" aria-pressed="${v === state.state}">${label}</button>`).join("");
+  $("#f-state").querySelectorAll("button").forEach((b) => b.onclick = () => { state.state = b.dataset.v; state.offset = 0; load(); });
+  $("#f-q").placeholder = KINDS[state.kind].placeholder;
+}
+
+async function load() {
+  drawFilters();
+  syncUrl();
+  let d;
+  try { d = await call(`/admin/api/knowledge?${new URLSearchParams({ ...state })}`); }
+  catch (e) { $("#list").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  state.state = d.state;
+  $("#who").innerHTML = `${esc(d.user.name)} · ${d.user.role === "admin" ? "全局管理员" : "群负责人"}<a href="/admin/logout">退出</a>`;
+  $("#c-experiences").textContent = d.counts.experiences;
+  $("#c-standards").textContent = d.counts.standards + (d.counts.drafts ? ` + ${d.counts.drafts} 待批` : "");
+  $("#c-decisions").textContent = d.counts.decisions;
+  if (!filled) {
+    $("#f-chat").insertAdjacentHTML("beforeend", d.chats.map((c) => `<option value="${esc(c.chat_id)}">${esc(c.name)}${c.external ? "（外部群）" : ""}</option>`).join(""));
+    $("#f-chat").value = state.chat; $("#f-q").value = state.q;
+    filled = true;
+  }
+  items = new Map(d.items.map((x) => [x.id, x]));
+  const draw = { experiences: expRow, standards: stdRow, decisions: decRow }[d.kind];
+  const end = Math.min(d.offset + d.items.length, d.total);
+  $("#list").innerHTML = d.total ? `<div class="k-list">${d.items.map(draw).join("")}</div>
+    ${d.total > d.page_size ? `<div class="pager"><span>${d.offset + 1}–${end} / 共 ${d.total} 条</span>
+      <button class="btn" id="prev" ${d.offset ? "" : "disabled"}>上一页</button><button class="btn" id="next" ${end < d.total ? "" : "disabled"}>下一页</button></div>` : ""}`
+    : `<div class="empty">${state.q || state.chat || state.state ? "没有符合条件的。" : KINDS[d.kind].empty}</div>`;
+  $("#prev")?.addEventListener("click", () => { state.offset = Math.max(0, d.offset - d.page_size); load(); });
+  $("#next")?.addEventListener("click", () => { state.offset = d.offset + d.page_size; load(); });
+  $("#list").querySelectorAll("[data-act]").forEach((b) => b.onclick = () => act(b));
+}
+
+function meta(parts) { return `<div class="meta">${parts.filter(Boolean).map((x) => `<span>${x}</span>`).join("")}</div>`; }
+function line(label, text) { return text ? `<p><span class="lbl">${label}</span>${esc(text)}</p>` : ""; }
+function uses(s, noun) {
+  if (!s || !s.suggested) return "";
+  const bad = (s.used || 0) - (s.worked || 0);
+  return `推荐 ${s.suggested} 次，${noun} ${s.used || 0} 次${s.used ? `，管用 ${s.worked || 0} 次` : ""}`
+    + (bad >= 2 ? `<b class="stat-bad">，${bad} 次没管用</b>` : "");
+}
+function btn(act, id, label, primary) { return `<button class="btn${primary ? " primary" : ""}" data-act="${act}" data-id="${id}">${label}</button>`; }
+
+function expRow(x) {
+  const ticket = x.ticket ? `<a href="/admin/tickets?id=${x.ticket}">来自 #${x.ticket}</a>` : "";
+  return `<article class="k ${x.outdated ? "off" : ""}" id="k-${x.id}">
+    <div class="t"><span class="code">E-${x.id}</span>${esc(x.title)}${x.outdated ? '<span class="tag st-outdated">已过时</span>' : ""}</div>
+    ${meta([esc(x.chat), esc([x.equipment, x.part].filter(Boolean).join(" · ")), x.handler && `处理人 ${esc(x.handler)}`, x.duration && `用时 ${esc(x.duration)}`, esc(x.date), ticket, uses(x.stats, "用上")])}
+    <div class="body"><p class="clamp"><span class="lbl">处理</span>${esc(x.action || "—")}</p>
+      <details><summary>现象和原因</summary>${line("现象", x.symptom)}${line("原因", x.cause)}${line("处理", x.action)}${line("工序", x.process)}</details></div>
+    ${x.outdated_note ? `<div class="note">标为过时：${esc(x.outdated_note)}</div>` : ""}
+    <div class="acts">${x.outdated ? btn("exp-restore", x.id, "恢复推荐") : btn("exp-outdated", x.id, "标为过时")}</div>
+  </article>`;
+}
+
+function stdRow(x) {
+  const acts = x.status === "draft" ? btn("std-approve", x.id, "批准", true) + btn("std-reject", x.id, "不采用")
+    : x.status === "approved" ? btn("std-retire", x.id, "停用")
+    : x.status === "retired" && !x.newer ? btn("std-restore", x.id, "恢复") : "";
+  const rel = [x.supersedes && `修订 S-${x.supersedes}`, x.newer && `新版 S-${x.newer}`].filter(Boolean).join(" · ");
+  return `<article class="k ${["approved", "draft"].includes(x.status) ? "" : "off"}" id="k-${x.id}">
+    <div class="t"><span class="code">S-${x.id}</span>${esc(x.title)}<span class="tag st-${x.status}">${esc(x.status_label)}</span><span class="tag">v${x.version}</span></div>
+    ${meta([esc(x.chat), esc([x.equipment, x.part].filter(Boolean).join(" · ")), x.sources.length && `来自 ${esc(x.sources.join("、"))}`, esc(rel),
+            x.approver && `${esc(x.approver)} ${esc(x.approved)} 批准`, uses(x.stats, "用上")])}
+    <div class="body">${line("适用", x.applies)}
+      ${x.steps.length ? `<ol>${x.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
+      ${x.checks.length || x.cautions.length || x.reason ? `<details><summary>确认方法和注意事项</summary>
+        ${x.checks.length ? `<p class="lbl">怎么确认处理好了</p><ul>${x.checks.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
+        ${x.cautions.length ? `<p class="lbl">注意</p><ul>${x.cautions.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
+        ${line(x.supersedes ? "修订原因" : "起草原因", x.reason)}</details>` : ""}</div>
+    ${x.retired_note ? `<div class="note">停用：${esc(x.retired_note)}</div>` : ""}
+    <div class="acts">${acts}</div>
+  </article>`;
+}
+
+function decRow(x) {
+  const end = x.status === "superseded" ? `被 D-${x.superseded_by} 替换${x.ended_note ? "，" + esc(x.ended_note) : ""}`
+    : x.ended_note ? `${esc(x.status_label.replace("已", ""))}：${esc(x.ended_note)}` : "";
+  return `<article class="k ${x.status === "active" ? "" : "off"}" id="k-${x.id}">
+    <div class="t"><span class="code">D-${x.id}</span>${esc(x.content)}${x.status === "active" ? "" : `<span class="tag st-${x.status}">${esc(x.status_label)}</span>`}</div>
+    ${meta([esc(x.chat), esc(x.subject), esc([x.equipment, x.part].filter(Boolean).join(" · ")), x.by && `${esc(x.by)} 定的`, esc(x.date),
+            x.breaches && `<span class="${x.breaches >= 3 ? "stat-bad" : ""}">没照做被提醒 ${x.breaches} 次</span>`])}
+    ${x.reason ? `<div class="body">${line("为什么", x.reason)}</div>` : ""}
+    ${end ? `<div class="note">${end}</div>` : ""}
+    <div class="acts">${x.status === "active" ? btn("dec-stop", x.id, "停用") : ""}</div>
+  </article>`;
+}
+
+// 停用、标过时先在条目下面展开一行填原因，再确认
+const ASK = {
+  "exp-outdated": { q: "标为过时后，新单和问答都不再推荐这条经验。", ph: "原因（选填），比如：换了新扳手，这个做法不适用了", ok: "标为过时", url: (id) => `/admin/api/experiences/${id}/outdated`, body: { on: true } },
+  "std-retire": { q: "停用后，同类问题不再优先推荐这份做法。", ph: "原因（选填）", ok: "停用", url: (id) => `/admin/api/standards/${id}/retire`, body: { on: true } },
+  "dec-stop": { q: "停用后，这条规矩不再提醒、不再带进新单，群里的卡片也会改成已停用。", ph: "原因（选填）", ok: "停用", url: (id) => `/admin/api/decisions/${id}/stop`, body: { on: true } },
+};
+const DIRECT = {
+  "exp-restore": (id) => [`/admin/api/experiences/${id}/outdated`, { on: false }],
+  "std-restore": (id) => [`/admin/api/standards/${id}/retire`, { on: false }],
+  "std-approve": (id) => [`/admin/api/standards/${id}/decide`, { approve: true }],
+  "std-reject": (id) => [`/admin/api/standards/${id}/decide`, { approve: false }],
+};
+
+async function act(b) {
+  const id = +b.dataset.id, kind = b.dataset.act, row = $(`#k-${id}`);
+  if (DIRECT[kind]) {
+    b.disabled = true;
+    const [url, body] = DIRECT[kind](id);
+    try { done((await call(url, body)).message, row); }
+    catch (e) { b.disabled = false; alert(e.message); }
+    return;
+  }
+  const a = ASK[kind];
+  row.querySelector(".confirm")?.remove();
+  row.insertAdjacentHTML("beforeend", `<div class="confirm"><span class="q">${esc(a.q)}</span>
+    <input type="text" maxlength="200" placeholder="${esc(a.ph)}" aria-label="原因"><button class="btn primary">${esc(a.ok)}</button><button class="btn">取消</button><span class="e" hidden></span></div>`);
+  const box = row.querySelector(".confirm"), input = box.querySelector("input"), [ok, cancel] = box.querySelectorAll("button");
+  input.focus();
+  cancel.onclick = () => { box.remove(); b.focus(); };
+  input.onkeydown = (e) => { if (e.key === "Enter") ok.click(); if (e.key === "Escape") cancel.click(); };
+  ok.onclick = async () => {
+    ok.disabled = cancel.disabled = true;
+    try { done((await call(a.url(id), { ...a.body, reason: input.value.trim() })).message, row); }
+    catch (e) { ok.disabled = cancel.disabled = false; const el = box.querySelector(".e"); el.hidden = false; el.textContent = e.message; }
+  };
+}
+
+function done(message, row) {
+  const code = row.querySelector(".code")?.textContent || "";
+  $("#notice").textContent = `${code} ${message}`;
+  load();
+}
+
+$("#f-chat").onchange = (e) => { state.chat = e.target.value; state.offset = 0; load(); };
+document.querySelectorAll("#f-kind button").forEach((b) => b.onclick = () => {
+  if (state.kind === b.dataset.v) return;
+  state.kind = b.dataset.v; state.state = ""; state.offset = 0; $("#notice").textContent = ""; load();
+});
+let timer;
+$("#f-q").addEventListener("input", (e) => { clearTimeout(timer); timer = setTimeout(() => { state.q = e.target.value.trim(); state.offset = 0; load(); }, 300); });
+
+load();
+</script>
+</body>
+</html>

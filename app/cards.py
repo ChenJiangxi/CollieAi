@@ -136,8 +136,9 @@ def _numbered(items: list[str]) -> str:
 def standard_card(sd: dict) -> dict:
     """标准做法：草稿带批准按钮；批准后就是一份可查的做法。"""
     status = sd["status"]
-    label = {"draft": "待批准", "approved": "标准做法", "rejected": "未采用", "superseded": "已被新版替换"}[status]
-    template = {"draft": "purple", "approved": "green", "rejected": "grey", "superseded": "grey"}[status]
+    label = {"draft": "待批准", "approved": "标准做法", "rejected": "未采用", "superseded": "已被新版替换",
+             "retired": "已停用"}.get(status, "标准做法")
+    template = {"draft": "purple", "approved": "green"}.get(status, "grey")
     els = []
     if sd.get("applies"):
         els.append(_md(f"**适用**\n{sd['applies']}"))
@@ -161,6 +162,8 @@ def standard_card(sd: dict) -> dict:
         els.append(_note("群主、群负责人或管理员可以批准。批准后，同类新问题优先推荐这份做法"))
     elif status == "approved":
         els.append(_note(f"已批准 · v{sd.get('version') or 1}"))
+    elif status == "retired":
+        els.append(_note("已停用，不再推荐" + (f"：{sd['retired_reason']}" if sd.get("retired_reason") else "")))
     return _card(f"{label} · S-{sd['id']} {sd['title']}", template, els)
 
 
@@ -179,6 +182,8 @@ def decision_card(d: dict, replaced: dict | None = None) -> dict:
         els.append(_md(f"<font color='grey'>替换了 D-{replaced['id']}：{replaced['content']}</font>"))
     if d.get("superseded_by"):
         els.append(_md(f"<font color='grey'>已被 D-{d['superseded_by']} 替换</font>"))
+    if status != "active" and d.get("end_reason"):
+        els.append(_md(f"<font color='grey'>{'撤销' if status == 'revoked' else '停用'}原因：{d['end_reason']}</font>"))
     if status == "active":
         els.append({"tag": "action", "actions": [_button("记错了，撤销", {"a": "dec_undo", "d": d["id"]})]})
         els.append(_note("以后可以问我「这个群有哪些规矩」或「B2312 批次怎么规定的」"))
