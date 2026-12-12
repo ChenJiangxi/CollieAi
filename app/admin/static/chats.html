@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>群设置 · 管理者看板 · Collie</title>
+<link rel="stylesheet" href="/admin/assets/base.css">
+<style>
+  .layout { display: grid; grid-template-columns: 260px 1fr; gap: 16px; align-items: start; }
+  .groups { padding: 8px; }
+  .groups button { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 6px; border: 0; background: none;
+                   text-align: left; padding: 8px 10px; border-radius: 6px; font-size: 13px; }
+  .groups button:hover { background: var(--hover); }
+  .groups button[aria-current="true"] { background: var(--ink); color: #fff; }
+  .groups button[aria-current="true"] .tag { background: rgba(255,255,255,.18); color: #fff; }
+  .form h2 { font-size: 16px; margin-bottom: 4px; }
+  .form .owner { font-size: 12px; color: var(--ink-3); margin-bottom: 8px; }
+  .field { display: grid; grid-template-columns: 96px 1fr; gap: 12px; padding: 14px 0; border-top: 1px solid var(--line-2); align-items: start; }
+  .field > label, .field > .label { font-size: 13px; color: var(--ink-2); padding-top: 4px; }
+  .field .hint { font-size: 12px; color: var(--ink-3); margin-top: 6px; }
+  .field textarea { width: 100%; min-height: 56px; resize: vertical; }
+  .picks { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .pick { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--line); border-radius: 14px; padding: 1px 4px 1px 10px; font-size: 13px; }
+  .pick button { border: 0; background: none; color: var(--ink-3); font-size: 15px; line-height: 1; padding: 2px 5px; border-radius: 10px; }
+  .pick button:hover { background: var(--hover); color: var(--ink); }
+  .none { font-size: 13px; color: var(--ink-3); }
+  .inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .save { display: flex; gap: 12px; align-items: center; padding-top: 14px; border-top: 1px solid var(--line-2); }
+  .save .msg { font-size: 13px; color: var(--ink-3); }
+  .save .msg.ok { color: var(--green); }
+  .save .msg.bad { color: var(--red); }
+  @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } .field { grid-template-columns: 1fr; gap: 6px; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <b>管理者看板</b>
+    <nav class="tabs" aria-label="看板页面"><a href="/admin">总览</a><a href="/admin/tickets">工单</a><a href="/admin/chats" aria-current="page">群设置</a></nav>
+    <span class="grow"></span>
+    <span class="who" id="who"></span>
+  </div>
+</header>
+<main>
+  <div class="layout">
+    <section class="groups" id="groups" aria-label="群"><div class="empty">加载中……</div></section>
+    <section class="form" id="form" aria-live="polite"></section>
+  </div>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const LEVELS = [["off", "关"], ["strict", "少打扰"], ["normal", "正常"], ["loose", "多记"]];
+let chats = [], cur = null, draft = null, saved = "";
+
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  if (r.status === 401) { location.href = "/admin/login"; throw new Error("没登录"); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || "操作失败");
+  return data;
+}
+
+async function init() {
+  let d;
+  try { d = await api("/admin/api/chats"); }
+  catch (e) { $("#groups").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  $("#who").innerHTML = `${esc(d.user.name)} · ${d.user.role === "admin" ? "全局管理员" : "群负责人"}<a href="/admin/logout">退出</a>`;
+  chats = d.chats;
+  if (!chats.length) { $("#groups").innerHTML = `<div class="empty">还没有群。</div>`; return; }
+  const want = new URLSearchParams(location.search).get("chat");
+  select((chats.find((c) => c.chat_id === want) || chats[0]).chat_id);
+}
+
+function renderGroups() {
+  $("#groups").innerHTML = chats.map((c) => `<button data-chat="${esc(c.chat_id)}" aria-current="${cur && c.chat_id === cur.chat_id}">
+    <span>${esc(c.name)}</span>${c.external ? '<span class="tag ext">外部群</span>' : ""}</button>`).join("");
+  document.querySelectorAll("[data-chat]").forEach((b) => b.onclick = () => select(b.dataset.chat));
+}
+
+async function select(chatId) {
+  if (draft && dirty() && !confirm("这个群的改动还没保存，确定离开？")) return;
+  history.replaceState(null, "", "/admin/chats?chat=" + encodeURIComponent(chatId));
+  cur = { chat_id: chatId }; renderGroups();
+  $("#form").innerHTML = `<div class="empty">加载中……</div>`;
+  try { cur = await api(`/admin/api/chats/${encodeURIComponent(chatId)}`); }
+  catch (e) { $("#form").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  reset(); renderGroups();
+}
+
+function reset() { draft = structuredClone(cur.settings); saved = JSON.stringify(draft); render(); }
+function dirty() { return JSON.stringify(draft) !== saved; }
+const nameOf = (id) => (cur.members.find((m) => m.open_id === id) || {}).name || "某同事";
+
+function people(key) {
+  const picked = draft[key];
+  const rest = cur.members.filter((m) => !picked.includes(m.open_id) && !m.name.endsWith("（不在群里）"));
+  return `<div class="picks">${picked.map((id) => `<span class="pick">${esc(nameOf(id))}<button data-del="${key}" data-id="${esc(id)}" aria-label="去掉 ${esc(nameOf(id))}">×</button></span>`).join("") || ""}
+    <select data-add="${key}" aria-label="添加"><option value="">添加…</option>${rest.map((m) => `<option value="${esc(m.open_id)}">${esc(m.name)}</option>`).join("")}</select></div>`;
+}
+
+function seg(name, options, value, disabled = {}) {
+  return `<div class="seg" role="group">${options.map(([v, label]) => `<button type="button" data-seg="${name}" data-v="${v}" aria-pressed="${v === value}"
+    ${disabled[v] ? `disabled title="${esc(disabled[v])}"` : ""}>${esc(label)}</button>`).join("")}</div>`;
+}
+
+function render() {
+  const s = draft, df = cur.defaults;
+  const level = s.auto_extract === false ? "off" : (s.extract_level || "normal");
+  const scopeNow = s.knowledge_scope || df.knowledge_scope;
+  const rtMode = s.report_time === "off" ? "off" : s.report_time ? "custom" : "default";
+  const html = [];
+  html.push(`<h2>${esc(cur.name)}${cur.external ? '<span class="tag ext">外部群</span>' : ""}</h2>
+    <div class="owner">群主 ${esc(cur.owner || "未知")}</div>`);
+  html.push(`<div class="field"><label for="role">群是做什么的</label><div><textarea id="role" maxlength="300" placeholder="比如：冲压 B 线夜班，设备故障和质量问题在这里协同">${esc(s.role)}</textarea></div></div>`);
+  html.push(`<div class="field"><div class="label">负责人</div><div>${people("supervisors")}
+    <div class="hint">超时没处理完找他们${s.supervisors.length ? "" : `；没设时找群主${cur.owner ? " " + esc(cur.owner) : ""}`}</div></div></div>`);
+  html.push(`<div class="field"><div class="label">验收人</div><div>${people("acceptors")}<div class="hint">提出人之外，还能点「验收通过」的人</div></div></div>`);
+  html.push(`<div class="field"><div class="label">自动建单</div><div>${seg("level", LEVELS, level)}</div></div>`);
+  html.push(`<div class="field"><div class="label">经验共享</div><div>${seg("scope", [["", `按群类型（${df.knowledge_scope === "shared" ? "互通" : "只用本群"}）`], ["shared", "和其他内部群互通"], ["private", "只用本群"]],
+      s.knowledge_scope, cur.can_share ? {} : { shared: "外部群改成互通要全局管理员来改" })}
+    <div class="hint">${scopeNow === "shared" ? "本群的经验、标准做法会给其他互通的群参考，也能用到它们的" : "只用本群自己的经验，本群的经验也不给别的群看"}</div></div></div>`);
+  html.push(`<div class="field"><div class="label">交班时间</div><div><div class="picks">${s.shifts.map((x) => `<span class="pick">${esc(x)}<button data-shift="${esc(x)}" aria-label="去掉 ${esc(x)}">×</button></span>`).join("") || '<span class="none">不倒班</span>'}
+      <input type="time" id="shift-new" aria-label="新的交班时间"><button type="button" class="btn" id="shift-add">添加</button></div>
+    ${s.shifts.length ? '<div class="hint">到点在群里发交接班摘要</div>' : ""}</div></div>`);
+  html.push(`<div class="field"><div class="label">日报</div><div class="inline">${seg("rt", [["default", `默认 ${df.report_time}`], ["custom", "指定时间"], ["off", "不发"]], rtMode)}
+    ${rtMode === "custom" ? `<input type="time" id="rt" value="${esc(s.report_time)}" aria-label="日报时间">` : ""}
+    ${s.shifts.length && rtMode === "default" ? '<div class="hint" style="flex-basis:100%">倒班的群默认不发日报，用交接班摘要代替</div>' : ""}</div></div>`);
+  html.push(`<div class="save"><button class="btn primary" id="save" ${dirty() ? "" : "disabled"}>保存</button><button class="btn" id="undo" ${dirty() ? "" : "disabled"}>还原</button><span class="msg" id="msg"></span></div>`);
+  $("#form").innerHTML = html.join("");
+  bind();
+}
+
+function bind() {
+  const changed = () => { $("#save").disabled = !dirty(); $("#undo").disabled = !dirty(); $("#msg").textContent = ""; $("#msg").className = "msg"; };
+  $("#role").oninput = (e) => { draft.role = e.target.value; changed(); };
+  document.querySelectorAll("[data-add]").forEach((sel) => sel.onchange = () => {
+    if (sel.value) { draft[sel.dataset.add].push(sel.value); render(); document.querySelector(`[data-add="${sel.dataset.add}"]`).focus(); }
+  });
+  document.querySelectorAll("[data-del]").forEach((b) => b.onclick = () => {
+    draft[b.dataset.del] = draft[b.dataset.del].filter((x) => x !== b.dataset.id); render(); document.querySelector(`[data-add="${b.dataset.del}"]`).focus();
+  });
+  document.querySelectorAll("[data-seg]").forEach((b) => b.onclick = () => {
+    const v = b.dataset.v;
+    if (b.dataset.seg === "level") { draft.auto_extract = v !== "off"; if (v !== "off") draft.extract_level = v; }
+    if (b.dataset.seg === "scope") draft.knowledge_scope = v;
+    if (b.dataset.seg === "rt") draft.report_time = v === "off" ? "off" : v === "custom" ? (draft.report_time && draft.report_time !== "off" ? draft.report_time : cur.defaults.report_time) : "";
+    render();
+    document.querySelector(`[data-seg="${b.dataset.seg}"][data-v="${v}"]`)?.focus();
+  });
+  if ($("#rt")) $("#rt").onchange = (e) => { draft.report_time = e.target.value; changed(); };
+  document.querySelectorAll("[data-shift]").forEach((b) => b.onclick = () => { draft.shifts = draft.shifts.filter((x) => x !== b.dataset.shift); render(); $("#shift-new").focus(); });
+  $("#shift-add").onclick = () => {
+    const v = $("#shift-new").value;
+    if (!v) { $("#shift-new").focus(); return; }
+    if (!draft.shifts.includes(v)) draft.shifts = [...draft.shifts, v].sort();
+    render(); $("#shift-new").focus();
+  };
+  $("#undo").onclick = () => reset();
+  $("#save").onclick = save;
+}
+
+async function save() {
+  const btn = $("#save");
+  btn.disabled = true; $("#msg").textContent = "保存中……"; $("#msg").className = "msg";
+  try {
+    cur = await api(`/admin/api/chats/${encodeURIComponent(cur.chat_id)}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draft) });
+  } catch (e) {
+    $("#msg").textContent = e.message; $("#msg").className = "msg bad"; btn.disabled = false; return;
+  }
+  reset();
+  $("#msg").textContent = "已保存"; $("#msg").className = "msg ok";
+}
+
+addEventListener("beforeunload", (e) => { if (draft && dirty()) e.preventDefault(); });
+init();
+</script>
+</body>
+</html>

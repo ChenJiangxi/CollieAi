@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工单 · 管理者看板 · Collie</title>
+<link rel="stylesheet" href="/admin/assets/base.css">
+<style>
+  .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .filters input[type="search"] { flex: 1; min-width: 220px; }
+  .count { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+  .tickets td.id { color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; width: 56px; }
+  .tickets td.title a { text-decoration: none; }
+  .tickets td.title a:hover { text-decoration: underline; }
+  .tickets td .s { font-size: 12px; color: var(--ink-3); }
+  .tickets tr.on td { background: var(--hover); }
+  .tickets td.nowrap { white-space: nowrap; }
+  .pager { display: flex; justify-content: flex-end; gap: 8px; align-items: center; margin-top: 12px; font-size: 12px; color: var(--ink-3); }
+  /* 单张工单 */
+  .scrim { position: fixed; inset: 0; background: rgba(31,35,41,.18); z-index: 9; }
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 100vw); background: var(--panel); z-index: 10;
+            border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgba(0,0,0,.08); display: flex; flex-direction: column; }
+  .drawer .head { display: flex; gap: 12px; align-items: flex-start; padding: 16px 20px 12px; border-bottom: 1px solid var(--line); }
+  .drawer .head h2 { flex: 1; font-size: 16px; margin: 0; line-height: 1.4; }
+  .drawer .head h2 .tag { vertical-align: 2px; }
+  .drawer .x { border: 0; background: none; font-size: 20px; line-height: 1; color: var(--ink-3); padding: 2px 4px; border-radius: 4px; }
+  .drawer .x:hover { background: var(--hover); color: var(--ink); }
+  .drawer .body { overflow-y: auto; padding: 16px 20px 32px; display: grid; gap: 18px; }
+  .drawer h3 { font-size: 12px; font-weight: 400; color: var(--ink-3); margin: 0 0 6px; }
+  .facts { display: grid; grid-template-columns: 64px 1fr 64px 1fr; gap: 6px 10px; margin: 0; font-size: 13px; }
+  .facts dt { color: var(--ink-3); }
+  .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .text { font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+  .msgs { display: grid; gap: 8px; }
+  .msg { font-size: 13px; background: var(--bg); border-radius: 8px; padding: 8px 10px; }
+  .msg .meta { font-size: 12px; color: var(--ink-3); }
+  .refs { display: grid; gap: 4px; font-size: 13px; }
+  .refs .v { color: var(--ink-3); font-size: 12px; margin-left: 6px; }
+  .timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+  .timeline li { display: grid; grid-template-columns: 82px 1fr; gap: 10px; font-size: 13px; padding: 6px 0; border-bottom: 1px solid var(--line-2); }
+  .timeline li:last-child { border-bottom: 0; }
+  .timeline time { color: var(--ink-3); font-variant-numeric: tabular-nums; font-size: 12px; padding-top: 1px; }
+  .timeline b { font-weight: 600; margin-right: 6px; }
+  .timeline .undone .what { text-decoration: line-through; color: var(--ink-3); }
+  .timeline .quiet { color: var(--ink-2); }
+  @media (max-width: 760px) {
+    .tickets .hide-sm { display: none; }
+    .facts { grid-template-columns: 64px 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <b>管理者看板</b>
+    <nav class="tabs" aria-label="看板页面"><a href="/admin">总览</a><a href="/admin/tickets" aria-current="page">工单</a><a href="/admin/chats">群设置</a></nav>
+    <span class="grow"></span>
+    <span class="who" id="who"></span>
+  </div>
+</header>
+<main>
+  <section class="filters" aria-label="筛选">
+    <select id="f-chat" aria-label="群"><option value="">全部群</option></select>
+    <div class="seg" id="f-status" role="group" aria-label="状态">
+      <button data-v="">全部</button><button data-v="active">未结束</button><button data-v="draft">待确认</button><button data-v="open">处理中</button><button data-v="overdue">超时</button><button data-v="resolved">待验收</button><button data-v="closed">已结案</button><button data-v="dropped">不建单</button>
+    </div>
+    <select id="f-assignee" aria-label="负责人"><option value="">全部负责人</option><option value="none">未定负责人</option></select>
+    <input type="search" id="f-q" placeholder="标题、描述、设备、件号、人名或单号" aria-label="关键字">
+  </section>
+  <section id="list" aria-live="polite"><div class="empty">加载中……</div></section>
+</main>
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="d-title" hidden></aside>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const params = new URLSearchParams(location.search);
+const state = { chat: params.get("chat") || "", status: params.get("status") || "", assignee: params.get("assignee") || "",
+                q: params.get("q") || "", offset: 0 };
+let labels = {}, current = 0, opener = null, filled = false;
+
+function syncUrl() {
+  const p = new URLSearchParams();
+  for (const k of ["chat", "status", "assignee", "q"]) if (state[k]) p.set(k, state[k]);
+  if (current) p.set("id", current);
+  history.replaceState(null, "", "/admin/tickets" + (p.toString() ? "?" + p : ""));
+}
+
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (r.status === 401) { location.href = "/admin/login"; throw new Error("没登录"); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || "加载失败");
+  return data;
+}
+
+async function load() {
+  document.querySelectorAll("#f-status button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === state.status));
+  syncUrl();
+  const p = new URLSearchParams({ ...state });
+  let d;
+  try { d = await getJSON(`/admin/api/tickets?${p}`); }
+  catch (e) { $("#list").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  labels = d.status_labels;
+  $("#who").innerHTML = `${esc(d.user.name)} · ${d.user.role === "admin" ? "全局管理员" : "群负责人"}<a href="/admin/logout">退出</a>`;
+  if (!filled) {
+    $("#f-chat").insertAdjacentHTML("beforeend", d.chats.map((c) => `<option value="${esc(c.chat_id)}">${esc(c.name)}${c.external ? "（外部群）" : ""}</option>`).join(""));
+    $("#f-assignee").insertAdjacentHTML("beforeend", d.assignees.map((a) => `<option value="${esc(a.open_id)}">${esc(a.name)}</option>`).join(""));
+    $("#f-chat").value = state.chat; $("#f-assignee").value = state.assignee; $("#f-q").value = state.q;
+    filled = true;
+  }
+  const rows = d.items.map((t) => `<tr data-id="${t.id}" class="${t.id === current ? "on" : ""}">
+    <td class="id">#${t.id}</td>
+    <td class="title"><a href="?id=${t.id}" data-open="${t.id}">${esc(t.title)}</a>${t.priority === "高" ? '<span class="tag hi">高</span>' : ""}
+      ${t.equipment || t.part ? `<div class="s">${esc([t.equipment, t.part].filter(Boolean).join(" · "))}</div>` : ""}</td>
+    <td class="hide-sm">${esc(t.chat)}</td>
+    <td class="nowrap"><span class="tag ts-${t.status}" style="margin-left:0">${esc(labels[t.status])}</span></td>
+    <td class="nowrap">${esc(t.assignee || "未定")}</td>
+    <td class="nowrap ${t.overdue ? "bad" : ""}">${t.due ? esc(t.due) + (t.overdue ? " 已超时" : "") : '<span class="s">—</span>'}</td>
+    <td class="nowrap hide-sm s">${esc(t.created)}</td></tr>`).join("");
+  const end = Math.min(d.offset + d.items.length, d.total);
+  $("#list").innerHTML = d.total ? `<table class="tickets">
+      <tr><th>单号</th><th>标题</th><th class="hide-sm">群</th><th>状态</th><th>负责人</th><th>截止</th><th class="hide-sm">建单</th></tr>${rows}</table>
+    <div class="pager"><span>${d.offset + 1}–${end} / 共 ${d.total} 张</span>
+      <button class="btn" id="prev" ${d.offset ? "" : "disabled"}>上一页</button><button class="btn" id="next" ${end < d.total ? "" : "disabled"}>下一页</button></div>`
+    : `<div class="empty">没有符合条件的工单。</div>`;
+  $("#prev")?.addEventListener("click", () => { state.offset = Math.max(0, d.offset - d.page_size); load(); });
+  $("#next")?.addEventListener("click", () => { state.offset = d.offset + d.page_size; load(); });
+  document.querySelectorAll("[data-open]").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); open(+a.dataset.open, a); }));
+}
+
+function fact(k, v) { return v ? `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>` : ""; }
+
+async function open(id, from) {
+  current = id; opener = from || null; syncUrl();
+  document.querySelectorAll(".tickets tr").forEach((tr) => tr.classList.toggle("on", +tr.dataset.id === id));
+  const box = $("#drawer");
+  box.hidden = false; $("#scrim").hidden = false;
+  box.innerHTML = `<div class="head"><h2 id="d-title" tabindex="-1">#${id}</h2><button class="x" aria-label="关闭">×</button></div><div class="body"><div class="empty">加载中……</div></div>`;
+  box.querySelector(".x").onclick = close;
+  box.querySelector("#d-title").focus();
+  let d;
+  try { d = await getJSON(`/admin/api/tickets/${id}`); }
+  catch (e) { box.querySelector(".body").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  if (current !== id) return;
+  const t = d.ticket;
+  const html = [];
+  html.push(`<dl class="facts">${fact("群", t.chat + (t.external ? "（外部群）" : ""))}${fact("来源", t.source)}
+    ${fact("负责人", t.assignee)}${fact("提出人", t.reporter)}
+    ${t.due ? `<dt>截止</dt><dd class="${t.overdue ? "bad" : ""}">${esc(t.due)}${t.overdue ? " 已超时" : ""}</dd>` : ""}${fact("类别", t.category)}
+    ${fact("设备", t.equipment)}${fact("件号", t.part)}${fact("工序", t.process)}${fact("跟学", t.followers.join("、"))}
+    ${fact("建单", t.created)}${fact("确认", t.confirmed)}${fact("处理完", t.resolved)}${fact("结案", t.closed)}</dl>`);
+  if (t.detail) html.push(`<div><h3>描述</h3><p class="text">${esc(t.detail)}</p></div>`);
+  if (t.result || t.cause) html.push(`<div><h3>处理结果</h3><p class="text">${esc(t.result || "")}${t.cause ? `\n原因：${esc(t.cause)}` : ""}</p></div>`);
+  if (d.messages.length) html.push(`<div><h3>起因</h3><div class="msgs">${d.messages.map((m) => `<div class="msg"><div class="meta">${esc(m.who)} · ${esc(m.at)}</div>${esc(m.text)}</div>`).join("")}</div></div>`);
+  if (d.refs.length) html.push(`<div><h3>给过的参考</h3><div class="refs">${d.refs.map((r) => `<div>${esc(r.code)} ${esc(r.title)}${r.verdict ? `<span class="v">${esc(r.verdict)}</span>` : ""}</div>`).join("")}</div></div>`);
+  if (d.experience) html.push(`<div><h3>沉淀成经验</h3><div class="refs"><div>${esc(d.experience.code)} ${esc(d.experience.title)}</div></div></div>`);
+  if (d.links.length) html.push(`<div><h3>同步到</h3><div class="chips">${d.links.map((n) => `<span class="chip">${esc(n)}</span>`).join("")}</div></div>`);
+  html.push(`<div><h3>处理记录</h3><ol class="timeline">${d.events.map((e) => `<li class="${e.undone ? "undone" : ""}"><time>${esc(e.at)}</time>
+    <div><b>${esc(e.who)}</b><span class="what ${e.kind === "remind" ? "quiet" : ""}">${esc(e.text)}</span>${e.undone ? '<span class="tag">已撤销</span>' : ""}</div></li>`).join("")}</ol></div>`);
+  box.querySelector(".head h2").innerHTML = `#${t.id} ${esc(t.title)} <span class="tag ts-${t.status}">${esc(t.status_label)}</span>${t.priority === "高" ? '<span class="tag hi">高</span>' : ""}`;
+  box.querySelector(".body").innerHTML = html.join("");
+}
+
+function close() {
+  current = 0; syncUrl();
+  $("#drawer").hidden = true; $("#scrim").hidden = true;
+  document.querySelectorAll(".tickets tr.on").forEach((tr) => tr.classList.remove("on"));
+  (opener && document.contains(opener) ? opener : $("#f-q")).focus();
+}
+
+$("#scrim").onclick = close;
+addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#drawer").hidden) close(); });
+$("#f-chat").onchange = (e) => { state.chat = e.target.value; state.offset = 0; load(); };
+$("#f-assignee").onchange = (e) => { state.assignee = e.target.value; state.offset = 0; load(); };
+document.querySelectorAll("#f-status button").forEach((b) => b.onclick = () => { state.status = b.dataset.v; state.offset = 0; load(); });
+let timer;
+$("#f-q").addEventListener("input", (e) => { clearTimeout(timer); timer = setTimeout(() => { state.q = e.target.value.trim(); state.offset = 0; load(); }, 300); });
+
+load();
+if (+params.get("id")) open(+params.get("id"));
+</script>
+</body>
+</html>

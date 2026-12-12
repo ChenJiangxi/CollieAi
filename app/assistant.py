@@ -397,6 +397,9 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         if "auto_extract" in args:
             changes["auto_extract"] = bool(args["auto_extract"])
         if args.get("knowledge_scope") in ("shared", "private"):
+            chat = await people.ensure_chat(ctx.chat_id)
+            if args["knowledge_scope"] == "shared" and chat.get("external") and not people.is_admin(ctx.asker):
+                return {"error": "外部群里有企业外的人，改成和内部群互通要全局管理员来改"}
             changes["knowledge_scope"] = args["knowledge_scope"]
         if args.get("extract_level") in ("strict", "normal", "loose"):
             changes["extract_level"] = args["extract_level"]
