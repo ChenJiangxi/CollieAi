@@ -19,6 +19,7 @@ class FeishuError(Exception):
     def __init__(self, code: int, msg: str, path: str = ""):
         super().__init__(f"飞书接口 {path} 出错 {code}: {msg}")
         self.code = code
+        self.msg = msg
 
 
 def client() -> httpx.AsyncClient:

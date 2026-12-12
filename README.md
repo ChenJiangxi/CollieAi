@@ -46,6 +46,7 @@ git clone https://github.com/ChenJiangxi/CollieAi.git
 cd CollieAi
 python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
 cp .env.example .env   # 配置 FEISHU_APP_ID、FEISHU_APP_SECRET 与模型密钥
+.venv/bin/python -m app.doctor   # 体检：逐项检查配置、模型和飞书权限，告诉你哪项没配好
 .venv/bin/python -m app.main
 ```
 
@@ -62,4 +63,4 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-飞书开放平台权限清单、长连接事件/回调配置、`@Collie` 完整指令、设备告警 Webhook 接口与代码模块说明见 [`docs/SETUP.md`](docs/SETUP.md)。
+飞书开放平台权限清单、长连接事件/回调配置、体检命令、`@Collie` 完整指令、设备告警 Webhook 接口与代码模块说明见 [`docs/SETUP.md`](docs/SETUP.md)。
