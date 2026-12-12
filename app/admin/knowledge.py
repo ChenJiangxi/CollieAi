@@ -75,23 +75,14 @@ async def _own(table: str, rid: int, user: dict) -> dict:
     return row
 
 
-@router.get("/api/knowledge")
-async def knowledge_list(kind: str = "experiences", chat: str = "", state: str = "", q: str = "", offset: int = 0,
-                         user: dict = Depends(current)) -> dict:
+def _check_kind(kind: str, state: str) -> str:
     if kind not in FIELDS:
         raise HTTPException(400, "kind 只能是 experiences、standards、decisions")
-    if state not in STATES[kind]:
-        state = ""
-    scope, args, chat_names = await _scope(user, chat)
+    return state if state in STATES[kind] else ""
 
-    counts = {
-        "experiences": "SELECT COUNT(*) AS n FROM experiences WHERE outdated_at=0 AND ",
-        "standards": "SELECT COUNT(*) AS n FROM standards WHERE status='approved' AND ",
-        "drafts": "SELECT COUNT(*) AS n FROM standards WHERE status='draft' AND ",
-        "decisions": "SELECT COUNT(*) AS n FROM decisions WHERE status='active' AND ",
-    }
-    counts = {k: ((await db.fetchone(sql + scope, args)) or {}).get("n", 0) for k, sql in counts.items()}
 
+def knowledge_filter(kind: str, state: str, scope: str, args: list, q: str) -> tuple[str, list]:
+    """（WHERE 片段, 参数）。知识列表和导出共用，筛选结果完全一致。"""
     where, wargs = [scope, STATES[kind][state]], list(args)
     q = q.strip()[:60]
     if q:
@@ -103,7 +94,24 @@ async def knowledge_list(kind: str = "experiences", chat: str = "", state: str =
             qargs.append(int(m[1]))
         where.append("(" + " OR ".join(conds) + ")")
         wargs += qargs
-    sql_where = " AND ".join(where)
+    return " AND ".join(where), wargs
+
+
+@router.get("/api/knowledge")
+async def knowledge_list(kind: str = "experiences", chat: str = "", state: str = "", q: str = "", offset: int = 0,
+                         user: dict = Depends(current)) -> dict:
+    state = _check_kind(kind, state)
+    scope, args, chat_names = await _scope(user, chat)
+
+    counts = {
+        "experiences": "SELECT COUNT(*) AS n FROM experiences WHERE outdated_at=0 AND ",
+        "standards": "SELECT COUNT(*) AS n FROM standards WHERE status='approved' AND ",
+        "drafts": "SELECT COUNT(*) AS n FROM standards WHERE status='draft' AND ",
+        "decisions": "SELECT COUNT(*) AS n FROM decisions WHERE status='active' AND ",
+    }
+    counts = {k: ((await db.fetchone(sql + scope, args)) or {}).get("n", 0) for k, sql in counts.items()}
+
+    sql_where, wargs = knowledge_filter(kind, state, scope, args, q)
     total = ((await db.fetchone(f"SELECT COUNT(*) AS n FROM {kind} WHERE {sql_where}", wargs)) or {}).get("n", 0)
     offset = max(0, offset)
     order = "CASE status WHEN 'draft' THEN 0 ELSE 1 END, id DESC" if kind == "standards" else "id DESC"

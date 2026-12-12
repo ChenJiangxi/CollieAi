@@ -22,12 +22,13 @@ from .config import get_settings
 
 app = FastAPI(title="collieAi", docs_url=None, redoc_url=None)
 
-from .admin import api as admin_api, auth as admin_auth, knowledge as admin_knowledge, pages as admin_pages  # noqa: E402  管理者看板 /admin
+from .admin import api as admin_api, auth as admin_auth, export as admin_export, knowledge as admin_knowledge, pages as admin_pages  # noqa: E402  管理者看板 /admin
 
 app.include_router(admin_auth.router)
 app.include_router(admin_api.router)
 app.include_router(admin_pages.router)
 app.include_router(admin_knowledge.router)
+app.include_router(admin_export.router)
 
 
 class Alarm(BaseModel):

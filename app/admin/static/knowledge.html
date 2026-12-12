@@ -63,6 +63,7 @@
     <div class="seg" id="f-state" role="group" aria-label="状态"></div>
     <select id="f-chat" aria-label="群"><option value="">全部群</option></select>
     <input type="search" id="f-q" aria-label="关键字">
+    <button class="btn" id="export" title="按当前类别和筛选导出全部，不分页">导出 CSV</button>
   </section>
   <div class="notice" id="notice" role="status"></div>
   <section id="list" aria-live="polite"><div class="empty">加载中……</div></section>
@@ -227,6 +228,28 @@ function done(message, row) {
   load();
 }
 
+async function download(btn, url) {
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = "导出中……";
+  try {
+    const r = await fetch(url);
+    if (r.status === 401) { location.href = "/admin/login"; return; }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "导出失败");
+    const m = /filename\*=UTF-8''([^;]+)/.exec(r.headers.get("Content-Disposition") || "");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await r.blob());
+    a.download = m ? decodeURIComponent(m[1]) : "collie.csv";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch (e) { alert(e.message); }
+  finally { btn.disabled = false; btn.textContent = label; }
+}
+
+$("#export").onclick = (e) => {
+  const p = new URLSearchParams({ kind: state.kind });
+  for (const k of ["state", "chat", "q"]) if (state[k]) p.set(k, state[k]);
+  download(e.currentTarget, `/admin/api/export/knowledge?${p}`);
+};
 $("#f-chat").onchange = (e) => { state.chat = e.target.value; state.offset = 0; load(); };
 document.querySelectorAll("#f-kind button").forEach((b) => b.onclick = () => {
   if (state.kind === b.dataset.v) return;

@@ -76,9 +76,8 @@ def _stamp(ts: int | None) -> str:
 
 # ---------- 工单查询 ----------
 
-@router.get("/api/tickets")
-async def list_tickets(chat: str = "", status: str = "", assignee: str = "", q: str = "", offset: int = 0,
-                       user: dict = Depends(current)) -> dict:
+async def ticket_filter(user: dict, chat: str, status: str, assignee: str, q: str) -> tuple[str, list, list[dict]]:
+    """（WHERE 片段, 参数, 能看的群）。工单列表和导出共用，筛选结果完全一致。"""
     chats = await _chats(user)
     chat_names = {c["chat_id"]: c["name"] for c in chats}
     ids = [chat] if chat in chat_names else list(chat_names)
@@ -115,7 +114,15 @@ async def list_tickets(chat: str = "", status: str = "", assignee: str = "", q: 
             args_q += people_ids * 2
         where.append("(" + " OR ".join(conds) + ")")
         args += args_q
-    sql_where = " AND ".join(where)
+    return " AND ".join(where), args, chats
+
+
+@router.get("/api/tickets")
+async def list_tickets(chat: str = "", status: str = "", assignee: str = "", q: str = "", offset: int = 0,
+                       user: dict = Depends(current)) -> dict:
+    sql_where, args, chats = await ticket_filter(user, chat, status, assignee, q)
+    chat_names = {c["chat_id"]: c["name"] for c in chats}
+    now = tu.now()
     total = (await db.fetchone(f"SELECT COUNT(*) AS n FROM tickets WHERE {sql_where}", args) or {}).get("n", 0)
     offset = max(0, offset)
     rows = await db.fetchall(f"SELECT * FROM tickets WHERE {sql_where} ORDER BY id DESC LIMIT ? OFFSET ?",

@@ -67,6 +67,7 @@
     </div>
     <select id="f-assignee" aria-label="负责人"><option value="">全部负责人</option><option value="none">未定负责人</option></select>
     <input type="search" id="f-q" placeholder="标题、描述、设备、件号、人名或单号" aria-label="关键字">
+    <button class="btn" id="export" title="按当前筛选导出全部，不分页">导出 CSV</button>
   </section>
   <section id="list" aria-live="polite"><div class="empty">加载中……</div></section>
 </main>
@@ -171,6 +172,28 @@ function close() {
   (opener && document.contains(opener) ? opener : $("#f-q")).focus();
 }
 
+async function download(btn, url) {
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = "导出中……";
+  try {
+    const r = await fetch(url);
+    if (r.status === 401) { location.href = "/admin/login"; return; }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "导出失败");
+    const m = /filename\*=UTF-8''([^;]+)/.exec(r.headers.get("Content-Disposition") || "");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await r.blob());
+    a.download = m ? decodeURIComponent(m[1]) : "collie.csv";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch (e) { alert(e.message); }
+  finally { btn.disabled = false; btn.textContent = label; }
+}
+
+$("#export").onclick = (e) => {
+  const p = new URLSearchParams();
+  for (const k of ["chat", "status", "assignee", "q"]) if (state[k]) p.set(k, state[k]);
+  download(e.currentTarget, `/admin/api/export/tickets?${p}`);
+};
 $("#scrim").onclick = close;
 addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#drawer").hidden) close(); });
 $("#f-chat").onchange = (e) => { state.chat = e.target.value; state.offset = 0; load(); };

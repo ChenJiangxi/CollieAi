@@ -215,7 +215,7 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 | `app/docs.py` / `app/datasources.py` | 飞书文档读取检索；业务数据只读问数与风险监控 |
 | `app/onboarding.py` / `app/mentoring.py` / `app/digest.py` | 新人入门；带教；早间待办与组织体检私信 |
 | `app/privacy.py` | 外部群与模型输入脱敏 |
-| `app/admin/` | 管理者看板：`auth.py` 飞书登录，`api.py` 总览统计，`pages.py` 工单查询和群设置，`knowledge.py` 经验、标准做法、规矩的管理，`static/` 页面和共用样式 |
+| `app/admin/` | 管理者看板：`auth.py` 飞书登录，`api.py` 总览统计，`pages.py` 工单查询和群设置，`knowledge.py` 经验、标准做法、规矩的管理，`export.py` 工单和知识导出 CSV，`static/` 页面和共用样式 |
 | `app/sim/` | 本地演示模式（假飞书、剧本、模拟业务库） |
 | `app/doctor.py` | 体检：逐项检查配置、模型、飞书凭据和权限 |
 | `app/preflight.py` / `app/backup.py` / `app/healthcheck.py` | 启动时的配置校验（体检也用）；每天在线备份数据库、手动备份；Docker 健康检查 |
