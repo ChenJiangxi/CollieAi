@@ -148,7 +148,7 @@ function expRow(x) {
     ${meta([esc(x.chat), esc([x.equipment, x.part].filter(Boolean).join(" · ")), x.handler && `处理人 ${esc(x.handler)}`, x.duration && `用时 ${esc(x.duration)}`, esc(x.date), ticket, uses(x.stats, "用上")])}
     <div class="body"><p class="clamp"><span class="lbl">处理</span>${esc(x.action || "—")}</p>
       <details><summary>现象和原因</summary>${line("现象", x.symptom)}${line("原因", x.cause)}${line("处理", x.action)}${line("工序", x.process)}</details></div>
-    ${x.outdated_note ? `<div class="note">标为过时：${esc(x.outdated_note)}</div>` : ""}
+    ${x.outdated_note ? `<div class="note">${esc(x.outdated_note)}</div>` : ""}
     <div class="acts">${x.outdated ? btn("exp-restore", x.id, "恢复推荐") : btn("exp-outdated", x.id, "标为过时")}</div>
   </article>`;
 }
@@ -168,20 +168,18 @@ function stdRow(x) {
         ${x.checks.length ? `<p class="lbl">怎么确认处理好了</p><ul>${x.checks.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
         ${x.cautions.length ? `<p class="lbl">注意</p><ul>${x.cautions.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
         ${line(x.supersedes ? "修订原因" : "起草原因", x.reason)}</details>` : ""}</div>
-    ${x.retired_note ? `<div class="note">停用：${esc(x.retired_note)}</div>` : ""}
+    ${x.retired_note ? `<div class="note">${esc(x.retired_note)}</div>` : ""}
     <div class="acts">${acts}</div>
   </article>`;
 }
 
 function decRow(x) {
-  const end = x.status === "superseded" ? `被 D-${x.superseded_by} 替换${x.ended_note ? "，" + esc(x.ended_note) : ""}`
-    : x.ended_note ? `${esc(x.status_label.replace("已", ""))}：${esc(x.ended_note)}` : "";
   return `<article class="k ${x.status === "active" ? "" : "off"}" id="k-${x.id}">
     <div class="t"><span class="code">D-${x.id}</span>${esc(x.content)}${x.status === "active" ? "" : `<span class="tag st-${x.status}">${esc(x.status_label)}</span>`}</div>
     ${meta([esc(x.chat), esc(x.subject), esc([x.equipment, x.part].filter(Boolean).join(" · ")), x.by && `${esc(x.by)} 定的`, esc(x.date),
             x.breaches && `<span class="${x.breaches >= 3 ? "stat-bad" : ""}">没照做被提醒 ${x.breaches} 次</span>`])}
     ${x.reason ? `<div class="body">${line("为什么", x.reason)}</div>` : ""}
-    ${end ? `<div class="note">${end}</div>` : ""}
+    ${x.ended_note ? `<div class="note">${esc(x.ended_note)}</div>` : ""}
     <div class="acts">${x.status === "active" ? btn("dec-stop", x.id, "停用") : ""}</div>
   </article>`;
 }

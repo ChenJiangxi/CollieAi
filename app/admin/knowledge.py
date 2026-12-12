@@ -123,7 +123,7 @@ async def knowledge_list(kind: str = "experiences", chat: str = "", state: str =
             "handler": _who(names, r["handler_open_id"]), "ticket": r["ticket_id"] or 0, "date": _date(r["created_at"]),
             "duration": tu.duration(r["duration_seconds"]) if r.get("duration_seconds") is not None else "",
             "stats": stats.get(r["id"], {}), "outdated": bool(r["outdated_at"]),
-            "outdated_note": _end_note(r["outdated_at"], r["outdated_by"], r["outdated_reason"], names),
+            "outdated_note": _end_note(r["outdated_at"], r["outdated_by"], r["outdated_reason"], names, "标为过时"),
         } for r in rows]
     elif kind == "standards":
         stats = await learning.use_stats("standard", [r["id"] for r in rows])
@@ -139,7 +139,7 @@ async def knowledge_list(kind: str = "experiences", chat: str = "", state: str =
             "reason": r["reason"], "newer": newer.get(r["id"], 0),
             "approved": _date(r["approved_at"]), "approver": _who(names, r["approved_by"]) if r["status"] != "draft" else "",
             "stats": stats.get(r["id"], {}),
-            "retired_note": _end_note(r["retired_at"], r["retired_by"], r["retired_reason"], names),
+            "retired_note": _end_note(r["retired_at"], r["retired_by"], r["retired_reason"], names, "停用"),
         } for r in rows]
     else:
         breaches = await decisions.breach_counts([r["chat_id"] for r in rows] if rows else [], 0)
@@ -150,7 +150,9 @@ async def knowledge_list(kind: str = "experiences", chat: str = "", state: str =
             "equipment": r["equipment"], "part": r["part"], "by": _who(names, r["decided_by"]),
             "date": _date(r["created_at"]), "breaches": breaches.get(r["id"], 0),
             "superseded_by": r["superseded_by"] or 0,
-            "ended_note": _end_note(r["ended_at"], r["ended_by"], r["end_reason"], names) if r["status"] != "active" else "",
+            "ended_note": _end_note(r["ended_at"], r["ended_by"], r["end_reason"], names,
+                                    _DEC_VERBS.get(r["status"], "结束").format(r["superseded_by"]))
+            if r["status"] != "active" else "",
         } for r in rows]
 
     return {
@@ -161,13 +163,15 @@ async def knowledge_list(kind: str = "experiences", chat: str = "", state: str =
     }
 
 
-def _end_note(at: int | None, by: str, reason: str, names: dict) -> str:
-    """「12-03 陈静：换了新扳手」这样的一行；没结束返回空串。"""
+_DEC_VERBS = {"stopped": "停用", "revoked": "撤销", "superseded": "替换成 D-{}"}
+
+
+def _end_note(at: int | None, by: str, reason: str, names: dict, verb: str) -> str:
+    """「12-03 陈静标为过时：换了新扳手」这样的一行；没结束返回空串。"""
     if not at:
         return ""
-    who = "Collie" if by == "bot" else _who(names, by)
-    head = " ".join(x for x in (tu.local(at).strftime("%m-%d"), who) if x)
-    return head + (f"：{reason}" if reason else "")
+    who = "Collie " if by == "bot" else _who(names, by)
+    return f"{tu.local(at).strftime('%m-%d')} {who}{verb}" + (f"：{reason}" if reason else "")
 
 
 class Mark(BaseModel):
