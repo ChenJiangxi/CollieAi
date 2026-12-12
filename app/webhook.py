@@ -1,17 +1,22 @@
 """HTTP 入口：健康检查，以及给设备、MES、巡检系统推告警用的接口（推进来变成待确认的工单）。
 
+GET /healthz：飞书长连接在跑、数据库能读、提醒轮询最近 20 分钟内跑完过一轮，才回 200，否则 503 并写明哪项不对。
+  Docker 的 HEALTHCHECK 用 python -m app.healthcheck 调它。
+
 POST /api/alarm
   请求头 X-Alarm-Token: <ALARM_TOKEN>
   {"chat_id": "oc_xxx", "title": "540T 滑块温度连续超阈值", "detail": "...", "equipment": "冲压 B 线 540T",
    "part": "", "process": "", "priority": "高", "assignee_open_id": "", "due_minutes": 30}
 """
 
+import asyncio
 import hmac
+import time
 
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
-from . import events, tickets
+from . import db, events, tickets, worker
 from . import timeutil as tu
 from .config import get_settings
 
@@ -37,12 +42,25 @@ class Alarm(BaseModel):
     due_minutes: int | None = None
 
 
+WORKER_STALL = 20 * 60  # 提醒轮询多久没跑完一轮算卡住（一轮里会调模型写摘要，正常也可能要几分钟）
+
+
 @app.get("/healthz")
 async def healthz() -> dict:
-    alive = events.ws_alive()
-    if not alive:
-        raise HTTPException(503, "飞书长连接没在运行")
-    return {"ok": True, "feishu_ws": alive, "time": tu.fmt_model(tu.now())}
+    problems = []
+    if not get_settings().sim_mode and not events.ws_alive():  # 演示模式不连飞书
+        problems.append("飞书长连接没在运行")
+    try:
+        await asyncio.wait_for(db.fetchone("SELECT 1"), timeout=5)
+    except Exception as e:  # noqa: BLE001  库没连上、被锁住、超时都算
+        problems.append(f"数据库读不了：{e.__class__.__name__} {e}".strip())
+    idle = time.monotonic() - worker.HEARTBEAT if worker.HEARTBEAT else None
+    if idle is not None and idle > WORKER_STALL:
+        problems.append(f"提醒轮询 {int(idle // 60)} 分钟没跑完一轮，可能卡住了")
+    if problems:
+        raise HTTPException(503, "；".join(problems))
+    return {"ok": True, "feishu_ws": events.ws_alive(), "worker_idle_seconds": int(idle) if idle is not None else None,
+            "time": tu.fmt_model(tu.now())}
 
 
 @app.post("/api/alarm")

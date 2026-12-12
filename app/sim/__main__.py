@@ -20,8 +20,9 @@ os.environ.setdefault("EXTRACT_MAX_WAIT_SECONDS", "15")
 os.environ.setdefault("SIM_MODE", "1")  # 管理者看板不走飞书登录，选人登录
 os.environ.setdefault("ADMIN_OPEN_IDS", "ou_sim_chen")  # 演示里陈静（生产计划）是全局管理员
 os.environ.setdefault("DATASOURCES_FILE", str(ROOT / "data" / "sim_datasources.json"))  # 模拟 MES 的只读查询
+os.environ.setdefault("BACKUP_TIME", "off")  # 演示数据不备份
 
-from .. import db, events, llm, worker  # noqa: E402  环境变量要先于配置读取
+from .. import db, events, llm, preflight, worker  # noqa: E402  环境变量要先于配置读取
 from ..config import get_settings  # noqa: E402
 from ..webhook import app  # noqa: E402
 from . import backend, seed, web  # noqa: E402
@@ -31,8 +32,9 @@ async def amain() -> None:
     import uvicorn
 
     s = get_settings()
-    if not s.llm_api_key:
-        sys.exit("缺少模型密钥：设置 LLM_API_KEY（或 DEEPSEEK_API_KEY）后再运行")
+    errors, warns = preflight.check(sim=True)
+    if errors:
+        sys.exit(preflight.report(errors, warns))
     if "--reset" in sys.argv:
         for suffix in ("", "-wal", "-shm"):
             Path(s.db_path + suffix).unlink(missing_ok=True)

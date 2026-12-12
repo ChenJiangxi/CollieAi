@@ -25,11 +25,16 @@ STATE_COOKIE = "collie_admin_state"
 TTL = 12 * 3600
 
 
+_FALLBACK_SECRET = secrets.token_bytes(32)  # 既没有 SESSION_SECRET 也没有 App Secret（只有演示会这样）：每次启动随机一个，重启后要重新登录
+
+
 def _secret() -> bytes:
     s = get_settings()
     if s.session_secret:
         return s.session_secret.encode()
-    return hmac.new((s.feishu_app_secret or "collie-dev").encode(), b"collie-admin-session", hashlib.sha256).digest()
+    if s.feishu_app_secret:
+        return hmac.new(s.feishu_app_secret.encode(), b"collie-admin-session", hashlib.sha256).digest()
+    return _FALLBACK_SECRET  # 以前这里用写死的 "collie-dev"，谁都能照着签出管理员的 cookie
 
 
 def _b64(b: bytes) -> str:

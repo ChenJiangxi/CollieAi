@@ -1,0 +1,197 @@
+"""启动前校验配置：服务（python -m app.main）和演示（python -m app.sim）启动时先跑一遍，
+有错就一次列出全部问题并退出，不带着写错的配置跑起来——比如每天预算写成「50万」，
+以前会悄悄按 0（不限）处理；日报时间写成「18点」，以前日报就一直不发。
+
+只查本机就能判断的：必填项、写法、目录能不能写、SQLite 版本、危险开关。
+飞书凭据对不对，main.py 在启动时试拿一次 token；权限够不够、模型能不能调通，用体检命令 python -m app.doctor。
+体检命令也用这里的函数，两边的判断保持一致。
+"""
+
+import json
+import os
+import sqlite3
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .config import ROOT, get_settings
+
+# （环境变量, Settings 字段, 最小值, 最大值）
+INT_VARS = [
+    ("LLM_TIMEOUT", "llm_timeout", 1, None), ("LLM_DAILY_TOKEN_BUDGET", "llm_daily_token_budget", 0, None),
+    ("EXTRACT_QUIET_SECONDS", "extract_quiet_seconds", 0, None),
+    ("EXTRACT_MAX_WAIT_SECONDS", "extract_max_wait_seconds", 0, None),
+    ("REMIND_BEFORE_MINUTES", "remind_before_minutes", 0, None),
+    ("ESCALATE_AFTER_MINUTES", "escalate_after_minutes", 0, None), ("DRAFT_TTL_HOURS", "draft_ttl_hours", 1, None),
+    ("MESSAGE_RETENTION_DAYS", "message_retention_days", 0, None),
+    ("BITABLE_PULL_MINUTES", "bitable_pull_minutes", 0, None), ("HTTP_PORT", "http_port", 1, 65535),
+]
+# （环境变量, Settings 字段, 管什么）；写 off 表示不做
+TIME_VARS = [("DAILY_REPORT_TIME", "daily_report_time", "群日报"), ("WEEKLY_REPORT_TIME", "weekly_report_time", "周一周报"),
+             ("PERSONAL_DIGEST_TIME", "personal_digest_time", "早间待办私信"), ("BACKUP_TIME", "backup_time", "每天备份")]
+FEISHU_DOMAINS = ("https://open.feishu.cn", "https://open.larksuite.com")
+
+
+def hhmm_ok(v: str) -> bool:
+    if v == "off":
+        return True
+    try:
+        h, m = (int(x) for x in v.split(":"))
+    except ValueError:
+        return False
+    return 0 <= h < 24 and 0 <= m < 60
+
+
+def bad_ints() -> list[str]:
+    """写了、但不是整数或超出范围的数字配置，每条写成「名字=值 怎么不对」。"""
+    out = []
+    for name, _, lo, hi in INT_VARS:
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            continue
+        try:
+            v = int(raw)
+        except ValueError:
+            out.append(f"{name}={raw} 不是整数（不要带单位）")
+            continue
+        if v < lo or (hi is not None and v > hi):
+            out.append(f"{name}={raw} 要" + (f"在 {lo}–{hi} 之间" if hi is not None else f"不小于 {lo}"))
+    return out
+
+
+def bad_times() -> list[tuple[str, str, str]]:
+    """认不出的时刻配置：（名字, 值, 管什么）。"""
+    s = get_settings()
+    return [(name, getattr(s, attr), what) for name, attr, what in TIME_VARS if not hhmm_ok(getattr(s, attr))]
+
+
+def partial_models() -> list[tuple[str, list[str], list[str]]]:
+    """备用模型、看图模型只配了一部分的：（名称, 三个变量名, 缺的变量名）。"""
+    s = get_settings()
+    out = []
+    for label, prefix, vals in (("备用模型", "LLM_FALLBACK_", (s.llm_fallback_base_url, s.llm_fallback_api_key, s.llm_fallback_model)),
+                                ("看图模型", "VISION_", (s.vision_base_url, s.vision_api_key, s.vision_model))):
+        names = [f"{prefix}{k}" for k in ("BASE_URL", "API_KEY", "MODEL")]
+        missing = [n for n, v in zip(names, vals) if not v]
+        if 0 < len(missing) < 3:
+            out.append((label, names, missing))
+    return out
+
+
+def bad_prices() -> list[str]:
+    """写了但认不出的单价变量名。"""
+    from . import usage
+
+    s = get_settings()
+    return [n for n, v in (("LLM_PRICE", s.llm_price), ("LLM_FALLBACK_PRICE", s.llm_fallback_price),
+                           ("VISION_PRICE", s.vision_price)) if v and usage.parse_price(v) is None]
+
+
+def sqlite_problem() -> str:
+    """SQLite 不支持 trigram 全文检索时返回原因（要 3.34 以上）。"""
+    try:
+        con = sqlite3.connect(":memory:")
+        try:
+            con.execute("CREATE VIRTUAL TABLE t USING fts5(body, tokenize='trigram')")
+        finally:
+            con.close()
+    except sqlite3.OperationalError as e:
+        return f"SQLite {sqlite3.sqlite_version} 不支持 trigram 全文检索（要 3.34 以上）：{e}"
+    return ""
+
+
+def unwritable(d: Path) -> str:
+    """目录不能写（或者建不出来）时返回原因。"""
+    probe = d
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    if not probe.is_dir():
+        return f"{probe} 不是目录"
+    if not os.access(probe, os.W_OK | os.X_OK):
+        return f"{probe} 不能写" + ("" if probe == d else f"，建不了 {d}")
+    return ""
+
+
+def datasources_problem() -> tuple[str, str]:
+    """（错误, 提醒）：业务数据配置文件写坏了是错误；明确指定了却不存在是提醒。"""
+    raw = os.environ.get("DATASOURCES_FILE", "").strip()
+    path = Path(raw) if raw else ROOT / "data" / "datasources.json"
+    if not path.exists():
+        return "", (f"DATASOURCES_FILE={raw} 这个文件不存在，问业务数据和风险监控用不了" if raw else "")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return f"业务数据配置 {path} 读不了或不是合法 JSON：{e}", ""
+    if not isinstance(data, dict):
+        return f"业务数据配置 {path} 最外层要是一个对象（{{\"sources\": [...], \"watches\": [...]}}）", ""
+    return "", ""
+
+
+def check(sim: bool = False) -> tuple[list[str], list[str]]:
+    """（错误, 提醒），每条写清哪项、怎么了、怎么改。sim=True 是本地演示：不查飞书相关的项。"""
+    s = get_settings()
+    errors: list[str] = []
+    warns: list[str] = []
+
+    if not sim:
+        for name, v in (("FEISHU_APP_ID", s.feishu_app_id), ("FEISHU_APP_SECRET", s.feishu_app_secret)):
+            if not v:
+                errors.append(f"{name} 没设：在飞书开放平台应用的「凭证与基础信息」里复制，用环境变量注入（见 docs/SETUP.md）")
+        if s.feishu_app_id and not s.feishu_app_id.startswith("cli_"):
+            warns.append("FEISHU_APP_ID 不是 cli_ 开头，看看是不是复制成了别的字段")
+        if s.feishu_domain.rstrip("/") not in FEISHU_DOMAINS:
+            warns.append(f"FEISHU_DOMAIN={s.feishu_domain}：国内飞书用 {FEISHU_DOMAINS[0]}，海外 Lark 用 {FEISHU_DOMAINS[1]}")
+        if s.sim_mode:
+            errors.append("SIM_MODE=1 只给本地演示用：开着时看板不走飞书登录，谁都能选人登录。正式环境把它从 .env 和环境变量里去掉")
+        if not s.admin_open_ids:
+            warns.append("ADMIN_OPEN_IDS 没设：没人能开通多维表、在看板里看全部群、收预算和备份失败的提醒。"
+                         f"在群里 @{s.bot_name} 说「我的ID」查 open_id")
+        elif any(not x.startswith("ou_") for x in s.admin_open_ids):
+            warns.append("ADMIN_OPEN_IDS 里有不是 ou_ 开头的，不像 open_id（每个应用的 open_id 不一样，换了应用要重新查）")
+        if not s.public_base_url:
+            warns.append("PUBLIC_BASE_URL 没设：看板的飞书登录用不了")
+        if s.alarm_token and len(s.alarm_token) < 16:
+            warns.append("ALARM_TOKEN 太短，容易被猜到：换成 32 位以上的随机串")
+
+    if not s.llm_api_key:
+        errors.append("模型密钥没设：设 LLM_API_KEY（用 DeepSeek 时也可以设 DEEPSEEK_API_KEY），用环境变量注入")
+    for label, names, missing in partial_models():
+        errors.append(f"{label}只配了一部分，缺 {'、'.join(missing)}：{'、'.join(names)} 三个要一起配，不用就三个都不设")
+    for name in bad_prices():
+        errors.append(f"{name} 写法认不出：写成「输入,输出」或「输入,输出,缓存命中的输入」，单位是元 / 百万 token，比如 2,8,0.04")
+    try:
+        ZoneInfo(s.tz_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        errors.append(f"TZ_NAME={s.tz_name} 认不出：写成 Asia/Shanghai 这样的时区名")
+    errors += bad_ints()
+    for name, v, what in bad_times():
+        errors.append(f"{name}={v} 认不出：写成 HH:MM（比如 08:30），不要{what}就写 off")
+    if s.session_secret and len(s.session_secret) < 16:
+        errors.append("SESSION_SECRET 太短（至少 16 位），看板登录的 cookie 容易被伪造：换成 32 位以上的随机串")
+
+    if p := sqlite_problem():
+        errors.append(p + "。升级系统的 SQLite，或者用 Docker 部署")
+    db_path = Path(s.db_path)
+    if p := unwritable(db_path.parent):
+        errors.append(f"数据库目录 {p}：换个能写的 DB_PATH，或者给运行用户写权限")
+    elif db_path.exists() and not os.access(db_path, os.W_OK):
+        errors.append(f"数据库文件 {db_path} 不能写：给运行用户写权限")
+    if s.backup_time != "off":
+        from .backup import folder
+
+        if p := unwritable(folder()):
+            errors.append(f"备份目录 {p}：设 BACKUP_DIR 换个能写的目录，不备份就设 BACKUP_TIME=off")
+
+    if not sim:
+        err, warn = datasources_problem()
+        errors += [err] if err else []
+        warns += [warn] if warn else []
+    return errors, warns
+
+
+def report(errors: list[str], warns: list[str]) -> str:
+    """拼成启动失败时打印的一段话。"""
+    lines = ["配置有问题，没有启动："] + [f"  · {e}" for e in errors]
+    if warns:
+        lines += ["另外这几项也看一下："] + [f"  · {w}" for w in warns]
+    lines.append("改好后再启动。模型能不能调通、飞书权限够不够，用 python -m app.doctor 逐项查。")
+    return "\n".join(lines)

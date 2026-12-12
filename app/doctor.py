@@ -31,7 +31,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from . import cards, feishu
+from . import backup, cards, feishu, preflight
 from .config import ROOT, get_settings
 from .llm import parse_json
 
@@ -40,14 +40,7 @@ MARK = {OK: "✓", WARN: "!", FAIL: "✗", SKIP: "-"}
 NO_SCOPE = {99991672, 230027}  # 应用没开通接口要的权限（99991672 的报错里带权限名和申请链接）
 ACTIVATE = {0: "租户待安装", 1: "租户停用", 2: "租户启用", 3: "安装后待启用", 4: "升级待启用",
             5: "license 过期停用", 6: "套餐到期或降级停用"}
-TOKEN_HINTS = {10015: "App Secret 不对", 20002: "App ID 和 App Secret 不是同一个应用的", 50003: "App ID 不对"}
 
-INT_VARS = [("LLM_TIMEOUT", "llm_timeout"), ("LLM_DAILY_TOKEN_BUDGET", "llm_daily_token_budget"), ("EXTRACT_QUIET_SECONDS", "extract_quiet_seconds"),
-            ("EXTRACT_MAX_WAIT_SECONDS", "extract_max_wait_seconds"), ("REMIND_BEFORE_MINUTES", "remind_before_minutes"),
-            ("ESCALATE_AFTER_MINUTES", "escalate_after_minutes"), ("DRAFT_TTL_HOURS", "draft_ttl_hours"),
-            ("MESSAGE_RETENTION_DAYS", "message_retention_days"), ("HTTP_PORT", "http_port")]
-TIME_VARS = [("DAILY_REPORT_TIME", "daily_report_time", "群日报"), ("WEEKLY_REPORT_TIME", "weekly_report_time", "周一周报"),
-             ("PERSONAL_DIGEST_TIME", "personal_digest_time", "早间待办私信")]
 
 # 只能靠事件收到、没法用接口试的权限，按名字在已开通列表里找（列了几个写法的，开通任一个就行）
 EVENT_SCOPES = [
@@ -106,16 +99,6 @@ def _console() -> str:
     return f"{base}/app/{s.feishu_app_id}" if s.feishu_app_id else f"{base}/app"
 
 
-def _hhmm_ok(v: str) -> bool:
-    if v == "off":
-        return True
-    try:
-        h, m = (int(x) for x in v.split(":"))
-    except ValueError:
-        return False
-    return 0 <= h < 24 and 0 <= m < 60
-
-
 # ---------- 配置 ----------
 
 def check_config(r: Report) -> None:
@@ -143,16 +126,17 @@ def check_config(r: Report) -> None:
         r.add(FAIL, "模型密钥", "LLM_API_KEY（或 DEEPSEEK_API_KEY）没设", "到模型服务后台建一个 API Key，设成环境变量 LLM_API_KEY")
     else:
         r.add(OK, "模型", f"{s.llm_model} @ {s.llm_base_url}")
-    for label, prefix, vals in (("备用模型", "LLM_FALLBACK_", (s.llm_fallback_base_url, s.llm_fallback_api_key, s.llm_fallback_model)),
-                                ("看图模型", "VISION_", (s.vision_base_url, s.vision_api_key, s.vision_model))):
-        names = [f"{prefix}{k}" for k in ("BASE_URL", "API_KEY", "MODEL")]
-        missing = [n for n, v in zip(names, vals) if not v]
-        if len(missing) == 3:
-            r.add(SKIP, label, "没配" + ("，现场照片只记「[图片]」" if prefix == "VISION_" else "，主模型出错时没有替补"))
-        elif missing:
-            r.add(WARN, label, f"只配了一部分，缺 {'、'.join(missing)}，这项不会生效", f"{'、'.join(names)} 三个要一起配")
+    partial = {label: (names, missing) for label, names, missing in preflight.partial_models()}
+    for label, base, model in (("备用模型", s.llm_fallback_base_url, s.llm_fallback_model),
+                               ("看图模型", s.vision_base_url, s.vision_model)):
+        if label in partial:
+            names, missing = partial[label]
+            r.add(FAIL, label, f"只配了一部分，缺 {'、'.join(missing)}，服务会拒绝启动",
+                  f"{'、'.join(names)} 三个要一起配，不用就三个都不设")
+        elif not model:
+            r.add(SKIP, label, "没配" + ("，现场照片只记「[图片]」" if label == "看图模型" else "，主模型出错时没有替补"))
         else:
-            r.add(OK, label, f"{vals[2]} @ {vals[0]}")
+            r.add(OK, label, f"{model} @ {base}")
     _check_price(r, s)
 
     try:
@@ -161,15 +145,14 @@ def check_config(r: Report) -> None:
     except (ZoneInfoNotFoundError, ValueError):
         r.add(FAIL, "时区", f"TZ_NAME={s.tz_name} 认不出", "写成 Asia/Shanghai 这样的时区名")
 
-    bad_int = [f"{name}={os.environ[name]}（按 {getattr(s, attr)} 处理）" for name, attr in INT_VARS
-               if os.environ.get(name, "").strip() and not os.environ[name].strip().lstrip("-").isdigit()]
+    bad_int = preflight.bad_ints()
     if bad_int:
-        r.add(WARN, "数字配置", "不是整数：" + "；".join(bad_int), "改成整数，不要带单位")
-    bad_time = [(name, getattr(s, attr), what) for name, attr, what in TIME_VARS if not _hhmm_ok(getattr(s, attr))]
+        r.add(FAIL, "数字配置", "；".join(bad_int) + "，服务会拒绝启动", "改成范围内的整数，不要带单位")
+    bad_time = preflight.bad_times()
     for name, v, what in bad_time:
-        r.add(WARN, name, f"{v} 认不出，{what}不会发", "写成 HH:MM（比如 08:30），不发写 off")
+        r.add(FAIL, name, f"{v} 认不出，服务会拒绝启动", f"写成 HH:MM（比如 08:30），不要{what}就写 off")
     if not bad_time:
-        r.add(OK, "定时", "，".join(f"{what} {getattr(s, attr)}" for _, attr, what in TIME_VARS))
+        r.add(OK, "定时", "，".join(f"{what} {getattr(s, attr)}" for _, attr, what in preflight.TIME_VARS))
 
     if not s.admin_open_ids:
         r.add(WARN, "全局管理员", "ADMIN_OPEN_IDS 没设：没人能开通多维表、在看板里看全部群",
@@ -200,19 +183,21 @@ def check_config(r: Report) -> None:
         r.add(OK, "看板登录", f"飞书后台「安全设置 → 重定向 URL」里要有 {base}/admin/callback")
     if not s.session_secret:
         r.add(SKIP, "SESSION_SECRET", "没设，看板登录用 App Secret 派生的密钥签名；换 App Secret 后所有人要重新登录")
+    elif len(s.session_secret) < 16:
+        r.add(FAIL, "SESSION_SECRET", "太短（至少 16 位），看板登录的 cookie 容易被伪造，服务会拒绝启动",
+              "换成 32 位以上的随机串，用 secret exec 注入")
 
 
 def _check_price(r: Report, s) -> None:
     """单价（看板估算费用用）和每天的 token 预算。"""
     from . import usage
 
-    bad = [n for n, v in (("LLM_PRICE", s.llm_price), ("LLM_FALLBACK_PRICE", s.llm_fallback_price),
-                          ("VISION_PRICE", s.vision_price)) if v and usage.parse_price(v) is None]
+    bad = preflight.bad_prices()
     used = [("主模型", "primary", bool(s.llm_model)), ("备用模型", "fallback", bool(s.llm_fallback_model)),
             ("看图模型", "vision", bool(s.vision_model))]
     missing = [label for label, provider, on in used if on and usage.price_of(provider) is None]
     if bad:
-        r.add(WARN, "单价", f"{'、'.join(bad)} 写法认不出，按没配处理",
+        r.add(FAIL, "单价", f"{'、'.join(bad)} 写法认不出，服务会拒绝启动",
               "写成「输入,输出」或「输入,输出,缓存命中的输入」，单位是元 / 百万 token，比如 2,8,0.04")
     elif missing:
         r.add(SKIP, "单价", f"{'、'.join(missing)}没配单价，看板只记 token、不算钱；要估算费用就照价目表设 "
@@ -253,6 +238,7 @@ def check_db(r: Report) -> None:
             r.add(OK, "数据文件", f"还没有，第一次启动会建在 {path}")
         else:
             r.add(FAIL, "数据文件", f"{probe} 不能写，建不了 {path}", "换个能写的 DB_PATH，或者给运行用户这个目录的写权限")
+        _check_backup(r)
         return
     if not (os.access(path, os.W_OK) and os.access(parent, os.W_OK)):
         r.add(FAIL, "写权限", f"{path} 或所在目录不能写", "给运行用户写权限（WAL 模式要在同一目录建 -wal、-shm 文件）")
@@ -271,6 +257,37 @@ def check_db(r: Report) -> None:
     free = shutil.disk_usage(parent).free / 1024 / 1024 / 1024
     if free < 1:
         r.add(WARN, "磁盘", f"{parent} 所在磁盘只剩 {free:.1f} GB", "清理磁盘，或者把 DB_PATH 放到大一点的盘上")
+    _check_backup(r)
+
+
+def _check_backup(r: Report) -> None:
+    """每天备份：目录能不能写、最近一份是什么时候的。"""
+    s = get_settings()
+    if s.backup_time == "off":
+        r.add(SKIP, "备份", "BACKUP_TIME=off，不自动备份；要备份就设成 HH:MM（默认 03:30）")
+        return
+    d = backup.folder()
+    if p := preflight.unwritable(d):
+        r.add(FAIL, "备份", f"备份目录 {p}，服务会拒绝启动",
+              "设 BACKUP_DIR 换个能写的目录，或者给运行用户写权限；不备份就设 BACKUP_TIME=off")
+        return
+    files = backup.existing()
+    if not files:
+        if Path(s.db_path).exists():
+            r.add(WARN, "备份", f"还没有备份；服务开着时每天 {s.backup_time} 备份到 {d}",
+                  "现在就要一份可以运行 python -m app.backup（服务在跑也可以）")
+        else:
+            r.add(OK, "备份", f"每天 {s.backup_time} 备份到 {d}，只留最新一份")
+        return
+    f = files[0]
+    age = time.time() - f.stat().st_mtime
+    ago = "不到 1 小时前" if age < 3600 else f"{age // 3600:.0f} 小时前" if age < 2 * 86400 else f"{age // 86400:.0f} 天前"
+    detail = f"最近一份 {f.name}（{f.stat().st_size / 1024 / 1024:.1f} MB，{ago}）；每天 {s.backup_time} 备份到 {d}，只留最新一份"
+    if age > 2 * 86400:
+        r.add(WARN, "备份", detail, "两天多没有新备份：服务可能没在跑，或者看日志里的「数据库备份失败」；"
+              "可以运行 python -m app.backup 手动备份")
+    else:
+        r.add(OK, "备份", detail)
 
 
 # ---------- 模型 ----------
@@ -407,7 +424,7 @@ async def check_feishu(r: Report, chat_id: str = "", send: bool = False, dm: str
             r.add(FAIL, "应用凭据", f"连不上 {s.feishu_domain}：{e.msg}",
                   "检查网络和代理；海外 Lark 要把 FEISHU_DOMAIN 设成 https://open.larksuite.com")
         else:
-            hint = TOKEN_HINTS.get(e.code, "")
+            hint = feishu.TOKEN_HINTS.get(e.code, "")
             r.add(FAIL, "应用凭据", f"{e.code} {e.msg}" + (f"（{hint}）" if hint else ""),
                   f"到 {_console()} 「凭证与基础信息」重新复制 App ID 和 App Secret；要用企业自建应用")
         return  # 凭据不对，后面都试不了
@@ -565,6 +582,9 @@ async def check_datasources(r: Report) -> None:
     except (OSError, ValueError) as e:
         r.add(FAIL, "数据源配置", f"{path} 读不了：{e}", "格式见 app/datasources.py 开头的说明")
         return
+    if not isinstance(cfg, dict):
+        r.add(FAIL, "数据源配置", f"{path} 最外层不是对象", '写成 {"sources": [...], "watches": [...]}，格式见 app/datasources.py 开头的说明')
+        return
     names = set()
     for src in cfg.get("sources") or []:
         name = src.get("name") or "（没写 name）"
@@ -608,9 +628,14 @@ async def check_service(r: Report) -> None:
         r.add(SKIP, "运行状态", f"{host}:{s.http_port} 没有服务在跑")
         return
     if resp.status_code == 200:
-        r.add(OK, "运行状态", f"{host}:{s.http_port} 在跑，飞书长连接正常")
+        r.add(OK, "运行状态", f"{host}:{s.http_port} 在跑，飞书长连接、数据库、提醒轮询都正常")
     elif resp.status_code == 503:
-        r.add(FAIL, "运行状态", "服务在跑，但飞书长连接断了", "看日志里长连接的报错；进程会自己退出，交给守护进程重启")
+        try:
+            why = resp.json().get("detail") or resp.text
+        except ValueError:
+            why = resp.text
+        r.add(FAIL, "运行状态", f"服务在跑，但不正常：{str(why)[:200]}",
+              "长连接断了进程会自己退出、交给守护进程重启；数据库读不了或提醒轮询卡住，看服务日志里的报错，必要时重启服务")
     else:
         r.add(WARN, "运行状态", f"{host}:{s.http_port} 回了 HTTP {resp.status_code}，可能不是 Collie", "核对 HTTP_PORT")
 

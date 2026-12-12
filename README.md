@@ -63,4 +63,6 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
+启动时会先校验配置，写错的项一次列全再退出；数据库每天 03:30 在线备份到 `data/backup/`（只留最新一份），镜像自带健康检查。恢复步骤见 [`docs/SETUP.md`](docs/SETUP.md#运维启动校验每天备份健康检查)。
+
 飞书开放平台权限清单、长连接事件/回调配置、体检命令、`@Collie` 完整指令、设备告警 Webhook 接口与代码模块说明见 [`docs/SETUP.md`](docs/SETUP.md)。

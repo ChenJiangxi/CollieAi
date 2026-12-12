@@ -9,19 +9,38 @@ import sys
 
 import uvicorn
 
-from . import bitable, db, events, feishu, llm, worker
+from . import bitable, db, events, feishu, llm, preflight, worker
 from .config import get_settings
 from .webhook import app
 
 
+def _feishu_failed(e: feishu.FeishuError) -> str:
+    """启动时连飞书失败：说清是凭据不对、网络不通还是机器人没开。"""
+    s = get_settings()
+    if e.code == -1:
+        return f"连不上飞书（{s.feishu_domain}）：{e.msg}。检查网络和代理；海外 Lark 要把 FEISHU_DOMAIN 设成 https://open.larksuite.com"
+    if "tenant_access_token" in str(e):
+        hint = feishu.TOKEN_HINTS.get(e.code, "")
+        return (f"飞书应用凭据不对（{e.code} {e.msg}" + (f"，{hint}" if hint else "") + "）："
+                "到飞书开放平台应用的「凭证与基础信息」重新复制 FEISHU_APP_ID 和 FEISHU_APP_SECRET，要用企业自建应用")
+    return (f"拿不到机器人信息（{e.code} {e.msg}）：在应用后台「添加应用能力」里加上机器人，创建版本并发布后再启动。"
+            "细项用 python -m app.doctor 查")
+
+
 async def amain() -> None:
     s = get_settings()
-    missing = [n for n, v in (("FEISHU_APP_ID", s.feishu_app_id), ("FEISHU_APP_SECRET", s.feishu_app_secret),
-                              ("LLM_API_KEY", s.llm_api_key)) if not v]
-    if missing:
-        sys.exit(f"缺少配置：{', '.join(missing)}（见 README）")
+    errors, warns = preflight.check()
+    if errors:
+        sys.exit(preflight.report(errors, warns))
+    for w in warns:
+        logging.warning("配置提醒：%s", w)
     await db.connect()
-    bot = await feishu.bot_info()
+    try:
+        bot = await feishu.bot_info()
+    except feishu.FeishuError as e:
+        await feishu.close()
+        await db.close()
+        sys.exit(_feishu_failed(e))
     logging.info("机器人：%s（%s）", bot.get("app_name"), bot.get("open_id"))
     server = uvicorn.Server(uvicorn.Config(app, host=s.http_host, port=s.http_port, log_level="warning"))
     dead = {"ws": False}

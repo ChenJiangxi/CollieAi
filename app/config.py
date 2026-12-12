@@ -70,6 +70,9 @@ class Settings:
     weekly_report_time: str = field(default_factory=lambda: _env("WEEKLY_REPORT_TIME", default="09:00"))
     # 群消息原文保留天数（工单和经验不受影响）；0 表示一直留
     message_retention_days: int = field(default_factory=lambda: _int("MESSAGE_RETENTION_DAYS", 90))
+    # 每天几点在线备份数据库（只留最新一份）；off 不备份。备份目录不填就是数据库所在目录下的 backup/
+    backup_time: str = field(default_factory=lambda: _env("BACKUP_TIME", default="03:30"))
+    backup_dir: str = field(default_factory=lambda: _env("BACKUP_DIR"))
 
     # 能改群设置、开通多维表的人（open_id，逗号分隔）；为空时群主也算
     admin_open_ids: tuple[str, ...] = field(

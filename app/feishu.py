@@ -15,6 +15,10 @@ _token: dict = {"value": "", "expires": 0.0}
 TOKEN_ERRORS = {99991661, 99991663, 99991664, 99991665, 99991668}
 
 
+# 拿 tenant_access_token 时的常见错误码（通用错误码页，没在真实飞书里逐个试过）
+TOKEN_HINTS = {10015: "App Secret 不对", 20002: "App ID 和 App Secret 不是同一个应用的", 50003: "App ID 不对"}
+
+
 class FeishuError(Exception):
     def __init__(self, code: int, msg: str, path: str = ""):
         super().__init__(f"飞书接口 {path} 出错 {code}: {msg}")

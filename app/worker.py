@@ -1,4 +1,4 @@
-"""每 30 秒一轮：到期前提醒、到期提醒、超时找群负责人；到点发群日报。
+"""每 30 秒一轮：到期前提醒、到期提醒、超时找群负责人；到点发群日报；每天备份数据库。
 
 remind_state：0 还没提醒；1 发过到期前提醒；2 发过到期提醒；3 已找群负责人；4 已提醒提出人验收。
 改截止时间、退回重做会清零。
@@ -6,8 +6,9 @@ remind_state：0 还没提醒；1 发过到期前提醒；2 发过到期提醒�
 
 import asyncio
 import logging
+import time
 
-from . import cards, datasources, db, digest, feishu, handover, people, report, review, tickets, usage
+from . import backup, cards, datasources, db, digest, feishu, handover, people, report, review, tickets, usage
 from . import timeutil as tu
 from .config import get_settings
 
@@ -15,14 +16,18 @@ log = logging.getLogger(__name__)
 
 INTERVAL = 30
 ACCEPT_REMIND_AFTER = 4 * 3600  # 处理完多久没人验收就提醒提出人
+HEARTBEAT = 0.0  # 最近一轮跑完的时刻（time.monotonic）；/healthz 用它判断轮询是不是卡住了，0 表示没在跑
 
 
 async def loop() -> None:
+    global HEARTBEAT
+    HEARTBEAT = time.monotonic()
     while True:
         try:
             await tick()
         except Exception:
             log.exception("提醒轮询出错")
+        HEARTBEAT = time.monotonic()
         await asyncio.sleep(INTERVAL)
 
 
@@ -31,6 +36,7 @@ _tick_lock = asyncio.Lock()
 
 async def tick() -> None:
     async with _tick_lock:  # 定时轮询和演示模式的「快进」可能同时触发，排队跑，免得重复提醒
+        await backup.due()  # 放最前面：后面哪一步一直出错，也不耽误备份（它自己接住异常）
         await reminders()
         await expire_drafts()
         await handover.due()
