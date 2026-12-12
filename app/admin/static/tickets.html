@@ -23,6 +23,7 @@
   .drawer .head { display: flex; gap: 12px; align-items: flex-start; padding: 16px 20px 12px; border-bottom: 1px solid var(--line); }
   .drawer .head h2 { flex: 1; font-size: 16px; margin: 0; line-height: 1.4; }
   .drawer .head h2 .tag { vertical-align: 2px; }
+  .drawer .head h2:focus { outline: none; }
   .drawer .x { border: 0; background: none; font-size: 20px; line-height: 1; color: var(--ink-3); padding: 2px 4px; border-radius: 4px; }
   .drawer .x:hover { background: var(--hover); color: var(--ink); }
   .drawer .body { overflow-y: auto; padding: 16px 20px 32px; display: grid; gap: 18px; }
@@ -157,7 +158,7 @@ async function open(id, from) {
   if (d.refs.length) html.push(`<div><h3>给过的参考</h3><div class="refs">${d.refs.map((r) => `<div>${esc(r.code)} ${esc(r.title)}${r.verdict ? `<span class="v">${esc(r.verdict)}</span>` : ""}</div>`).join("")}</div></div>`);
   if (d.experience) html.push(`<div><h3>沉淀成经验</h3><div class="refs"><div>${esc(d.experience.code)} ${esc(d.experience.title)}</div></div></div>`);
   if (d.links.length) html.push(`<div><h3>同步到</h3><div class="chips">${d.links.map((n) => `<span class="chip">${esc(n)}</span>`).join("")}</div></div>`);
-  html.push(`<div><h3>处理记录</h3><ol class="timeline">${d.events.map((e) => `<li class="${e.undone ? "undone" : ""}"><time>${esc(e.at)}</time>
+  html.push(`<div><h3>处理记录</h3>${d.events.length ? "" : '<div class="empty">没有记录（导入的历史单）</div>'}<ol class="timeline">${d.events.map((e) => `<li class="${e.undone ? "undone" : ""}"><time>${esc(e.at)}</time>
     <div><b>${esc(e.who)}</b><span class="what ${e.kind === "remind" ? "quiet" : ""}">${esc(e.text)}</span>${e.undone ? '<span class="tag">已撤销</span>' : ""}</div></li>`).join("")}</ol></div>`);
   box.querySelector(".head h2").innerHTML = `#${t.id} ${esc(t.title)} <span class="tag ts-${t.status}">${esc(t.status_label)}</span>${t.priority === "高" ? '<span class="tag hi">高</span>' : ""}`;
   box.querySelector(".body").innerHTML = html.join("");
