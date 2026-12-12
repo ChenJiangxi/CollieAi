@@ -40,11 +40,18 @@ class Settings:
     llm_fallback_api_key: str = field(default_factory=lambda: _env("LLM_FALLBACK_API_KEY"))
     llm_fallback_model: str = field(default_factory=lambda: _env("LLM_FALLBACK_MODEL"))
     llm_timeout: int = field(default_factory=lambda: _int("LLM_TIMEOUT", 90))
+    # 每天最多用多少 token（本地日期，0 点重算）；超了暂停群聊自动识别、看图和监控摘要，@ 问答照常。0 表示不限
+    llm_daily_token_budget: int = field(default_factory=lambda: _int("LLM_DAILY_TOKEN_BUDGET", 0))
+    # 单价（元 / 百万 token），写成「输入,输出」或「输入,输出,缓存命中的输入」，用来在看板上估算费用；
+    # 主模型是 DeepSeek 的 flash 档时不填也有默认值，其他模型不填就只记 token、不算钱
+    llm_price: str = field(default_factory=lambda: _env("LLM_PRICE"))
+    llm_fallback_price: str = field(default_factory=lambda: _env("LLM_FALLBACK_PRICE"))
 
     # 看图模型（OpenAI 兼容、支持 image_url，比如通义千问 VL、GLM-4V、豆包视觉）。不配就不看图，只记「[图片]」
     vision_base_url: str = field(default_factory=lambda: _env("VISION_BASE_URL"))
     vision_api_key: str = field(default_factory=lambda: _env("VISION_API_KEY"))
     vision_model: str = field(default_factory=lambda: _env("VISION_MODEL"))
+    vision_price: str = field(default_factory=lambda: _env("VISION_PRICE"))
 
     tz_name: str = field(default_factory=lambda: _env("TZ_NAME", default="Asia/Shanghai"))
     db_path: str = field(default_factory=lambda: _env("DB_PATH", default=str(ROOT / "data" / "collie.db")))

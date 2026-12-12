@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from .. import db, decisions as decisions_mod, expertise, learning, mentoring, people
+from .. import db, decisions as decisions_mod, expertise, learning, mentoring, people, usage
 from .. import timeutil as tu
 from ..cards import STATUS
 from .auth import COOKIE, current, verify
@@ -234,6 +234,8 @@ async def overview(days: int = 30, user: dict = Depends(current)) -> dict:
         "collab": collab, "value": value, "mentoring": mentor_rows,
         "experiences": (exp_total or {}).get("n", 0),
         "status_labels": {k: v[0] for k, v in STATUS.items()},
+        # 模型用量和费用是全公司的账，只给全局管理员
+        "usage": await usage.summary(days) if user["role"] == "admin" else None,
     }
 
 

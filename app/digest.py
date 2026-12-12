@@ -121,7 +121,7 @@ async def build_manager_digest(oid: str) -> dict | None:
     }
     points: list[str] = []
     try:
-        data = await llm.json_call(MANAGER_SYSTEM, json.dumps(facts, ensure_ascii=False))
+        data = await llm.json_call(MANAGER_SYSTEM, json.dumps(facts, ensure_ascii=False), purpose="digest")
         points = [str(x) for x in (data.get("points") or [])][:3]
     except llm.LLMError as e:
         log.warning("写组织体检失败：%s", e)

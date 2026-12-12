@@ -68,6 +68,10 @@ async function load() {
   render(await r.json());
 }
 
+const tok = (n) => n >= 1e8 ? (n / 1e8).toFixed(1) + " 亿" : n >= 1e4 ? (n / 1e4).toFixed(1) + " 万" : String(n);
+// 有调用没配单价、又一分钱都没算出来时显示「—」
+const money = (x) => x.unpriced && !x.cost ? "—" : x.cost > 0 && x.cost < 0.01 ? "不到 ¥0.01" : "¥" + x.cost.toFixed(2);
+
 function tile(k, v, d, bad) {
   return `<div class="tile"><div class="k">${esc(k)}</div><div class="v ${bad ? "bad" : ""}">${esc(v)}</div><div class="d">${esc(d || "")}</div></div>`;
 }
@@ -143,10 +147,39 @@ function render(d) {
       ${d.mentoring.map((m) => `<tr><td>${esc(m.topic)}</td><td>${esc(m.mentor)}</td><td>${esc(m.mentee)}<div class="s" style="font-size:11px;color:var(--ink-3)">${esc(m.since)} 开始</div></td><td class="n">${m.followed}</td><td class="n">${m.alone}</td></tr>`).join("")}</table>` : `<div class="empty">还没有安排带教。可以在群里说「让刘洋跟着赵磊学 540T」。</div>`}</section>
   </div>`);
 
+  if (d.usage) html.push(usageHtml(d.usage));
+
   $("#main").innerHTML = html.join("");
   drawChart(d.trend);
   if (location.hash && !render.jumped) { document.querySelector(location.hash)?.scrollIntoView({ block: "start" }); render.jumped = true; }
   document.querySelectorAll("[data-decide]").forEach((b) => b.onclick = () => decide(+b.dataset.id, b.dataset.decide === "1", b));
+}
+
+// 模型用量：只有全局管理员拿得到这块数据
+function usageHtml(u) {
+  const t = u.today, p = u.period, n = Math.max(1, u.by_day.length);
+  const dayRow = (x) => `<tr><td>${esc(x.day)}</td><td class="n">${x.calls}</td><td class="n ${u.budget && x.tokens >= u.budget ? "bad" : ""}">${tok(x.tokens)}</td><td class="n">${money(x)}</td></tr>`;
+  const dayHead = `<tr><th>日期</th><th class="n">次数</th><th class="n">token</th><th class="n">费用</th></tr>`;
+  return `<section id="usage"><h2>模型用量<small>最近 ${u.days} 天 · 费用按单价估算</small></h2>
+    ${u.paused ? `<div class="err" style="margin-bottom:12px">今天已用到每天的预算，群聊自动识别、看图和监控摘要暂停到明天 0 点；@ 问答照常。</div>` : ""}
+    <div class="kpis">
+      ${tile("今天 token", tok(t.tokens), u.budget ? `预算 ${tok(u.budget)}，已用 ${Math.round(t.tokens / u.budget * 100)}%` : "没设每天预算", u.paused)}
+      ${tile("今天费用", money(t), `${t.calls} 次调用`)}
+      ${tile("调用", p.calls + " 次", p.failed ? `失败 ${p.failed} 次` : "")}
+      ${tile("token", tok(p.tokens), `输入 ${tok(p.prompt)} · 输出 ${tok(p.completion)}`)}
+      ${tile("估算费用", money(p), p.unpriced ? `${p.unpriced} 次调用没配单价，没算进去` : "")}
+      ${tile("平均每天 token", tok(Math.round(p.tokens / n)), `${money({ cost: p.cost / n, unpriced: p.unpriced })}，按有调用的 ${n} 天算`)}
+    </div></section>
+  <div class="row half">
+    <section><h2>按用途</h2>${u.by_purpose.length ? `<table>
+      <tr><th>用途</th><th class="n">次数</th><th class="n">输入</th><th class="n">输出</th><th class="n">费用</th></tr>
+      ${u.by_purpose.map((x) => `<tr><td>${esc(x.label)}${x.auto && u.budget ? '<span class="tag">超预算时暂停</span>' : ""}</td>
+        <td class="n">${x.calls}${x.failed ? `<span class="bad">，失败 ${x.failed}</span>` : ""}</td><td class="n">${tok(x.prompt)}</td><td class="n">${tok(x.completion)}</td><td class="n">${money(x)}</td></tr>`).join("")}</table>`
+      : `<div class="empty">这段时间没有调用模型。</div>`}</section>
+    <section><h2>每天<small>最近的在前</small></h2>${u.by_day.length ? `<table>${dayHead}${u.by_day.slice(0, 14).map(dayRow).join("")}</table>
+      ${u.by_day.length > 14 ? `<details><summary>更早的 ${u.by_day.length - 14} 天</summary><table>${dayHead}${u.by_day.slice(14).map(dayRow).join("")}</table></details>` : ""}`
+      : `<div class="empty">这段时间没有调用模型。</div>`}</section>
+  </div>`;
 }
 
 function stdList(list, pending) {

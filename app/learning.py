@@ -113,7 +113,7 @@ async def record_uses(t: dict) -> None:
     material = (f"工单 #{t['id']} {t['title']}\n描述：{t.get('detail') or '无'}\n处理结果：{t.get('result') or '无'}\n"
                 f"原因：{t.get('cause') or '无'}\n进展：{notes or '无'}\n\n建单时推荐的做法：\n" + "\n".join(lines))
     try:
-        data = await llm.json_call(USE_SYSTEM, material)
+        data = await llm.json_call(USE_SYSTEM, material, purpose="use")
     except llm.LLMError as e:
         log.warning("#%s 判断采纳情况失败：%s", t["id"], e)
         return
@@ -224,7 +224,7 @@ async def consider(e: dict) -> None:
             f"S-{s['id']}（v{s['version']}）｜{s['title']}｜适用 {s['applies']}｜步骤 {'；'.join(json.loads(s['steps'] or '[]'))}"
             for s in stds)
     try:
-        data = await llm.json_call(STD_SYSTEM, material)
+        data = await llm.json_call(STD_SYSTEM, material, purpose="standard")
     except llm.LLMError as ex:
         log.warning("起草标准做法失败：%s", ex)
         return

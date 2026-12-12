@@ -1,6 +1,7 @@
 """OpenAI 兼容的 /chat/completions（DeepSeek、通义、Kimi 等）。不走流式：群里回复一次发完。
 
 配了 LLM_FALLBACK_* 时，主用出错（连不上、超时、限流、5xx）就换备用再发一次。
+每次调用按用途（purpose，见 usage.PURPOSES）记进 llm_usage，看板上看用量和估算费用。
 """
 
 import json
@@ -9,6 +10,7 @@ import re
 
 import httpx
 
+from . import usage
 from .config import get_settings
 
 log = logging.getLogger(__name__)
@@ -47,7 +49,7 @@ async def close() -> None:
 
 
 async def chat(messages: list[dict], tools: list[dict] | None = None, json_mode: bool = False,
-               temperature: float = 0.2) -> dict:
+               temperature: float = 0.2, purpose: str = "other") -> dict:
     """返回 assistant 消息：{"content": str, "tool_calls": [...]}。"""
     from . import privacy
     if privacy.llm_input_enabled():  # 发给模型服务前把号码和敏感词打码
@@ -67,10 +69,12 @@ async def chat(messages: list[dict], tools: list[dict] | None = None, json_mode:
             if r.status_code != 200:
                 raise LLMError(f"模型接口 HTTP {r.status_code}: {r.text[:300]}", r.status_code)
             data = r.json()
+            await usage.record(purpose, name, model, data.get("usage"))
             msg = (data.get("choices") or [{}])[0].get("message") or {}
             return {"content": msg.get("content") or "", "tool_calls": msg.get("tool_calls") or []}
         except (LLMError, httpx.HTTPError, ValueError) as e:
             last = e
+            await usage.record(purpose, name, model, None, ok=False)
             status = getattr(e, "status", None)
             if status in REQUEST_FAULTS or i == len(providers) - 1:
                 break
@@ -91,8 +95,9 @@ def parse_json(text: str) -> dict:
         return {}
 
 
-async def json_call(system: str, user: str) -> dict:
-    res = await chat([{"role": "system", "content": system}, {"role": "user", "content": user}], json_mode=True)
+async def json_call(system: str, user: str, purpose: str = "other") -> dict:
+    res = await chat([{"role": "system", "content": system}, {"role": "user", "content": user}], json_mode=True,
+                     purpose=purpose)
     return parse_json(res["content"])
 
 
@@ -120,8 +125,11 @@ async def describe_image(data: bytes, mime: str = "image/jpeg") -> str:
         r = await _client("vision", s.vision_base_url, s.vision_api_key).post("/chat/completions", json=body)
         if r.status_code != 200:
             log.warning("看图模型 HTTP %s：%s", r.status_code, r.text[:200])
+            await usage.record("vision", "vision", s.vision_model, None, ok=False)
             return ""
-        msg = (r.json().get("choices") or [{}])[0].get("message") or {}
+        res = r.json()
+        await usage.record("vision", "vision", s.vision_model, res.get("usage"))
+        msg = (res.get("choices") or [{}])[0].get("message") or {}
         return (msg.get("content") or "").strip().replace("\n", " ")[:300]
     except (httpx.HTTPError, ValueError) as e:
         log.warning("看图失败：%s", e)

@@ -7,7 +7,7 @@ remind_state：0 还没提醒；1 发过到期前提醒；2 发过到期提醒�
 import asyncio
 import logging
 
-from . import cards, datasources, db, digest, feishu, handover, people, report, review, tickets
+from . import cards, datasources, db, digest, feishu, handover, people, report, review, tickets, usage
 from . import timeutil as tu
 from .config import get_settings
 
@@ -208,12 +208,15 @@ async def weekly_reports() -> None:
 
 
 async def cleanup() -> None:
-    """每天一次：删掉超过保留期的群消息原文。工单、经验、操作记录不动。"""
-    days = get_settings().message_retention_days
+    """每天一次：删掉超过保留期的群消息原文和模型调用明细。工单、经验、操作记录不动。"""
     today = tu.day_start()
-    if days <= 0 or (await db.kv_get("cleanup_day", 0)) >= today:
+    if (await db.kv_get("cleanup_day", 0)) >= today:
         return
     await db.kv_set("cleanup_day", today)
+    await usage.cleanup()
+    days = get_settings().message_retention_days
+    if days <= 0:
+        return
     cutoff = tu.now() - days * 86400
     await db.execute("DELETE FROM messages WHERE created_at<? AND processed=1", (cutoff,))
     await db.execute("DELETE FROM minutes_seen WHERE created_at<?", (cutoff,))

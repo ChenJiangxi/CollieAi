@@ -29,7 +29,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from . import cards, db, feishu, llm, people
+from . import cards, db, feishu, llm, people, usage
 from . import timeutil as tu
 from .config import ROOT
 
@@ -180,7 +180,8 @@ async def ask(question: str, chat_id: str, asker: str) -> dict:
     last_err = ""
     for attempt in range(2):
         try:
-            data = await llm.json_call(system, user + (f"\n\n上一次生成的查询出错：{last_err}，请改正。" if last_err else ""))
+            data = await llm.json_call(system, user + (f"\n\n上一次生成的查询出错：{last_err}，请改正。" if last_err else ""),
+                                       purpose="sql")
         except llm.LLMError as e:
             return {"error": f"模型出错：{e}"}
         if not data.get("sql"):
@@ -230,12 +231,15 @@ async def run_watches() -> None:
         await db.kv_set(f"watch_rows:{name}", {"rows": rows[:30], "hint": w.get("hint", ""), "chat": w["chat"],
                                                "at": tu.now()})
         points: list[str] = []
-        try:
-            data = await llm.json_call(SUMMARY_SYSTEM, f"监控：{name}（{w.get('hint', '')}）\n数据：\n"
-                                       + json.dumps(rows[:30], ensure_ascii=False))
-            points = [str(x) for x in (data.get("points") or [])][:3]
-        except llm.LLMError as e:
-            log.warning("监控 %s 写摘要失败：%s", name, e)
+        if await usage.paused():  # 超了每天的模型预算：卡片照发，只是没有摘要
+            log.info("今天模型用量已到预算，监控 %s 不写摘要", name)
+        else:
+            try:
+                data = await llm.json_call(SUMMARY_SYSTEM, f"监控：{name}（{w.get('hint', '')}）\n数据：\n"
+                                           + json.dumps(rows[:30], ensure_ascii=False), purpose="watch")
+                points = [str(x) for x in (data.get("points") or [])][:3]
+            except llm.LLMError as e:
+                log.warning("监控 %s 写摘要失败：%s", name, e)
         try:
             await feishu.send_card(w["chat"], cards.watch_card(name, points, rows, name))
         except feishu.FeishuError as e:

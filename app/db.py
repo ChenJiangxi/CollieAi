@@ -290,6 +290,23 @@ CREATE TABLE IF NOT EXISTS minutes_seen (
   PRIMARY KEY (minute_token, chat_id)
 );
 
+-- 模型调用：每次一行，看板上看用量和估算费用，也用来管每天的 token 预算（明细留 120 天）
+CREATE TABLE IF NOT EXISTS llm_usage (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  day TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  provider TEXT DEFAULT '',
+  model TEXT DEFAULT '',
+  prompt_tokens INTEGER DEFAULT 0,
+  cached_tokens INTEGER DEFAULT 0,
+  completion_tokens INTEGER DEFAULT 0,
+  total_tokens INTEGER DEFAULT 0,
+  cost REAL,
+  ok INTEGER DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS llm_usage_day ON llm_usage(day);
+
 CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL

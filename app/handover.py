@@ -44,7 +44,7 @@ async def _points(chat_id: str, since: int, until: int) -> list[str]:
         lines.append(f"{tu.fmt(m['created_at'], with_date=False)} {await people.name_of(m['sender_open_id'], chat_id)}："
                      f"{(m['text'] or '')[:200]}")
     try:
-        data = await llm.json_call(SYSTEM, "\n".join(lines)[-12000:])
+        data = await llm.json_call(SYSTEM, "\n".join(lines)[-12000:], purpose="handover")
     except llm.LLMError as e:
         log.warning("写本班重点失败：%s", e)
         return []

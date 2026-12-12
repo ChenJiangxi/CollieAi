@@ -56,7 +56,7 @@ async def archive(t: dict) -> dict | None:
     ])
     data: dict = {}
     try:
-        data = await llm.json_call(prompts.ARCHIVE_SYSTEM, material)
+        data = await llm.json_call(prompts.ARCHIVE_SYSTEM, material, purpose="archive")
     except llm.LLMError as e:
         log.warning("整理经验 #%s 失败，按工单原文存：%s", t["id"], e)
     def text(key: str) -> str:  # 模型有时把字段给成数组或数字
@@ -197,7 +197,8 @@ async def suggest_for(t: dict) -> dict:
                     f"｜原因 {c['cause'][:60]}｜处理 {c['action'][:120]}" for c in exps]
         newp = f"{t['title']}｜设备 {t.get('equipment') or '—'}｜件号 {t.get('part') or '—'}｜{(t.get('detail') or '')[:200]}"
         try:
-            data = await llm.json_call(prompts.SIMILAR_SYSTEM, f"新问题：{newp}\n\n候选：\n" + "\n".join(listing))
+            data = await llm.json_call(prompts.SIMILAR_SYSTEM, f"新问题：{newp}\n\n候选：\n" + "\n".join(listing),
+                                       purpose="similar")
         except llm.LLMError as e:
             log.warning("挑相似经验失败：%s", e)
             data = {}

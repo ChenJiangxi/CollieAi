@@ -483,7 +483,7 @@ async def handle(message: dict, mentions: dict[str, str]) -> None:
     answer = ""
     try:
         for _ in range(MAX_STEPS):
-            res = await llm.chat(msgs, tools=TOOLS)
+            res = await llm.chat(msgs, tools=TOOLS, purpose="ask")
             calls = res["tool_calls"]
             if not calls:
                 answer = res["content"]

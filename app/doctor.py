@@ -42,7 +42,7 @@ ACTIVATE = {0: "租户待安装", 1: "租户停用", 2: "租户启用", 3: "安�
             5: "license 过期停用", 6: "套餐到期或降级停用"}
 TOKEN_HINTS = {10015: "App Secret 不对", 20002: "App ID 和 App Secret 不是同一个应用的", 50003: "App ID 不对"}
 
-INT_VARS = [("LLM_TIMEOUT", "llm_timeout"), ("EXTRACT_QUIET_SECONDS", "extract_quiet_seconds"),
+INT_VARS = [("LLM_TIMEOUT", "llm_timeout"), ("LLM_DAILY_TOKEN_BUDGET", "llm_daily_token_budget"), ("EXTRACT_QUIET_SECONDS", "extract_quiet_seconds"),
             ("EXTRACT_MAX_WAIT_SECONDS", "extract_max_wait_seconds"), ("REMIND_BEFORE_MINUTES", "remind_before_minutes"),
             ("ESCALATE_AFTER_MINUTES", "escalate_after_minutes"), ("DRAFT_TTL_HOURS", "draft_ttl_hours"),
             ("MESSAGE_RETENTION_DAYS", "message_retention_days"), ("HTTP_PORT", "http_port")]
@@ -153,6 +153,7 @@ def check_config(r: Report) -> None:
             r.add(WARN, label, f"只配了一部分，缺 {'、'.join(missing)}，这项不会生效", f"{'、'.join(names)} 三个要一起配")
         else:
             r.add(OK, label, f"{vals[2]} @ {vals[0]}")
+    _check_price(r, s)
 
     try:
         ZoneInfo(s.tz_name)
@@ -199,6 +200,32 @@ def check_config(r: Report) -> None:
         r.add(OK, "看板登录", f"飞书后台「安全设置 → 重定向 URL」里要有 {base}/admin/callback")
     if not s.session_secret:
         r.add(SKIP, "SESSION_SECRET", "没设，看板登录用 App Secret 派生的密钥签名；换 App Secret 后所有人要重新登录")
+
+
+def _check_price(r: Report, s) -> None:
+    """单价（看板估算费用用）和每天的 token 预算。"""
+    from . import usage
+
+    bad = [n for n, v in (("LLM_PRICE", s.llm_price), ("LLM_FALLBACK_PRICE", s.llm_fallback_price),
+                          ("VISION_PRICE", s.vision_price)) if v and usage.parse_price(v) is None]
+    used = [("主模型", "primary", bool(s.llm_model)), ("备用模型", "fallback", bool(s.llm_fallback_model)),
+            ("看图模型", "vision", bool(s.vision_model))]
+    missing = [label for label, provider, on in used if on and usage.price_of(provider) is None]
+    if bad:
+        r.add(WARN, "单价", f"{'、'.join(bad)} 写法认不出，按没配处理",
+              "写成「输入,输出」或「输入,输出,缓存命中的输入」，单位是元 / 百万 token，比如 2,8,0.04")
+    elif missing:
+        r.add(SKIP, "单价", f"{'、'.join(missing)}没配单价，看板只记 token、不算钱；要估算费用就照价目表设 "
+              "LLM_PRICE、LLM_FALLBACK_PRICE、VISION_PRICE（元 / 百万 token，写成「输入,输出」）")
+    else:
+        p = usage.price_of("primary")
+        r.add(OK, "单价", f"主模型输入 {p[0]:g} 元、输出 {p[1]:g} 元 / 百万 token"
+              + ("（没设 LLM_PRICE，用的是 DeepSeek 工作日高峰价，估出来偏高）" if not s.llm_price else ""))
+    if s.llm_daily_token_budget > 0:
+        r.add(OK, "每天预算", f"{usage.fmt_tokens(s.llm_daily_token_budget)} token，用到了就暂停群聊自动识别、看图和监控摘要，"
+              "私信全局管理员")
+    else:
+        r.add(SKIP, "每天预算", "LLM_DAILY_TOKEN_BUDGET 没设，不限用量")
 
 
 # ---------- 数据库 ----------

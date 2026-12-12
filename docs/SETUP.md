@@ -86,6 +86,20 @@ curl -X POST http://127.0.0.1:8790/api/alarm \
 
 模型可通过 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` 切换至任意 OpenAI 兼容服务（DeepSeek / 通义 / Kimi / 私有模型）。
 
+## 模型用量、估算费用和每天预算
+
+每次调模型都会记一行（表 `llm_usage`，留 120 天）：用途、模型、输入和输出 token、估算费用、成没成功。全局管理员在看板总览最下面的「模型用量」看汇总。
+
+| 配置 | 作用 |
+| --- | --- |
+| `LLM_PRICE` | 主模型单价，元 / 百万 token，写成「输入,输出」或「输入,输出,缓存命中的输入」，比如 `2,8,0.04`。不填时：主模型是 DeepSeek 按 `2,8,0.04`（pro 按 `9,27,0.3`）估，这是 2026-12-13 查的官网工作日高峰价，闲时半价，估出来偏高；别的模型不填就只记 token |
+| `LLM_FALLBACK_PRICE` / `VISION_PRICE` | 备用模型、看图模型的单价，写法同上 |
+| `LLM_DAILY_TOKEN_BUDGET` | 每天最多用多少 token（按 `TZ_NAME` 的日期，0 点重算），0 不限。到了预算就暂停群聊自动识别、看图和风险监控摘要，私信 `ADMIN_OPEN_IDS` 里的人一次；@ 问答、妙记整理、新单找以前类似的、结案整理经验、私信摘要照常 |
+
+token 数取模型接口返回的 `usage`（`prompt_tokens`、`completion_tokens`；缓存命中读 DeepSeek 的 `prompt_cache_hit_tokens` 或 OpenAI 的 `prompt_tokens_details.cached_tokens`）。接口没返回 `usage` 的模型服务记成 0，预算也就管不住它。调用失败记一次、token 记 0。体检命令会列出单价和预算的配置情况。
+
+怎么定预算：先不设，跑一周看「平均每天 token」，按它的两到三倍设，留出群里忙的日子。改完重启服务生效。
+
 ## 本地演示（不连飞书）
 
 ```bash
@@ -144,6 +158,7 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 | `app/admin/` | 管理者看板：`auth.py` 飞书登录，`api.py` 总览统计，`pages.py` 工单查询和群设置，`knowledge.py` 经验、标准做法、规矩的管理，`static/` 页面和共用样式 |
 | `app/sim/` | 本地演示模式（假飞书、剧本、模拟业务库） |
 | `app/doctor.py` | 体检：逐项检查配置、模型、飞书凭据和权限 |
+| `app/llm.py` / `app/usage.py` | 调模型（主用、备用、看图）；每次调用记用量、估算费用，管每天的 token 预算 |
 
 ## 已知边界与试点说明
 

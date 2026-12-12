@@ -16,7 +16,7 @@ from lark_oapi.api.im.v1 import P2ImChatMemberBotAddedV1, P2ImChatMemberUserAdde
 from lark_oapi.event.callback.model.p2_card_action_trigger import (
     CallBackCard, CallBackToast, P2CardActionTrigger, P2CardActionTriggerResponse)
 
-from . import assistant, cards, db, extractor, feishu, llm, minutes, people, tickets
+from . import assistant, cards, db, extractor, feishu, llm, minutes, people, tickets, usage
 from . import timeutil as tu
 from .config import get_settings
 
@@ -116,7 +116,7 @@ def image_keys(msg_type: str, content: str) -> list[str]:
 async def describe_images(message_id: str, msg_type: str, content: str, text: str) -> str:
     """配了看图模型时，把文字里的「[图片]」换成「[图片：描述]」。"""
     keys = image_keys(msg_type, content)
-    if not keys or not llm.vision_enabled():
+    if not keys or not llm.vision_enabled() or await usage.paused():  # 超了每天的模型预算就不看图
         return text
     for key in keys:
         data, mime = await feishu.download_resource(message_id, key, "image")

@@ -97,7 +97,7 @@ async def process(chat_id: str, message_id: str, token: str, sender: str = "") -
         _clip(transcript) or "（无）",
     ])
     try:
-        data = await llm.json_call(SYSTEM, user)
+        data = await llm.json_call(SYSTEM, user, purpose="minutes")
     except llm.LLMError as e:
         log.error("整理妙记 %s 出错：%s", token, e)
         await _reply(message_id, "妙记读到了，但整理待办时模型出错，稍后再发一次链接试试。")

@@ -6,7 +6,7 @@ import logging
 import re
 import time
 
-from . import bg, db, decisions, links, llm, people, prompts, tickets
+from . import bg, db, decisions, links, llm, people, prompts, tickets, usage
 from . import timeutil as tu
 from .cards import STATUS
 from .config import get_settings
@@ -70,6 +70,9 @@ async def run(chat_id: str) -> None:
         return
     await db.execute(f"UPDATE messages SET processed=1 WHERE id IN ({','.join('?' * len(new))})", [m["id"] for m in new])
     if not settings.get("auto_extract", True):
+        return
+    if await usage.paused():  # 今天的模型用量到了预算：这批消息不识别，明天也不补
+        log.info("今天模型用量已到预算，群 %s 的 %s 条新消息不识别", chat_id, len(new))
         return
     if all(TRIVIAL.match((m["text"] or "").strip()) or not (m["text"] or "").strip() for m in new):
         return
@@ -175,7 +178,7 @@ async def run(chat_id: str) -> None:
         others="\n".join(other_lines) or "（无）",
         messages="\n".join(lines))
     try:
-        data = await llm.json_call(prompts.EXTRACT_SYSTEM, user)
+        data = await llm.json_call(prompts.EXTRACT_SYSTEM, user, purpose="extract")
     except llm.LLMError as e:
         if e.status not in llm.REQUEST_FAULTS:  # 模型服务临时出问题：这批消息放回去，一分钟后再试
             await db.execute(f"UPDATE messages SET processed=0 WHERE id IN ({','.join('?' * len(new))})",
