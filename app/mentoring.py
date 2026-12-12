@@ -23,7 +23,14 @@ async def add(chat_id: str, mentor: str, mentee: str, topic: str, actor: str) ->
                      (chat_id, mentor, mentee, topic))
     await db.execute("INSERT INTO mentorships(chat_id, mentor, mentee, topic, created_by, created_at) VALUES(?,?,?,?,?,?)",
                      (chat_id, mentor, mentee, topic, actor, tu.now()))
-    return True, f"好的，以后{await people.name_of(mentor, chat_id)}处理「{topic}」相关的单，会拉上{await people.name_of(mentee, chat_id)}一起"
+    # 带的人手上正在处理的同类单，现在就拉上学的人，不用等下一张
+    joined = []
+    for t in await db.fetchall("SELECT * FROM tickets WHERE chat_id=? AND assignee_open_id=? "
+                               "AND status IN ('draft','open') ORDER BY id", (chat_id, mentor)):
+        if await attach(t):
+            joined.append(f"#{t['id']}")
+    msg = f"好的，以后{await people.name_of(mentor, chat_id)}处理「{topic}」相关的单，会拉上{await people.name_of(mentee, chat_id)}一起"
+    return True, msg + (f"；手上正在处理的 {'、'.join(joined)} 已经拉上" if joined else "")
 
 
 def _matches(topic: str, t: dict) -> bool:
@@ -32,16 +39,16 @@ def _matches(topic: str, t: dict) -> bool:
     return bool(key) and key in hay
 
 
-async def attach(t: dict) -> None:
-    """工单有了负责人：如果负责人在带人学这类问题，把学的人加进跟学名单并通知。"""
+async def attach(t: dict) -> bool:
+    """工单有了负责人：如果负责人在带人学这类问题，把学的人加进跟学名单并通知。返回有没有拉上新的人。"""
     if not t.get("assignee_open_id") or t["status"] not in ("draft", "open"):
-        return
+        return False
     rows = await db.fetchall("SELECT * FROM mentorships WHERE active=1 AND mentor=? AND chat_id=?",
                              (t["assignee_open_id"], t["chat_id"]))
     followers = json.loads(t.get("followers") or "[]")
     added = [r["mentee"] for r in rows if _matches(r["topic"], t) and r["mentee"] not in followers]
     if not added:
-        return
+        return False
     followers += added
     await db.execute("UPDATE tickets SET followers=? WHERE id=?", (json.dumps(followers), t["id"]))
     from . import tickets
@@ -56,6 +63,7 @@ async def attach(t: dict) -> None:
             await feishu.send_text(t["chat_id"], text)
     except feishu.FeishuError as e:
         log.warning("发跟学通知失败：%s", e)
+    return True
 
 
 async def progress(chat_ids: list[str] | None) -> list[dict]:

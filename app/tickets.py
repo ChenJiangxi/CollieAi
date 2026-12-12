@@ -246,7 +246,7 @@ async def resolve(tid: int, actor: str, result: str = "", cause: str = "", close
     if not t:
         return False, "找不到这张单"
     if t["status"] == "resolved":  # 补处理结果
-        if result or cause:
+        if (result and result != t.get("result")) or (cause and cause != t.get("cause")):
             await db.execute("UPDATE tickets SET result=CASE WHEN ?!='' THEN ? ELSE result END, "
                              "cause=CASE WHEN ?!='' THEN ? ELSE cause END, updated_at=? WHERE id=?",
                              (result, result, cause, cause, tu.now(), tid))

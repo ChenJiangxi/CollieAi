@@ -118,7 +118,7 @@ async def _remind_one(tid: int) -> None:
                         f"要延后点「延后」或在群里说一声。")
     else:
         hint = await _estimate_hint(t, due - now)
-        await _reply(t, f"{who} #{tid}「{t['title']}」还有 {tu.duration(due - now)} 到期（{tu.fmt(due)}）。{hint}")
+        await _reply(t, f"{who} #{tid}「{t['title']}」还有 {tu.duration(due - now)}到期（{tu.fmt(due)}）。{hint}")
     await tickets.log_event(tid, "bot", "remind", {"state": new_state})  # 看板统计「替你催了几次」
     if new_state >= 2:
         await tickets.refresh(t)  # 卡片上的截止时间标红（用现读的数据）

@@ -308,12 +308,13 @@ async def _apply(cx: dict, a: dict) -> None:
             changes["due_at"] = due
         if changes:
             await tickets.update(tid, changes, "bot", str(a.get("reason") or ""), notify=t["status"] != "draft")
-        if a.get("note"):
-            await tickets.add_note(tid, str(a["note"]))
+        if a.get("note") and (not refs or any(m["id"] in cx["new_ids"] for m in refs)):
+            await tickets.add_note(tid, str(a["note"]))  # 只依据旧消息的进展已经记过，模型常会重复写
         await _notify(cx, tid, a)
     elif kind == "resolve":
         actor = oid_of.get(str(a.get("by") or "")) or (refs[-1]["sender_open_id"] if refs else "bot")
         await tickets.resolve(tid, actor, str(a.get("result") or ""), str(a.get("cause") or ""))
+        active[tid] = await tickets.get(tid) or t  # 同一批里紧跟着的 accept 要看到「待验收」
     elif kind == "drop" and t["status"] == "draft":
         await tickets.drop(tid, "bot", str(a.get("reason") or ""))
     elif kind in ("accept", "reject") and t["status"] == "resolved":

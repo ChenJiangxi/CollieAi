@@ -31,7 +31,7 @@ STD_SYSTEM = """你在帮企业把反复出现的同类问题的处理经验提�
 只输出 JSON：
 {"same": ["E-3", "E-7"], "action": "none", "standard_id": 0, "reason": "起草或修订的原因",
  "draft": {"title": "15 字以内", "applies": "适用范围：设备、件号、现象", "steps": ["先……", "再……"], "checks": ["怎么确认处理好了"], "cautions": ["注意事项"]}}
-步骤和参数只能来自这些经验，不补充材料里没有的内容。"""
+步骤和参数只能来自这些经验，不补充材料里没有的内容。步骤写以后谁来都能照做的通用做法，不写某一次的人名、批次号、数量和到场时间。"""
 
 
 # ---------- 标准做法的读取和检索 ----------
@@ -154,7 +154,8 @@ async def check_recurrence(t: dict) -> None:
             continue
         await db.execute("INSERT INTO recurrence_alerts(key, chat_id, last_at) VALUES(?,?,?) "
                          "ON CONFLICT(key, chat_id) DO UPDATE SET last_at=excluded.last_at", (key, t["chat_id"], tu.now()))
-        std = await search_standards(value, scope, 1)
+        # 只认同设备或同件号的标准做法：全文检索按字面也会搜到「冲压 B 线」上别的问题的做法
+        std = [x for x in await search_standards(value, scope, 5) if same(value, x[kind])]
         targets = await people.escalation_targets(t["chat_id"])
         card = cards.recurrence_card(label, value, hits, std[0] if std else None, t["id"])
         try:
