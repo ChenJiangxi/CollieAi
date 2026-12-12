@@ -26,7 +26,8 @@ TOOLS = [
         "scope": {"type": "string", "enum": ["this_chat", "mine", "person", "all_chats"],
                   "description": "this_chat 本群；mine 提问人负责的；person 某人负责的；all_chats 所有群"},
         "person": PERSON,
-        "status": {"type": "string", "enum": ["active", "closed", "all"], "description": "active 未结束（默认）"},
+        "status": {"type": "string", "enum": ["active", "overdue", "closed", "all"],
+                   "description": "active 未结束（默认）；overdue 处理中且已过截止时间（问超时的单用这个）"},
         "limit": {"type": "integer"}}),
     _fn("get_ticket", "看一张工单的详情和处理记录", {"id": {"type": "integer"}}, ["id"]),
     _fn("create_ticket", "建一张工单（直接进入处理中）", {
@@ -162,9 +163,10 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
     if name == "list_tickets":
         status = args.get("status") or "active"
         cond = {"active": "status IN ('draft','open','resolved')", "closed": "status='closed'",
-                "all": "status!='dropped'"}[status]
+                "all": "status!='dropped'", "overdue": "status='open' AND due_at>0 AND due_at<?"
+                }.get(status, "status IN ('draft','open','resolved')")
         scope = args.get("scope") or "this_chat"
-        params: list = []
+        params: list = [tu.now()] if status == "overdue" else []
         if scope == "this_chat":  # 本群的，加上从别的群同步过来的
             cond += " AND (chat_id=? OR id IN (SELECT ticket_id FROM ticket_links WHERE chat_id=?))"
             params += [ctx.chat_id, ctx.chat_id]
@@ -179,7 +181,9 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             cond += extra
             params += extra_params
         limit = max(1, min(int(args.get("limit") or 20), 50))
-        rows = await db.fetchall(f"SELECT * FROM tickets WHERE {cond} ORDER BY id DESC LIMIT {limit}", params)
+        # 超时的按超时最久的在前，其余按新到旧
+        order = "due_at" if status == "overdue" else "id DESC"
+        rows = await db.fetchall(f"SELECT * FROM tickets WHERE {cond} ORDER BY {order} LIMIT {limit}", params)
         return {"tickets": [await _brief(t) for t in rows]}
 
     if name in ("get_ticket", "update_ticket", "resolve_ticket", "drop_ticket", "accept_ticket", "reject_ticket"):
