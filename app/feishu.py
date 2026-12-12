@@ -268,8 +268,40 @@ async def bitable_create_record(app_token: str, table_id: str, fields: dict) -> 
 
 
 async def bitable_update_record(app_token: str, table_id: str, record_id: str, fields: dict) -> None:
+    """只改传进去的列；某列传 None 会清空那一格。"""
     await call("PUT", f"/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/{record_id}",
                {"user_id_type": "open_id"}, {"fields": fields})
+
+
+async def bitable_search_records(app_token: str, table_id: str, field_names: list[str],
+                                 page_token: str = "") -> tuple[list[dict], bool, str]:
+    """读一页记录（每页最多 500 行），带上最后修改人和时间。返回（记录, 还有没有, 下一页 token）。
+    文本列读回来是分段列表 [{"text": "...", "type": "text"}]，日期是毫秒时间戳，单选是选项文字。"""
+    params = {"page_size": 500, "user_id_type": "open_id"}
+    if page_token:
+        params["page_token"] = page_token
+    d = await call("POST", f"/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/search", params,
+                   {"field_names": field_names, "automatic_fields": True})
+    return d.get("items") or [], bool(d.get("has_more")), d.get("page_token") or ""
+
+
+async def bitable_list_fields(app_token: str, table_id: str) -> list[dict]:
+    items: list[dict] = []
+    page = ""
+    for _ in range(10):
+        params = {"page_size": 100}
+        if page:
+            params["page_token"] = page
+        d = await call("GET", f"/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/fields", params)
+        items.extend(d.get("items") or [])
+        if not d.get("has_more"):
+            break
+        page = d.get("page_token", "")
+    return items
+
+
+async def bitable_create_field(app_token: str, table_id: str, field: dict) -> None:
+    await call("POST", f"/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/fields", None, field)
 
 
 async def grant(token_: str, doc_type: str, open_id: str, perm: str) -> None:

@@ -9,7 +9,7 @@ import sys
 
 import uvicorn
 
-from . import db, events, feishu, llm, worker
+from . import bitable, db, events, feishu, llm, worker
 from .config import get_settings
 from .webhook import app
 
@@ -32,10 +32,12 @@ async def amain() -> None:
 
     events.start_ws(asyncio.get_running_loop(), bot.get("open_id", ""), on_ws_dead)
     worker_task = asyncio.create_task(worker.loop(), name="worker")
+    bitable_task = asyncio.create_task(bitable.loop(), name="bitable")  # 拉回多维表的改动，网络慢时不挡提醒
     try:
         await server.serve()
     finally:
         worker_task.cancel()
+        bitable_task.cancel()
         await llm.close()
         await feishu.close()
         await db.close()

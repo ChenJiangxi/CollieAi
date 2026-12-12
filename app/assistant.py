@@ -85,7 +85,7 @@ TOOLS = [
                           "description": "自动建单的松紧：strict 少打扰（只建明确要处理的），loose 多记"},
         "knowledge_scope": {"type": "string", "enum": ["shared", "private"],
                             "description": "经验库范围：shared 和其他共享群互通；private 只用本群自己的经验"}}),
-    _fn("open_bitable", "开通或打开汇总所有工单和经验的多维表，并给提问人开权限（只有全局管理员能用）", {}),
+    _fn("open_bitable", "开通或打开汇总所有工单、经验、标准做法和规矩的多维表，并给提问人开权限（只有全局管理员能用）", {}),
 ]
 
 
@@ -191,7 +191,7 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         evs = await db.fetchall("SELECT * FROM ticket_events WHERE ticket_id=? ORDER BY id", (t["id"],))
         history = []
         for e in evs:
-            who = "机器人" if e["actor"] == "bot" else await people.name_of(e["actor"], t["chat_id"])
+            who = await tickets.actor_name(e["actor"], t["chat_id"])
             history.append(f"{tu.fmt_model(e['created_at'])} {who} {e['kind']} {e['detail'][:200]}")
         d = await _brief(t)
         d.update({"描述": t["detail"], "设备": t["equipment"], "件号": t["part"], "工序": t["process"],
@@ -419,7 +419,8 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             await feishu.grant(info["app_token"], "bitable", ctx.asker, "full_access")
         except feishu.FeishuError as e:
             return {"ok": True, "链接": info.get("url"), "说明": f"表已建好，但给你开权限失败：{e}"}
-        return {"ok": True, "链接": info.get("url"), "权限": "可管理"}
+        return {"ok": True, "链接": info.get("url"), "权限": "可管理",
+                "说明": "工单表里的状态、负责人、截止时间可以直接改，几分钟内同步回群里；其他列和其他表改了不会同步回来"}
 
     if name == "stats":
         days = max(1, min(int(args.get("days") or 7), 90))

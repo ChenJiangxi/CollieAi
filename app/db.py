@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS tickets (
 );
 CREATE INDEX IF NOT EXISTS tickets_chat ON tickets(chat_id, status);
 CREATE INDEX IF NOT EXISTS tickets_assignee ON tickets(assignee_open_id, status);
+CREATE INDEX IF NOT EXISTS tickets_bitable ON tickets(bitable_record_id);
 
 CREATE TABLE IF NOT EXISTS ticket_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -310,6 +311,13 @@ MIGRATIONS = [
     ("tickets", "followers", "TEXT DEFAULT '[]'"),
     ("decisions", "subject_kind", "TEXT DEFAULT ''"),
     ("decisions", "subject", "TEXT DEFAULT ''"),
+    # 多维表：每行上次推上去的值（分辨多维表里哪些格子被人改过），标准做法和规矩也进多维表
+    ("tickets", "bitable_synced", "TEXT DEFAULT '{}'"),
+    ("experiences", "bitable_synced", "TEXT DEFAULT '{}'"),
+    ("standards", "bitable_record_id", "TEXT DEFAULT ''"),
+    ("standards", "bitable_synced", "TEXT DEFAULT '{}'"),
+    ("decisions", "bitable_record_id", "TEXT DEFAULT ''"),
+    ("decisions", "bitable_synced", "TEXT DEFAULT '{}'"),
 ]
 
 

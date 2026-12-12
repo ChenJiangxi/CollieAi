@@ -1,6 +1,6 @@
 """工单：建单、确认、改派、记进展、处理完、验收、退回、撤销。每一步记一条 ticket_events，谁做的、依据什么都留着。
 
-actor 是飞书 open_id，机器人按群聊自动做的记 "bot"。
+actor 是飞书 open_id，机器人按群聊自动做的记 "bot"，在多维表里改了、定时拉回来的记 "bitable"（事件里另记是谁改的）。
 """
 
 import json
@@ -13,6 +13,7 @@ log = logging.getLogger(__name__)
 
 EDITABLE = ("title", "detail", "priority", "category", "equipment", "part", "process", "assignee_open_id", "due_at")
 ACTIVE = ("draft", "open", "resolved")
+SYSTEM_ACTORS = ("bot", "bitable")  # 不是人：不能当提出人、负责人，也没有名字
 LABELS = {"assignee_open_id": "负责人", "due_at": "截止", "priority": "级别", "title": "标题", "detail": "描述",
           "equipment": "设备", "part": "件号", "process": "工序", "category": "类别"}
 
@@ -24,6 +25,19 @@ async def get(tid: int) -> dict | None:
 async def active_in_chat(chat_id: str) -> list[dict]:
     return await db.fetchall(
         "SELECT * FROM tickets WHERE chat_id=? AND status IN ('draft','open','resolved') ORDER BY id", (chat_id,))
+
+
+def person(actor: str) -> str:
+    """操作人是真人就原样返回 open_id，机器人或多维表返回空。"""
+    return "" if actor in SYSTEM_ACTORS else (actor or "")
+
+
+async def actor_name(actor: str, chat_id: str = "") -> str:
+    if actor == "bot":
+        return "机器人"
+    if actor == "bitable":
+        return "多维表"
+    return await people.name_of(actor, chat_id)
 
 
 async def log_event(tid: int, actor: str, kind: str, detail: dict | None = None) -> int:
@@ -150,7 +164,7 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
             if k not in ("assignee_open_id", "due_at"):
                 parts.append(f"{LABELS.get(k, k)}已更新")
         why = f"\n<font color='grey'>依据：{reason}</font>" if reason else ""
-        who = "" if actor == "bot" else f"（{await people.name_of(actor, t['chat_id'])}）"
+        who = "" if actor == "bot" else f"（{await actor_name(actor, t['chat_id'])}）"
         notice = cards.notice_card(f"**#{tid}** {'；'.join(parts)}{who}{why}", tid, eid)
         try:
             if t.get("card_message_id"):
@@ -189,7 +203,7 @@ async def confirm(tid: int, actor: str) -> tuple[bool, str]:
     now = tu.now()
     await db.execute("UPDATE tickets SET status='open', confirmed_at=?, updated_at=?, "
                      "reporter_open_id=CASE WHEN reporter_open_id='' THEN ? ELSE reporter_open_id END WHERE id=?",
-                     (now, now, actor, tid))
+                     (now, now, person(actor), tid))
     await log_event(tid, actor, "confirm")
     t = await get(tid)
     await refresh(t)
@@ -210,7 +224,9 @@ async def drop(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:
     t = await get(tid)
     if not t or t["status"] not in ("draft", "open"):
         return False, "这张单不能撤了"
-    if t["status"] == "open" and actor != "bot" and actor not in (t["reporter_open_id"], t["assignee_open_id"]) \
+    # 多维表只给管理员开权限，能在表里改的人按管理员算
+    if t["status"] == "open" and actor not in SYSTEM_ACTORS \
+            and actor not in (t["reporter_open_id"], t["assignee_open_id"]) \
             and not await people.is_manager(t["chat_id"], actor):
         return False, "已建的单只有提出人、负责人或群负责人能撤"
     await db.execute("UPDATE tickets SET status='dropped', updated_at=? WHERE id=?", (tu.now(), tid))
@@ -218,14 +234,14 @@ async def drop(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:
     if actor == "bot" and reason:
         footer = reason  # 比如「没人确认，自动收起」
     else:
-        who = "机器人" if actor == "bot" else await people.name_of(actor, t["chat_id"])
-        footer = f"{who} 标记为不建单" + (f"：{reason}" if reason else "")
+        footer = f"{await actor_name(actor, t['chat_id'])} 标记为不建单" + (f"：{reason}" if reason else "")
     await refresh(await get(tid), footer)
     return True, "已标记不建单"
 
 
-async def resolve(tid: int, actor: str, result: str = "", cause: str = "") -> tuple[bool, str]:
-    """处理完了。提出人自己说的或没有提出人，直接结案；否则等提出人验收。"""
+async def resolve(tid: int, actor: str, result: str = "", cause: str = "", close: bool = False) -> tuple[bool, str]:
+    """处理完了。提出人自己说的或没有提出人，直接结案；否则等提出人验收。
+    close=True：调用方有验收权限（多维表里直接改成已结案），处理完直接结案，不再请提出人验收。"""
     t = await get(tid)
     if not t:
         return False, "找不到这张单"
@@ -244,13 +260,13 @@ async def resolve(tid: int, actor: str, result: str = "", cause: str = "") -> tu
     await db.execute("UPDATE tickets SET status='resolved', resolved_at=?, remind_state=0, "
                      "confirmed_at=COALESCE(confirmed_at, ?), "
                      "result=CASE WHEN ?!='' THEN ? ELSE result END, cause=CASE WHEN ?!='' THEN ? ELSE cause END, "
-                     "assignee_open_id=CASE WHEN assignee_open_id='' AND ?!='bot' THEN ? ELSE assignee_open_id END, "
+                     "assignee_open_id=CASE WHEN assignee_open_id='' AND ?!='' THEN ? ELSE assignee_open_id END, "
                      "updated_at=? WHERE id=?",
-                     (now, now, result, result, cause, cause, actor, actor, now, tid))
+                     (now, now, result, result, cause, cause, person(actor), person(actor), now, tid))
     await log_event(tid, actor, "resolve", {"result": result, "cause": cause})
     t = await get(tid)
     reporter = t.get("reporter_open_id") or ""
-    if not reporter or reporter == actor:
+    if not reporter or reporter == actor or close:
         return await _close(t, actor)
     await refresh(t)
     ask_result = "" if t.get("result") else "\n处理人顺手在这条下面说一句怎么处理的、原因是什么，我记进经验库。"
@@ -260,7 +276,7 @@ async def resolve(tid: int, actor: str, result: str = "", cause: str = "") -> tu
 
 
 async def _can_accept(t: dict, actor: str) -> bool:
-    if actor in (t.get("reporter_open_id"),):
+    if actor == "bitable" or actor == t.get("reporter_open_id"):  # 多维表只给管理员开权限
         return True
     chat = await people.ensure_chat(t["chat_id"])
     if actor in people.settings_of(chat).get("acceptors", []):
@@ -314,7 +330,7 @@ async def reject(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:
     await db.execute("UPDATE tickets SET status='open', resolved_at=NULL, remind_state=0, updated_at=? WHERE id=?",
                      (tu.now(), tid))
     await log_event(tid, actor, "reject", {"reason": reason})
-    name = await people.name_of(actor, t["chat_id"])
+    name = await actor_name(actor, t["chat_id"])
     await add_note(tid, f"{name} 退回" + (f"：{reason}" if reason else ""), actor)
     t = await get(tid)
     if t.get("assignee_open_id"):

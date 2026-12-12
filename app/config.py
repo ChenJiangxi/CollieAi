@@ -68,6 +68,9 @@ class Settings:
     admin_open_ids: tuple[str, ...] = field(
         default_factory=lambda: tuple(x.strip() for x in _env("ADMIN_OPEN_IDS").split(",") if x.strip()))
 
+    # 多维表：每隔几分钟拉回一次人工改动（工单的状态、负责人、截止时间）并补推没推上去的；0 不拉也不补推
+    bitable_pull_minutes: int = field(default_factory=lambda: _int("BITABLE_PULL_MINUTES", 5))
+
     alarm_token: str = field(default_factory=lambda: _env("ALARM_TOKEN"))
     # 管理者看板：对外访问地址（飞书登录回调用，比如 https://collie.example.com），会话签名密钥（不填就由 App Secret 派生）
     public_base_url: str = field(default_factory=lambda: _env("PUBLIC_BASE_URL"))
