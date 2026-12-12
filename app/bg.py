@@ -18,3 +18,8 @@ def spawn(coro, name: str = "") -> asyncio.Task:
 
     t.add_done_callback(_done)
     return t
+
+
+def running(skip: tuple[str, ...] = ()) -> list[str]:
+    """还没跑完的后台任务名（演示页自动播放用来判断 Collie 是否处理完）。skip 里是要忽略的名字前缀。"""
+    return sorted(n for t in _tasks if not t.done() and not (n := t.get_name()).startswith(skip))

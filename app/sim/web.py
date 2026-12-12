@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from .. import db, events, people, worker
+from .. import bg, db, events, people, worker
 from .. import timeutil as tu
 from ..cards import STATUS
 from ..config import get_settings
@@ -32,6 +32,7 @@ async def bootstrap() -> dict:
     return {
         "bot": {"open_id": backend.BOT_OPEN_ID, "name": get_settings().bot_name},
         "chats": [{"chat_id": c["chat_id"], "name": c["name"], "external": bool(c["external"]),
+                   "owner": c["owner_open_id"],
                    "members": [{"open_id": m["open_id"], "name": m["name"], "title": m["title"]}
                                for m in members if m["chat_id"] == c["chat_id"]]} for c in chats],
         "names": names,
@@ -62,6 +63,17 @@ async def messages(chat_id: str, since: int = 0) -> dict:
         out.append({"id": r["id"], "message_id": r["message_id"], "sender": r["sender_open_id"], "kind": r["kind"],
                     "content": content, "quote": quote, "time": tu.local(r["created_at"]).strftime("%H:%M")})
     return {"messages": out, "version": backend.version(), "now": tu.fmt_model(tu.now())}
+
+
+# 不算「还在处理」的后台任务：模型出错后 60 秒再试、预算提醒、多维表补推
+IDLE_TASKS = ("extract_retry_", "llm_budget_notice", "bitable_backfill")
+
+
+@router.get("/api/busy")
+async def busy() -> dict:
+    """自动播放用：Collie 还有没有在跑的识别、回复、找类似、整理经验等后台任务。"""
+    names = bg.running(IDLE_TASKS)
+    return {"busy": bool(names), "tasks": names}
 
 
 class SendBody(BaseModel):

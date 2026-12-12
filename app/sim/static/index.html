@@ -79,6 +79,7 @@
   .cbtn.primary:hover { background: #245bdb; }
   .cbtn.danger { color: var(--red); border-color: #fbbfbc; }
   .cbtn:disabled { opacity: .5; cursor: default; }
+  .cbtn.auto { box-shadow: 0 0 0 3px rgba(51,112,255,.3); }
   .c-red { color: var(--red); } .c-grey { color: var(--ink-3); } .c-green { color: var(--green); }
 
   /* 输入框 */
@@ -102,14 +103,20 @@
   .tab[aria-selected="true"] { color: var(--ink); border-color: var(--ink); font-weight: 600; }
   .pane { flex: 1; overflow: auto; padding: 12px 14px 20px; }
   .script { margin-bottom: 18px; }
-  .script h3 { font-size: 13px; margin: 4px 4px 6px; display: flex; justify-content: space-between; align-items: baseline; }
-  .script h3 small { font-weight: 400; color: var(--ink-3); font-size: 12px; }
+  .script-head { display: flex; align-items: center; gap: 8px; margin: 4px 4px 6px; }
+  .script-head .ti { flex: 1; min-width: 0; }
+  .script-head h3 { font-size: 13px; margin: 0; }
+  .script-head small { display: block; color: var(--ink-3); font-size: 12px; }
+  .script-head small.live { color: var(--blue); }
+  .play { flex: none; }
+  .play.stop { color: var(--red); border-color: #fbbfbc; }
   .line { display: flex; gap: 8px; align-items: flex-start; padding: 7px 6px; border-radius: 6px; }
   .line:hover { background: var(--hover); }
   .line .t { flex: 1; font-size: 13px; min-width: 0; }
   .line .t b { display: block; font-weight: 400; font-size: 12px; color: var(--ink-3); }
   .line.done .t { color: var(--ink-3); }
   .line.next { background: #f0f4ff; }
+  .line.playing { background: #e8f0ff; box-shadow: inset 2px 0 0 var(--blue); }
   .line .go { flex: none; }
   .ticket { width: 100%; text-align: left; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 9px 11px; margin-bottom: 8px; display: block; }
   .ticket:hover { border-color: #c9cdd4; }
@@ -180,7 +187,13 @@ const $ = (s) => document.querySelector(s);
 const PALETTE = ["#5b8ff9", "#5ad8a6", "#f6bd16", "#e8684a", "#6dc8ec", "#9270ca", "#ff9d4d", "#269a99", "#ff99c3"];
 const HEADER = { blue: "#3370ff", orange: "#ff8800", turquoise: "#04b49c", green: "#2ea121", grey: "#8f959e",
                  indigo: "#4954e6", purple: "#7f3bf5", red: "#f54a45", wathet: "#4ea0f5", yellow: "#ffc60a" };
-const state = { boot: null, chat: null, versions: {}, messages: {}, replyTo: null, sent: new Set(), tab: "scripts" };
+const state = { boot: null, chat: null, versions: {}, messages: {}, replyTo: null, sent: new Set(), tab: "scripts",
+                play: null, clicked: new Set() };
+// 自动播放时替人点的按钮：确认建单、批准标准做法（点的人是群主，群主有权批准）
+const AUTO_CLICK = ["confirm", "std_ok"];
+const READ_PAUSE = 1500;   // Collie 处理完后停一下，让看的人读完再发下一句
+const IDLE_LIMIT = 120000; // 最多等 Collie 两分钟，超时就接着播
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const nameOf = (id) => state.boot.names[id] || "某同事";
@@ -243,6 +256,7 @@ function renderCard(card, messageId) {
       for (const btn of e.actions || []) {
         const x = document.createElement("button");
         x.className = "cbtn " + (btn.type || "default"); x.textContent = btn.text?.content || "按钮";
+        x.dataset.a = btn.value?.a || "";
         x.onclick = () => clickCard(messageId, btn.value, x);
         a.appendChild(x);
       }
@@ -363,44 +377,143 @@ function openChat(chatId, sender) {
   drawChats(); drawAll(); drawScripts(); loadTickets(); poll();
 }
 
-async function send(text, sender) {
+async function send(text, sender, chatId) {
   text = (text ?? $("#input").value).trim();
-  if (!text) return;
+  if (!text) return false;
   const btn = $("#send"); btn.disabled = true;
   try {
-    await api("send", { chat_id: state.chat, sender: sender || $("#as").value, text, parent_id: state.replyTo || "" });
+    await api("send", { chat_id: chatId || state.chat, sender: sender || $("#as").value, text, parent_id: state.replyTo || "" });
     if (!sender) $("#input").value = "";
     setReply(null); poll();
-  } catch (e) { toast(e.message, "error"); }
+    return true;
+  } catch (e) { toast(e.message, "error"); return false; }
   finally { btn.disabled = false; }
 }
 
 /* ---------- 剧本、工单 ---------- */
 function drawScripts() {
   const pane = $("#pane-scripts"); pane.innerHTML = "";
+  const p = state.play;
   for (const [si, s] of state.boot.scripts.entries()) {
     const chat = state.boot.chats.find((c) => c.chat_id === s.chat_id);
+    const mine = p?.si === si;
     const box = document.createElement("section"); box.className = "script";
-    box.innerHTML = `<h3>${esc(s.title)}<small>${esc(chat.name)}</small></h3>`;
     const nextIdx = s.lines.findIndex((_, i) => !state.sent.has(`${si}-${i}`));
+    const head = document.createElement("div"); head.className = "script-head";
+    head.innerHTML = `<div class="ti"><h3>${esc(s.title)}</h3>` + (mine
+      ? `<small class="live">第 ${p.i + 1}/${s.lines.length} 句 · ${esc(p.stop ? "停止中" : p.phase)}</small>`
+      : `<small>${esc(chat.name)}</small>`) + `</div>`;
+    const pb = document.createElement("button");
+    pb.className = "btn play" + (mine ? " stop" : "");
+    pb.textContent = mine ? "停止" : nextIdx < 0 ? "重新播放" : nextIdx > 0 ? "接着播放" : "自动播放";
+    pb.disabled = (p && !mine) || (mine && p.stop);
+    pb.onclick = () => (mine ? (p.stop = true, drawScripts()) : play(si));
+    head.appendChild(pb); box.appendChild(head);
     s.lines.forEach((l, i) => {
       const key = `${si}-${i}`;
       const row = document.createElement("div");
-      row.className = "line" + (state.sent.has(key) ? " done" : i === nextIdx ? " next" : "");
+      row.className = "line" + (mine && i === p.i ? " playing" : state.sent.has(key) ? " done" : !p && i === nextIdx ? " next" : "");
       row.innerHTML = `<div class="t"><b>${esc(nameOf(l.sender))}</b>${esc(l.text)}</div>`;
       const go = document.createElement("button");
       go.className = "btn go"; go.textContent = state.sent.has(key) ? "再发" : "发送";
+      go.disabled = !!p;
       go.setAttribute("aria-label", `以${nameOf(l.sender)}的身份发送`);
       go.onclick = async () => {
         if (state.chat !== s.chat_id) openChat(s.chat_id, l.sender);
         $("#as").value = l.sender;
         state.sent.add(key); drawScripts();
-        await send(l.text, l.sender);
+        await send(l.text, l.sender, s.chat_id);
       };
       row.appendChild(go); box.appendChild(row);
     });
     pane.appendChild(box);
   }
+}
+
+/* ---------- 自动播放：一句句发完一段剧本，每句等 Collie 处理完，需要时替群主点确认 ---------- */
+async function play(si) {
+  if (state.play) return;
+  const s = state.boot.scripts[si];
+  const chat = state.boot.chats.find((c) => c.chat_id === s.chat_id);
+  let start = s.lines.findIndex((_, i) => !state.sent.has(`${si}-${i}`));
+  if (start < 0) { s.lines.forEach((_, i) => state.sent.delete(`${si}-${i}`)); start = 0; }
+  const p = state.play = { si, i: start, phase: "等 Collie 忙完手上的事", stop: false };
+  setReply(null);
+  if (state.chat !== s.chat_id) openChat(s.chat_id);
+  drawScripts();
+  try {
+    await waitIdle(p);
+    await poll();
+    // 播放前已经在群里的卡片不替人点
+    const since = Math.max(0, ...Object.values(state.messages[s.chat_id] || {}).map((m) => m.id));
+    for (let i = start; i < s.lines.length && !p.stop; i++) {
+      const l = s.lines[i];
+      p.i = i;
+      if (state.chat !== s.chat_id) openChat(s.chat_id, l.sender);
+      $("#as").value = l.sender;
+      state.sent.add(`${si}-${i}`);
+      setPhase(p, "发送");
+      document.querySelector("#pane-scripts .line.playing")?.scrollIntoView({ block: "nearest" });
+      if (!(await send(l.text, l.sender, s.chat_id))) { p.failed = true; break; }  // 发不出去：原因已经弹过了
+      setPhase(p, "等 Collie 处理");
+      if (!(await waitIdle(p))) toast("Collie 还没处理完，先接着播", "error");
+      await autoClick(p, s.chat_id, chat.owner || l.sender, since);
+      if (i < s.lines.length - 1 && !p.stop) { setPhase(p, "下一句"); await sleep(READ_PAUSE); }
+    }
+    if (!p.failed) toast(p.stop ? "已停止播放" : `「${s.title}」播完了`);
+  } finally {
+    state.play = null;
+    drawScripts(); loadTickets();
+  }
+}
+
+// 连续两次查到后台没有在跑的任务，才算 Collie 处理完；最多等 IDLE_LIMIT
+async function waitIdle(p) {
+  const end = Date.now() + IDLE_LIMIT;
+  let quiet = 0;
+  while (!p.stop && Date.now() < end) {
+    try { quiet = (await api("busy")).busy ? 0 : quiet + 1; } catch (e) { quiet = 0; }
+    if (quiet >= 2) return true;
+    await sleep(700);
+  }
+  return p.stop;
+}
+
+// 找本次播放里新出现、还带着「确认建单」「批准」按钮的卡片，替群主点
+async function autoClick(p, chatId, operator, since) {
+  for (let round = 0; round < 6 && !p.stop; round++) {
+    if (state.chat !== chatId) openChat(chatId);
+    await poll();
+    const hit = autoTarget(chatId, since);
+    if (!hit) return;
+    state.clicked.add(hit.key);
+    setPhase(p, `${nameOf(operator)} 点「${hit.label}」`);
+    const node = document.querySelector(`#${CSS.escape("m-" + hit.mid)} .cbtn[data-a="${hit.value.a}"]`);
+    if (node) { node.scrollIntoView({ block: "nearest", behavior: "smooth" }); node.classList.add("auto"); }
+    await sleep(900);
+    if ([...$("#as").options].some((o) => o.value === operator)) $("#as").value = operator;
+    try {
+      const r = await api("card_action", { message_id: hit.mid, operator, value: hit.value });
+      toast(`${nameOf(operator)}：${r.toast}`, r.kind);
+    } catch (e) { toast(e.message, "error"); }
+    setPhase(p, "等 Collie 处理");
+    await sleep(500);
+    await waitIdle(p);
+  }
+}
+
+function setPhase(p, text) { p.phase = text; drawScripts(); }
+
+function autoTarget(chatId, since) {
+  const cards = Object.values(state.messages[chatId] || {}).filter((m) => m.kind === "card" && m.id > since).sort((a, b) => a.id - b.id);
+  for (const m of cards)
+    for (const e of m.content.elements || [])
+      for (const b of (e.tag === "action" && e.actions) || []) {
+        const key = `${m.message_id}:${b.value?.a}`;
+        if (AUTO_CLICK.includes(b.value?.a) && !state.clicked.has(key))
+          return { key, mid: m.message_id, value: b.value, label: b.text?.content || "确认" };
+      }
+  return null;
 }
 
 async function loadTickets() {
