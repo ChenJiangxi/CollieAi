@@ -1,0 +1,291 @@
+"""演示数据：一家整车厂的三个群、十来个人、几条以前的处理经验，以及几段可以一句句发的「剧本」。"""
+
+import json
+
+from .. import db, people
+from .. import timeutil as tu
+
+STAMPING = "oc_sim_stamping"
+ASSEMBLY = "oc_sim_assembly"
+SUPPLIER = "oc_sim_supplier"
+
+PEOPLE = {
+    "ou_sim_zhang": ("张建国", "冲压班长"),
+    "ou_sim_liu": ("刘洋", "冲压操作工"),
+    "ou_sim_li": ("李明", "模修"),
+    "ou_sim_wang": ("王强", "质量工程师"),
+    "ou_sim_zhao": ("赵磊", "设备维修"),
+    "ou_sim_chen": ("陈静", "生产计划"),
+    "ou_sim_zhou": ("周伟", "总装班长"),
+    "ou_sim_sun": ("孙浩", "物料"),
+    "ou_sim_wu": ("吴经理", "供应商"),
+    "ou_sim_xiaowang": ("小王", "新进操作工"),
+}
+
+CHATS = [
+    (STAMPING, "冲压 B 线夜班群", "ou_sim_zhang", 0,
+     ["ou_sim_zhang", "ou_sim_liu", "ou_sim_li", "ou_sim_wang", "ou_sim_zhao", "ou_sim_xiaowang"],
+     {"role": "冲压车间 B 线夜班协同：开裂、起皱等质量问题，模具和设备异常都在这里说", "acceptors": ["ou_sim_wang"],
+      "shifts": ["08:00", "20:00"]}),
+    (ASSEMBLY, "总装生产协同群", "ou_sim_chen", 0,
+     ["ou_sim_chen", "ou_sim_zhou", "ou_sim_zhao", "ou_sim_sun", "ou_sim_wang"],
+     {"role": "总装车间生产协同：工位异常、备件、换型排产"}),
+    (SUPPLIER, "螺栓供应商对接群（外部）", "ou_sim_sun", 1,
+     ["ou_sim_sun", "ou_sim_wu", "ou_sim_chen"],
+     {"role": "和外部螺栓供应商对接交货和来料质量"}),
+]
+
+# 以前的处理经验（演示「以前类似的」）
+EXPERIENCES = [
+    (STAMPING, "左门内板 R 角开裂", "左门内板 R 角处连续开裂，一个批次 30 多件",
+     "模具拉延间隙偏小，加上这批料延伸率偏低", "模具间隙 +0.05 mm，R 角抛光，首件复检合格后恢复生产；这批料单独隔离",
+     "冲压 B 线", "左门内板", "拉延", "开裂 R角 间隙 首件", 42 * 86400, 25 * 60, "ou_sim_li"),
+    (STAMPING, "左门内板 R 角开裂（B2207 批次）", "左门内板 R 角开裂，连续 8 件",
+     "这批料延伸率偏低，模具间隙也偏小", "模具间隙 +0.03 mm，R 角抛光，换延伸率合格的料后首件复检通过",
+     "冲压 B 线", "左门内板", "拉延", "开裂 R角 间隙 延伸率", 70 * 86400, 35 * 60, "ou_sim_li"),
+    (STAMPING, "540T 滑块导轨温度高", "滑块导轨温度连续三个周期超过 65℃",
+     "导轨润滑油路堵塞，润滑不足", "疏通油路，补加润滑脂，空运行 20 分钟温度回落到 50℃ 以下再生产",
+     "冲压 B 线 540T", "", "设备", "滑块 导轨 温度 润滑", 20 * 86400, 80 * 60, "ou_sim_zhao"),
+    (ASSEMBLY, "3 号工位扭矩扳手扭矩不稳", "电动扭矩扳手拧紧扭矩忽高忽低，报警",
+     "扭矩传感器老化", "先换设备库的备用扳手保生产，原扳手送计量室校准，校准不过就报废",
+     "总装 3 号工位", "电动扭矩扳手", "拧紧", "扭矩 扳手 报警 备件", 15 * 86400, 40 * 60, "ou_sim_zhao"),
+    (SUPPLIER, "M8 螺栓来料镀层脱落", "来料抽检发现 M8 螺栓镀层起皮",
+     "供应商电镀线前处理不到位", "整批退货，供应商加严前处理并附检验报告", "", "M8 螺栓", "来料检验",
+     "镀层 螺栓 来料", 30 * 86400, 3 * 86400, "ou_sim_sun"),
+]
+
+SCRIPTS = [
+    {"title": "冲压夜班：内板开裂", "chat_id": STAMPING, "lines": [
+        ("ou_sim_liu", "张班，左门内板又开裂了，连着 5 件都在 R 角，批次 B2312"),
+        ("ou_sim_zhang", "先停 B 线。@李明 你过来看下模具，在制品 2160 件先隔离"),
+        ("ou_sim_li", "收到，我来，30 分钟内到现场"),
+        ("ou_sim_zhang", "2160 件隔离了，总装那边左门内板今天可能要缺件，得让他们提前调排产"),
+        ("ou_sim_li", "间隙调了 +0.05 mm，R 角抛了一下，首件复检通过"),
+        ("ou_sim_wang", "首件我看过了，没问题，可以恢复生产"),
+        ("ou_sim_zhang", "以后 B2312 这个批次的料，先抽检 5 件再上线"),
+    ]},
+    {"title": "冲压：540T 又报警", "chat_id": STAMPING, "lines": [
+        ("ou_sim_liu", "540T 滑块温度又报警了，68 度，先停机了"),
+        ("ou_sim_zhao", "我去看，20 分钟到"),
+        ("ou_sim_zhang", "@Collie 谁懂 540T"),
+        ("ou_sim_zhang", "@Collie 这个群有哪些规矩"),
+    ]},
+    {"title": "冲压：档案、带教、文档、规矩", "chat_id": STAMPING, "lines": [
+        ("ou_sim_zhang", "@Collie 540T 的档案"),
+        ("ou_sim_zhang", "@Collie 让刘洋跟着赵磊学 540T"),
+        ("ou_sim_liu", "540T 滑块又有点异响，温度 62 度"),
+        ("ou_sim_zhao", "我来看，半小时内到"),
+        ("ou_sim_zhang", "@Collie 氮气弹簧多久要检查一次"),
+        ("ou_sim_liu", "B2312 那批料没抽检，先上了 20 件"),
+        ("ou_sim_xiaowang", "@Collie 我是新来的，这个群要注意什么"),
+    ]},
+    {"title": "总装：问业务数据", "chat_id": ASSEMBLY, "lines": [
+        ("ou_sim_chen", "@Collie 这周哪些订单有交付风险"),
+        ("ou_sim_chen", "@Collie 左门内板库存还够几天"),
+    ]},
+    {"title": "客户约定、体检、少打扰", "chat_id": ASSEMBLY, "lines": [
+        ("ou_sim_chen", "西南那边的车，以后每批都要附出厂检验报告，他们上个月因为缺报告拒收过一次"),
+        ("ou_sim_chen", "@Collie 西南经销商有什么要求"),
+        ("ou_sim_chen", "@Collie 给我发一份本周体检"),
+        ("ou_sim_chen", "@Collie 这个群少建点单，小事不用建"),
+    ]},
+    {"title": "总装：备件和改派", "chat_id": ASSEMBLY, "lines": [
+        ("ou_sim_zhou", "3 号工位扭矩扳手又报扭矩不稳了，下一班换型要用，备件还没到"),
+        ("ou_sim_chen", "@孙浩 备件今天能到吗？两个小时内要用"),
+        ("ou_sim_sun", "物流说要明天上午"),
+        ("ou_sim_zhao", "设备库还有一把备用的，我十分钟后过去换，一个小时内能好"),
+        ("ou_sim_zhao", "换好了，扭矩试了 20 次都正常，旧的送计量室了"),
+    ]},
+    {"title": "问 Collie", "chat_id": ASSEMBLY, "lines": [
+        ("ou_sim_zhou", "@Collie 扭矩扳手以前怎么处理的"),
+        ("ou_sim_chen", "@Collie 本群还有哪些没结的单"),
+        ("ou_sim_chen", "@Collie 最近 30 天的统计"),
+    ]},
+    {"title": "外部群：经验不外流", "chat_id": SUPPLIER, "lines": [
+        ("ou_sim_wu", "@Collie 你们以前左门内板开裂是怎么处理的？"),
+        ("ou_sim_sun", "吴经理，这批 M8 螺栓镀层又有起皮的，明天能补一批吗"),
+    ]},
+]
+
+# 过去两个月的工单（已结案），给「谁懂什么」「反复出问题」「看板」提供历史
+# (群, 标题, 设备, 件号, 工序, 类别, 处理人, 提出人, 几天前, 处理分钟, 截止分钟, 处理结果)
+HISTORY = [
+    (STAMPING, "540T 润滑泵故障", "冲压 B 线 540T", "", "设备", "设备", "ou_sim_zhao", "ou_sim_liu", 55, 90, 120, "换润滑泵电机"),
+    (STAMPING, "540T 滑块温度高", "冲压 B 线 540T", "", "设备", "设备", "ou_sim_zhao", "ou_sim_liu", 26, 80, 120, "疏通油路，补润滑脂"),
+    (STAMPING, "540T 滑块温度报警", "冲压 B 线 540T", "", "设备", "设备", "ou_sim_zhao", "ou_sim_zhang", 12, 95, 60, "导轨重新调隙，补润滑脂"),
+    (STAMPING, "540T 液压压力波动", "冲压 B 线 540T", "", "设备", "设备", "ou_sim_zhao", "ou_sim_liu", 5, 50, 60, "更换液压阀密封圈"),
+    (STAMPING, "左门内板拉延起皱", "冲压 B 线", "左门内板", "拉延", "质量", "ou_sim_li", "ou_sim_wang", 64, 45, 60, "调整压边力"),
+    (STAMPING, "左门内板 R 角开裂", "冲压 B 线", "左门内板", "拉延", "质量", "ou_sim_li", "ou_sim_liu", 42, 25, 30, "模具间隙 +0.05 mm，R 角抛光"),
+    (STAMPING, "氮气弹簧漏气", "冲压 B 线", "", "模具", "设备", "ou_sim_li", "ou_sim_zhang", 18, 40, 60, "更换氮气弹簧"),
+    (STAMPING, "送料机卡料", "冲压 B 线 送料机", "", "送料", "设备", "ou_sim_zhao", "ou_sim_liu", 9, 30, 30, "清理导轨异物"),
+    (STAMPING, "右门外板修边毛刺超差", "冲压 B 线", "右门外板", "修边", "质量", "ou_sim_li", "ou_sim_wang", 3, 35, 60, "修边刀口刃磨"),
+    (ASSEMBLY, "3 号工位扭矩扳手扭矩不稳", "总装 3 号工位", "电动扭矩扳手", "拧紧", "设备", "ou_sim_zhao", "ou_sim_zhou", 15, 40, 60, "换备用扳手，原扳手送校准"),
+    (ASSEMBLY, "前门密封条错装", "", "前门密封条", "装配", "质量", "ou_sim_zhou", "ou_sim_wang", 20, 30, 60, "返工 12 台，工位加防错标识"),
+    (ASSEMBLY, "仪表线束插头漏插", "", "仪表线束", "装配", "质量", "ou_sim_zhou", "ou_sim_wang", 8, 20, 15, "补插并全检当班车辆"),
+    (ASSEMBLY, "座椅 M10 螺栓短缺", "", "M10 螺栓", "物料", "物料", "ou_sim_sun", "ou_sim_zhou", 11, 180, 240, "从二号库调拨"),
+    (ASSEMBLY, "左后视镜缺件", "", "左后视镜", "物料", "物料", "ou_sim_sun", "ou_sim_chen", 4, 240, 120, "供应商加急送货"),
+    (ASSEMBLY, "涂胶机断胶", "总装涂胶机", "", "涂胶", "设备", "ou_sim_zhao", "ou_sim_zhou", 2, 45, 60, "清理胶嘴，更换胶桶"),
+]
+
+
+DOC_TEXT = """一、适用范围
+本规范适用于冲压车间 B 线全部模具和压力机。
+
+二、模具保养
+1. 模具每生产 5 万冲次，或每月一次（以先到者为准），做一次全面保养：清理型面、检查刃口、检查导柱导套磨损。
+2. 修模后必须首件复检合格才能恢复生产。
+
+三、氮气弹簧
+1. 氮气弹簧每周检查一次压力和泄漏，压力低于标称值 90% 的要更换。
+2. 漏气的氮气弹簧不得继续使用，更换后在模具履历卡登记。
+
+四、540T 压力机点检
+1. 每班开机前检查滑块导轨润滑，油位低于下限要补油。
+2. 滑块导轨温度超过 65℃ 必须停机，查润滑油路；连续两次超温要报设备科。
+3. 液压系统压力波动超过 ±5% 要停机检查密封件。
+"""
+
+
+def prepare_files() -> None:
+    """演示用的业务数据库（模拟 MES）和数据源配置。每次启动都检查一遍，缺了就生成。"""
+    import sqlite3
+    from datetime import date, timedelta
+
+    from ..config import ROOT
+
+    data = ROOT / "data"
+    data.mkdir(exist_ok=True)
+    mes = data / "sim_mes.db"
+    if not mes.exists():
+        today = date.today()
+        d = lambda n: (today + timedelta(days=n)).isoformat()
+        conn = sqlite3.connect(mes)
+        conn.executescript("""
+CREATE TABLE orders (order_no TEXT, customer TEXT, model TEXT, qty INTEGER, done_qty INTEGER, due_date TEXT, status TEXT);
+CREATE TABLE inventory (part TEXT, part_name TEXT, on_hand INTEGER, safety_stock INTEGER, daily_use INTEGER, unit TEXT);
+CREATE TABLE production (day TEXT, line TEXT, model TEXT, planned INTEGER, actual INTEGER);
+""")
+        conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?,?,?)", [
+            ("SO-24117", "华东经销商", "A3 轿车", 600, 560, d(2), "在产"),
+            ("SO-24121", "西南经销商", "A3 轿车", 800, 410, d(3), "在产"),
+            ("SO-24130", "出口-中东", "S5 SUV", 300, 120, d(5), "在产"),
+            ("SO-24133", "华北经销商", "S5 SUV", 450, 430, d(6), "在产"),
+            ("SO-24140", "华南经销商", "A3 轿车", 500, 0, d(12), "在产"),
+            ("SO-24102", "华东经销商", "A3 轿车", 400, 400, d(-3), "已完成"),
+        ])
+        conn.executemany("INSERT INTO inventory VALUES (?,?,?,?,?,?)", [
+            ("P-LDI-01", "左门内板", 380, 1200, 420, "件"),
+            ("P-RDO-02", "右门外板", 2600, 1200, 400, "件"),
+            ("P-M10", "M10 螺栓", 18000, 10000, 3000, "个"),
+            ("P-LRM-01", "左后视镜", 240, 300, 150, "件"),
+        ])
+        conn.executemany("INSERT INTO production VALUES (?,?,?,?,?)", [
+            (d(-i), line, model, 420, 420 - (i * 13 % 90)) for i in range(1, 8)
+            for line, model in (("冲压 B 线", "A3 轿车"), ("总装一线", "S5 SUV"))])
+        conn.commit()
+        conn.close()
+    cfg = {
+        "sources": [{
+            "name": "mes", "label": "生产系统（MES，演示数据）", "type": "sqlite", "dsn": "data/sim_mes.db", "chats": "*",
+            "max_rows": 200,
+            "tables": {
+                "orders": "订单：order_no 订单号, customer 客户, model 车型, qty 订单数量, done_qty 已完成数量, "
+                          "due_date 交期(YYYY-MM-DD 文本), status 状态(在产/已完成)",
+                "inventory": "库存：part 物料号, part_name 物料名称, on_hand 现有库存, safety_stock 安全库存, "
+                             "daily_use 每天用量, unit 单位",
+                "production": "每日产量：day 日期(YYYY-MM-DD), line 产线, model 车型, planned 计划产量, actual 实际产量",
+            }}],
+        "watches": [{
+            "name": "本周交付风险", "source": "mes", "chat": ASSEMBLY, "every_minutes": 240,
+            "hint": "7 天内到期、完成不到八成的在产订单",
+            "sql": "SELECT order_no AS 订单号, customer AS 客户, model AS 车型, qty AS 数量, done_qty AS 已完成, "
+                   "due_date AS 交期 FROM orders WHERE status='在产' AND due_date <= date('now', '+7 day') "
+                   "AND done_qty * 1.0 / qty < 0.8 ORDER BY due_date"}],
+    }
+    (data / "sim_datasources.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+async def run() -> None:
+    """只在空库时灌一次。"""
+    if await db.fetchone("SELECT 1 FROM sim_chats LIMIT 1"):
+        return
+    await db.execute("INSERT INTO sim_chats(chat_id, name, owner_open_id, external, sort) VALUES('oc_sim_dm', '私信（演示）', '', 0, 99)")
+    for i, (chat_id, name, owner, external, members, settings) in enumerate(CHATS):
+        await db.execute("INSERT INTO sim_chats(chat_id, name, owner_open_id, external, sort) VALUES(?,?,?,?,?)",
+                         (chat_id, name, owner, external, i))
+        for oid in members:
+            n, title = PEOPLE[oid]
+            await db.execute("INSERT INTO sim_members(chat_id, open_id, name, title) VALUES(?,?,?,?)",
+                             (chat_id, oid, n, title))
+        await people.ensure_chat(chat_id, force=True)
+        await people.update_settings(chat_id, settings)
+    now = tu.now()
+    for (chat_id, title, symptom, cause, action, equipment, part, process, keywords, ago, spent, handler) in EXPERIENCES:
+        eid = await db.execute(
+            "INSERT INTO experiences(chat_id, title, symptom, cause, action, equipment, part, process, keywords,"
+            " duration_seconds, handler_open_id, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (chat_id, title, symptom, cause, action, equipment, part, process, keywords, spent, handler, now - ago))
+        body = " ".join([title, symptom, cause, action, equipment, part, process, keywords])
+        await db.execute("INSERT INTO experiences_fts(rowid, body) VALUES(?, ?)", (eid, body))
+
+    for (chat_id, title, equipment, part, process, category, handler, reporter, ago, spent, due_in, result) in HISTORY:
+        created = now - ago * 86400
+        confirmed = created + 300
+        resolved = confirmed + spent * 60
+        closed = resolved + 1800
+        await db.execute(
+            "INSERT INTO tickets(chat_id, status, source, title, priority, category, equipment, part, process,"
+            " assignee_open_id, reporter_open_id, due_at, result, created_at, confirmed_at, resolved_at, closed_at,"
+            " updated_at, remind_state) VALUES(?, 'closed', 'chat', ?, '中', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 3)",
+            (chat_id, title, category, equipment, part, process, handler, reporter, confirmed + due_in * 60, result,
+             created, confirmed, resolved, closed, closed))
+    # 一张超时还没结的单
+    await db.execute(
+        "INSERT INTO tickets(chat_id, status, source, title, detail, priority, category, equipment, assignee_open_id,"
+        " reporter_open_id, due_at, created_at, confirmed_at, updated_at, remind_state)"
+        " VALUES(?, 'open', 'chat', 'B 线送料机异响', '送料机运行时有异响，怀疑轴承磨损', '中', '设备', '冲压 B 线 送料机',"
+        " 'ou_sim_zhao', 'ou_sim_liu', ?, ?, ?, ?, 3)",
+        (STAMPING, now - 18 * 3600, now - 26 * 3600, now - 26 * 3600, now - 18 * 3600))
+    # 以前给出的做法有没有被采用
+    t_torque = await db.fetchone("SELECT id FROM tickets WHERE title='3 号工位扭矩扳手扭矩不稳'")
+    t_slide = await db.fetchone("SELECT id FROM tickets WHERE title='540T 滑块温度报警'")
+    t_burr = await db.fetchone("SELECT id FROM tickets WHERE title='右门外板修边毛刺超差'")
+    e_torque = await db.fetchone("SELECT id FROM experiences WHERE title LIKE '%扭矩扳手%'")
+    e_slide = await db.fetchone("SELECT id FROM experiences WHERE title LIKE '540T%'")
+    e_crack = await db.fetchone("SELECT id FROM experiences WHERE title='左门内板 R 角开裂'")
+    for t, e, used in ((t_torque, e_torque, 1), (t_slide, e_slide, 1), (t_burr, e_crack, 0)):
+        if t and e:
+            await db.execute("INSERT INTO experience_uses(ticket_id, experience_id, used, worked, note, created_at)"
+                             " VALUES(?,?,?,?,?,?)", (t["id"], e["id"], used, 1 if used else None, "", now - 86400))
+    # 一份已批准的标准做法（总装扭矩扳手）
+    steps = ["先从设备库领备用扳手换上，保住生产", "换上后连续试拧 20 次，扭矩都在公差内再放行",
+             "原扳手送计量室校准，校准不过就报废", "在设备台账登记更换和校准结果"]
+    sid = await db.execute(
+        "INSERT INTO standards(chat_id, title, equipment, part, process, applies, steps, checks, cautions, experience_ids,"
+        " status, version, approved_by, approved_at, created_at, updated_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?, 'approved', 1, 'ou_sim_chen', ?, ?, ?)",
+        (ASSEMBLY, "电动扭矩扳手扭矩不稳", "总装 3 号工位", "电动扭矩扳手", "拧紧",
+         "总装拧紧工位电动扭矩扳手报扭矩不稳、忽高忽低", json.dumps(steps, ensure_ascii=False),
+         json.dumps(["试拧 20 次全部在公差内"], ensure_ascii=False),
+         json.dumps(["换下的扳手不要放回工位"], ensure_ascii=False), json.dumps([e_torque["id"]] if e_torque else []),
+         now - 10 * 86400, now - 12 * 86400, now - 10 * 86400))
+    await db.execute("INSERT INTO standards_fts(rowid, body) VALUES(?, ?)",
+                     (sid, "电动扭矩扳手扭矩不稳 总装拧紧工位电动扭矩扳手报扭矩不稳 总装 3 号工位 电动扭矩扳手 拧紧 " + " ".join(steps)))
+    # 一条规矩
+    did = await db.execute(
+        "INSERT INTO decisions(chat_id, content, equipment, decided_by, created_at) VALUES(?,?,?,?,?)",
+        (STAMPING, "模具修完必须首件复检合格，才能恢复生产", "冲压 B 线", "ou_sim_zhang", now - 20 * 86400))
+    await db.execute("INSERT INTO decisions_fts(rowid, body) VALUES(?, ?)", (did, "模具修完必须首件复检合格，才能恢复生产 冲压 B 线"))
+    await db.execute("UPDATE decisions SET reason=?, reviewed_at=? WHERE id=?",
+                     ("以前修完模直接开线，连着出了两批开裂件", now - 20 * 86400, did))
+    # 设备、件号的别名：「540T」就是「冲压 B 线 540T」
+    for kind, name, aliases in (("设备", "冲压 B 线 540T", ["540T", "540T 压力机", "B 线 540T"]),
+                                ("设备", "冲压 B 线", ["B线", "冲压B线"]),
+                                ("设备", "冲压 B 线 送料机", ["送料机", "B 线送料机"]),
+                                ("件号", "左门内板", ["左前门内板"]),
+                                ("客户", "西南经销商", ["西南那边", "西南区"])):
+        await db.execute("INSERT OR IGNORE INTO entities(kind, name, aliases, created_at) VALUES(?,?,?,?)",
+                         (kind, name, json.dumps(aliases, ensure_ascii=False), now))
+    # 一篇点检规范（演示「文档接入」，真实环境是群里分享飞书文档链接后自动读）
+    from .. import docs
+    await docs.save(STAMPING, "sim-doc-1", "docx", "", "冲压车间模具与设备点检规范", DOC_TEXT, "ou_sim_zhang")

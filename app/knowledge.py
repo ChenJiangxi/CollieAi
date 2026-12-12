@@ -84,6 +84,8 @@ async def archive(t: dict) -> dict | None:
         "reporter_open_id": t.get("reporter_open_id") or "",
         "created_at": tu.now(),
     }
+    from . import entities
+    await entities.canonical_fields(e)
     cols = list(e.keys())
     eid = await db.execute(f"INSERT INTO experiences({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
                            [e[c] for c in cols])
@@ -147,35 +149,90 @@ async def search(query: str, limit: int = 8, chat_ids: list[str] | None = None) 
     return list(found.values())[:limit]
 
 
-async def similar_for(t: dict) -> str:
-    """新工单的「以前类似的」：返回给卡片用的几行文字，没有就空字符串。"""
-    if not await db.fetchone("SELECT 1 FROM experiences LIMIT 1"):
-        return ""
-    from . import people
+async def suggest_for(t: dict) -> dict:
+    """新工单的参考：已批准的标准做法、以前类似的经验、相关规矩，以及没人认领时可能合适的人。
 
+    返回 {"text": 卡片上的几段文字, "ids": {"e": [...], "s": [...]}, "assignee": "open_id|次数"}。
+    """
+    from . import decisions, docs, expertise, learning, people
+
+    scope = await people.knowledge_chats(t["chat_id"])
     q = " ".join(str(t.get(k) or "") for k in ("title", "equipment", "part", "process", "detail"))
-    cands = await search(q, 8, await people.knowledge_chats(t["chat_id"]))
-    if not cands:
-        return ""
-    listing = "\n".join(
-        f"E-{c['id']}｜{c['title']}｜设备 {c['equipment'] or '—'}｜件号 {c['part'] or '—'}｜现象 {c['symptom'][:80]}"
-        f"｜原因 {c['cause'][:60]}｜处理 {c['action'][:120]}" for c in cands)
-    newp = f"{t['title']}｜设备 {t.get('equipment') or '—'}｜件号 {t.get('part') or '—'}｜{(t.get('detail') or '')[:200]}"
-    try:
-        data = await llm.json_call(prompts.SIMILAR_SYSTEM, f"新问题：{newp}\n\n历史经验：\n{listing}")
-    except llm.LLMError as e:
-        log.warning("挑相似经验失败：%s", e)
-        return ""
-    by_id = {c["id"]: c for c in cands}
-    lines = []
-    for p in (data.get("picks") or [])[:3]:
+    exps = await search(q, 8, scope)
+    stds = await learning.search_standards(q, scope, 3)
+    paras = await docs.search(q, scope, 3)
+    out = {"text": "", "ids": {"e": [], "s": []}, "assignee": ""}
+    sections: list[str] = []
+
+    if exps or stds or paras:
+        listing = [f"DOC-{i + 1}｜文档《{d['title']}》｜{d['text'][:200]}" for i, d in enumerate(paras)]
+        listing += [f"S-{x['id']}｜标准做法｜{x['title']}｜适用 {x['applies'][:80]}｜步骤 {'；'.join(json.loads(x['steps'] or '[]'))[:200]}"
+                   for x in stds]
+        listing += [f"E-{c['id']}｜{c['title']}｜设备 {c['equipment'] or '—'}｜件号 {c['part'] or '—'}｜现象 {c['symptom'][:80]}"
+                    f"｜原因 {c['cause'][:60]}｜处理 {c['action'][:120]}" for c in exps]
+        newp = f"{t['title']}｜设备 {t.get('equipment') or '—'}｜件号 {t.get('part') or '—'}｜{(t.get('detail') or '')[:200]}"
         try:
-            c = by_id.get(int(str(p.get("id")).replace("E-", "")))
-        except (TypeError, ValueError):
-            continue
-        if not c:
-            continue
-        src = f"#{c['ticket_id']}，" if c.get("ticket_id") else ""
-        lines.append(f"· E-{c['id']} {c['title']}（{src}用时 {tu.duration(c.get('duration_seconds'))}）："
-                     f"{p.get('hint') or c['action'][:80]}")
-    return "\n".join(lines)
+            data = await llm.json_call(prompts.SIMILAR_SYSTEM, f"新问题：{newp}\n\n候选：\n" + "\n".join(listing))
+        except llm.LLMError as e:
+            log.warning("挑相似经验失败：%s", e)
+            data = {}
+        by_e = {c["id"]: c for c in exps}
+        by_s = {x["id"]: x for x in stds}
+        picks_s, picks_e, picks_d = [], [], []
+        for p in (data.get("picks") or [])[:5]:
+            ref = str(p.get("id") or "").upper().replace(" ", "")
+            if ref.startswith("DOC-"):
+                try:
+                    picks_d.append((paras[int(ref[4:]) - 1], p.get("hint") or ""))
+                except (ValueError, IndexError):
+                    pass
+                continue
+            try:
+                num = int(ref[2:]) if ref[:2] in ("E-", "S-") else int(ref)
+            except ValueError:
+                continue
+            if ref.startswith("S-") and num in by_s:
+                picks_s.append((by_s[num], p.get("hint") or ""))
+            elif num in by_e and not ref.startswith("S-"):
+                picks_e.append((by_e[num], p.get("hint") or ""))
+        s_stats = await learning.use_stats("standard", [x["id"] for x, _ in picks_s])
+        e_stats = await learning.use_stats("experience", [c["id"] for c, _ in picks_e])
+        if picks_s:
+            lines = []
+            for x, hint in picks_s[:1]:
+                st = s_stats.get(x["id"], {})
+                used = f"，已用 {st['used']} 次" if st.get("used") else ""
+                lines.append(f"· S-{x['id']} {x['title']}（v{x['version']}{used}）：{hint or '；'.join(json.loads(x['steps'] or '[]'))[:120]}")
+            sections.append("**标准做法**\n" + "\n".join(lines))
+            out["ids"]["s"] = [x["id"] for x, _ in picks_s[:1]]
+        if picks_s:  # 已经并进推荐的标准做法里的经验，不再单独列
+            merged = set()
+            for x, _ in picks_s[:1]:
+                merged |= set(json.loads(x.get("experience_ids") or "[]"))
+            picks_e = [(c, h) for c, h in picks_e if c["id"] not in merged]
+        if picks_e:
+            lines = []
+            for c, hint in picks_e[:3 - len(out["ids"]["s"])]:
+                st = e_stats.get(c["id"], {})
+                used = f"，被采用 {st['used']} 次" if st.get("used") else ""
+                if st.get("used", 0) - st.get("worked", 0) >= 2:
+                    used += "，<font color='red'>用过 2 次以上没管用</font>"
+                src = f"#{c['ticket_id']}，" if c.get("ticket_id") else ""
+                lines.append(f"· E-{c['id']} {c['title']}（{src}用时 {tu.duration(c.get('duration_seconds'))}{used}）："
+                             f"{hint or c['action'][:80]}")
+                out["ids"]["e"].append(c["id"])
+            sections.append("**以前类似的**\n" + "\n".join(lines))
+
+        if picks_d:
+            sections.append("**相关文档**\n" + "\n".join(
+                f"· 《{d['title']}》：{hint or d['text'][:80]}" for d, hint in picks_d[:2]))
+
+    rules = await decisions.related(t, scope)
+    if rules:
+        sections.append("**相关规矩**\n" + "\n".join(["· " + await decisions.line(d) for d in rules]))
+    if not t.get("assignee_open_id"):
+        oid, n = await expertise.suggest_assignee(t, scope)
+        if oid:
+            out["assignee"] = f"{oid}|{n}"
+    out["text"] = "\n\n".join(sections)
+    return out

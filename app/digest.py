@@ -1,0 +1,151 @@
+"""主动私信：
+- 每人早间待办（PERSONAL_DIGEST_TIME，默认 08:30）：你负责的单、等你验收的、你在跟学的。没有就不发。
+- 管理者组织体检（每周一 WEEKLY_REPORT_TIME）：管的群这一周的关键数字，加模型写的「最该关注的 3 件事」，
+  以及等批准的标准做法；配了 PUBLIC_BASE_URL 就附看板链接。
+私信要求对方在应用的可用范围里；发不出去只记日志。
+"""
+
+import json
+import logging
+from collections import defaultdict
+
+from . import cards, db, feishu, llm, people
+from . import timeutil as tu
+from .config import get_settings
+
+log = logging.getLogger(__name__)
+
+MANAGER_SYSTEM = """你在给工厂管理者写每周「组织体检」私信里最重要的一段。根据下面这一周的数据，挑出最该关注的 3 件事，
+每件一句话，写清是什么、为什么要紧、建议谁做什么。只用数据里有的事实。只输出 JSON：{"points": ["……"]}"""
+
+
+def _window(hhmm: str) -> int | None:
+    """今天这个时间点；已经过了一小时以上（错过）或者还没到，返回 None。"""
+    if not hhmm or hhmm == "off":
+        return None
+    try:
+        at = tu.today_at(hhmm)
+    except ValueError:
+        return None
+    return at if at <= tu.now() < at + 3600 else None
+
+
+async def _line(t: dict) -> str:
+    chat = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (t["chat_id"],))
+    due = ""
+    if t.get("due_at"):
+        due = f"｜截止 {tu.fmt(t['due_at'])}" + (" <font color='red'>已超时</font>" if t["due_at"] < tu.now() else "")
+    pri = "【高】" if t.get("priority") == "高" else ""
+    return f"· #{t['id']} {pri}{t['title']}（{(chat or {}).get('name') or '私聊'}）{due}"
+
+
+async def personal_due() -> None:
+    if _window(get_settings().personal_digest_time) is None:
+        return
+    today = tu.day_start()
+    if (await db.kv_get("digest_day", 0)) >= today:
+        return
+    await db.kv_set("digest_day", today)
+    open_rows = await db.fetchall("SELECT * FROM tickets WHERE status='open' ORDER BY CASE WHEN due_at IS NULL THEN 1 "
+                                  "ELSE 0 END, due_at")
+    waiting = await db.fetchall("SELECT * FROM tickets WHERE status='resolved'")
+    people_items: dict[str, dict[str, list[dict]]] = defaultdict(lambda: {"mine": [], "accept": [], "follow": []})
+    for t in open_rows:
+        if t["assignee_open_id"]:
+            people_items[t["assignee_open_id"]]["mine"].append(t)
+        for f in json.loads(t.get("followers") or "[]"):
+            people_items[f]["follow"].append(t)
+    for t in waiting:
+        if t["reporter_open_id"]:
+            people_items[t["reporter_open_id"]]["accept"].append(t)
+    for oid, items in list(people_items.items())[:300]:
+        sections = []
+        if items["mine"]:
+            sections.append("**今天要处理的**\n" + "\n".join([await _line(t) for t in items["mine"][:10]]))
+        if items["accept"]:
+            sections.append("**等你验收的**\n" + "\n".join([await _line(t) for t in items["accept"][:10]]))
+        if items["follow"]:
+            sections.append("**你在跟学的**\n" + "\n".join([await _line(t) for t in items["follow"][:5]]))
+        if not sections:
+            continue
+        name = await people.name_of(oid)
+        card = cards.plain_card("\n\n".join(sections) + "\n\n<font color='grey'>处理完在群里的卡片上点「处理完了」，"
+                                                          "或者在群里说一声。</font>", f"早上好，{name}", "blue")
+        try:
+            await feishu.send_card_to_user(oid, card)
+        except feishu.FeishuError as e:
+            log.info("给 %s 发早间待办失败（可能不在应用可用范围里）：%s", name, e)
+
+
+async def managers_due() -> None:
+    s = get_settings()
+    if tu.local().weekday() != 0 or _window(s.weekly_report_time) is None:
+        return
+    week = tu.day_start()
+    if (await db.kv_get("manager_digest_day", 0)) >= week:
+        return
+    await db.kv_set("manager_digest_day", week)
+    managers: set[str] = set(s.admin_open_ids)
+    for c in await db.fetchall("SELECT * FROM chats"):
+        if c.get("owner_open_id"):
+            managers.add(c["owner_open_id"])
+        managers.update(people.settings_of(c).get("supervisors") or [])
+    for oid in list(managers)[:100]:
+        try:
+            await send_manager_digest(oid)
+        except Exception:
+            log.exception("给 %s 发组织体检失败", oid)
+
+
+async def build_manager_digest(oid: str) -> dict | None:
+    from .admin.api import overview
+    from .admin.auth import scope_for
+
+    role, chats = await scope_for(oid)
+    if chats is not None and not chats:
+        return None
+    d = await overview(days=7, user={"open_id": oid, "name": "", "role": role, "chats": chats})
+    if not d["teams"]:
+        return None
+    k, v = d["kpis"], d["value"]
+    facts = {
+        "关键数字": {"新建": k["created"], "结案": k["closed"], "处理用时中位": k["median_handle"], "按时完成": k["on_time"],
+                   "超时未结": k["overdue"], "以前做法被采用": k["reuse"]},
+        "各团队": [{"群": t["name"], "处理中": t["open"], "超时": t["overdue"], "识别准确": t.get("precision")} for t in d["teams"]],
+        "反复出问题": [{"对象": g["label"], "次数": g["count"], "有没有标准做法": bool(g["standard"])} for g in d["recurring"][:5]],
+        "关键人风险": [{"对象": r["label"], "人": r["name"], "占比": f"{r['count']}/{r['total']}"} for r in d["risks"][:5]],
+        "规矩没照做": [{"规矩": x["content"], "次数": x["breaches"]} for x in d["decisions"] if x["breaches"]],
+        "等批准的标准做法": [s["title"] for s in d["standards"] if s["status"] == "draft"],
+        "超时最久": [{"单": t["title"], "群": t["chat"], "超时": t["late"]} for t in d["overdue"][:5]],
+        "Collie 做了": {"自动建单": v["auto_tickets"], "提醒": v["reminders"], "新经验": v["new_experiences"]},
+    }
+    points: list[str] = []
+    try:
+        data = await llm.json_call(MANAGER_SYSTEM, json.dumps(facts, ensure_ascii=False))
+        points = [str(x) for x in (data.get("points") or [])][:3]
+    except llm.LLMError as e:
+        log.warning("写组织体检失败：%s", e)
+    lines = [f"**这一周** 新建 {k['created']}　结案 {k['closed']}　超时未结 "
+             + (f"<font color='red'>{k['overdue']}</font>" if k["overdue"] else "0")
+             + f"　按时完成 {k['on_time']}　处理用时中位 {k['median_handle']}"]
+    if points:
+        lines.append("\n**最该关注的**\n" + "\n".join(f"{i + 1}. {p}" for i, p in enumerate(points)))
+    pending = [s for s in d["standards"] if s["status"] == "draft"]
+    if pending:
+        lines.append("\n**等你批准的标准做法**\n" + "\n".join(f"· S-{s['id']} {s['title']}（{s['chat']}）" for s in pending))
+    base = get_settings().public_base_url
+    if base:
+        lines.append(f"\n[打开管理者看板]({base.rstrip('/')}/admin)")
+    return cards.plain_card("\n".join(lines), "本周组织体检", "purple")
+
+
+async def send_manager_digest(oid: str) -> bool:
+    card = await build_manager_digest(oid)
+    if not card:
+        return False
+    try:
+        await feishu.send_card_to_user(oid, card)
+        return True
+    except feishu.FeishuError as e:
+        log.info("给 %s 发组织体检失败：%s", oid, e)
+        return False

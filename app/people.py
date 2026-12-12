@@ -22,6 +22,8 @@ DEFAULT_SETTINGS = {
     # 经验库共享范围：shared 和其他共享群互通；private 只看本群自己的经验，本群经验也不给别的群看。
     # 为空时：外部群（有企业外的人）按 private，内部群按 shared
     "knowledge_scope": "",
+    "shifts": [],          # 交班时间，比如 ["08:00", "20:00"]；设了就到点发交接班摘要
+    "extract_level": "normal",  # 自动建单的松紧：strict 少打扰、normal、loose 多记
 }
 
 

@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Collie · 演示</title>
+<style>
+  :root {
+    --ink: #1f2329; --ink-2: #646a73; --ink-3: #8f959e; --line: #e4e6ea; --line-2: #eff0f1;
+    --bg: #f5f6f7; --panel: #fff; --hover: #f2f3f5; --accent: #1f2329;
+    --blue: #3370ff; --red: #f54a45; --green: #2ea121;
+    --radius: 8px; --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; }
+  body { font: 14px/1.55 var(--font); color: var(--ink); background: var(--bg); }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+  .app { display: grid; grid-template-columns: 232px 1fr 340px; height: 100vh; }
+
+  /* 左栏 */
+  .side { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  .brand { padding: 18px 18px 14px; display: flex; align-items: baseline; gap: 8px; }
+  .brand b { font-size: 17px; letter-spacing: .2px; white-space: nowrap; }
+  .brand span { color: var(--ink-3); font-size: 12px; white-space: nowrap; }
+  .brand .admin-link { margin-left: auto; font-size: 12px; color: var(--ink-2); text-decoration: none; white-space: nowrap; }
+  .brand .admin-link:hover { color: var(--ink); }
+  .chats { flex: 1; overflow: auto; padding: 4px 8px; }
+  .chat-item { width: 100%; text-align: left; border: 0; background: none; border-radius: 6px; padding: 9px 10px; display: flex; align-items: center; gap: 10px; }
+  .chat-item:hover { background: var(--hover); }
+  .chat-item[aria-current="true"] { background: #e8e9eb; }
+  .chat-item .gavatar { width: 32px; height: 32px; border-radius: 6px; background: #dee0e3; display: grid; place-items: center; font-size: 13px; color: var(--ink-2); flex: none; }
+  .chat-item .meta { min-width: 0; }
+  .chat-item .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chat-item .tag { font-size: 11px; color: #b26a00; }
+  .clock { border-top: 1px solid var(--line); padding: 14px 16px 16px; }
+  .clock .label { font-size: 12px; color: var(--ink-3); }
+  .clock .time { font-variant-numeric: tabular-nums; font-size: 15px; margin: 2px 0 10px; }
+  .clock .row { display: flex; gap: 6px; }
+  .clock .row .btn { flex: 1; padding: 4px 0; white-space: nowrap; }
+  .btn { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 4px 10px; font-size: 12px; }
+  .btn:hover { background: var(--hover); }
+  .btn:disabled { color: var(--ink-3); cursor: default; background: var(--panel); }
+
+  /* 中间聊天 */
+  .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .main header { height: 56px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .main header h1 { font-size: 15px; font-weight: 600; margin: 0; }
+  .main header .count { color: var(--ink-3); font-size: 12px; }
+  .stream { flex: 1; overflow: auto; padding: 16px 20px 8px; }
+  .empty { color: var(--ink-3); text-align: center; margin-top: 18vh; font-size: 13px; }
+  .msg { display: flex; gap: 10px; padding: 6px 8px; border-radius: 8px; position: relative; }
+  .msg:hover { background: rgba(0,0,0,.025); }
+  .msg.flash { background: #fff7e6; transition: background .6s; }
+  .avatar { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 13px; flex: none; margin-top: 2px; }
+  .avatar.bot { border-radius: 8px; background: var(--ink); }
+  .body { min-width: 0; flex: 1; max-width: 560px; }
+  .who { font-size: 12px; color: var(--ink-3); margin-bottom: 3px; display: flex; gap: 6px; }
+  .who .n { color: var(--ink-2); }
+  .bubble { display: inline-block; background: var(--panel); border: 1px solid var(--line-2); border-radius: 2px 10px 10px 10px; padding: 7px 11px; white-space: pre-wrap; word-break: break-word; max-width: 100%; }
+  .quote { font-size: 12px; color: var(--ink-3); border-left: 2px solid var(--line); padding-left: 8px; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .at { color: var(--blue); }
+  .reply-btn { position: absolute; right: 8px; top: 6px; border: 1px solid var(--line); background: var(--panel); border-radius: 6px; font-size: 12px; padding: 1px 8px; opacity: 0; }
+  .msg:hover .reply-btn, .reply-btn:focus-visible { opacity: 1; }
+
+  /* 飞书卡片 */
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; width: 100%; max-width: 460px; }
+  .card-h { padding: 10px 14px; font-weight: 600; display: flex; gap: 8px; align-items: center; }
+  .card-h i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .card-b { padding: 4px 14px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .card-b.solo { padding-top: 10px; }
+  .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; }
+  .note { font-size: 12px; color: var(--ink-3); }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
+  .cbtn { border: 1px solid #d0d3d6; background: var(--panel); border-radius: 6px; padding: 4px 14px; font-size: 13px; }
+  .cbtn:hover { background: var(--hover); }
+  .cbtn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .cbtn.primary:hover { background: #245bdb; }
+  .cbtn.danger { color: var(--red); border-color: #fbbfbc; }
+  .cbtn:disabled { opacity: .5; cursor: default; }
+  .c-red { color: var(--red); } .c-grey { color: var(--ink-3); } .c-green { color: var(--green); }
+
+  /* 输入框 */
+  .composer { flex: none; background: var(--panel); border-top: 1px solid var(--line); padding: 10px 20px 14px; }
+  .replying { font-size: 12px; color: var(--ink-2); display: flex; justify-content: space-between; align-items: center; background: var(--bg); border-radius: 6px; padding: 4px 8px; margin-bottom: 8px; }
+  .replying button { border: 0; background: none; color: var(--ink-3); }
+  .comp-top { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+  .comp-top label { font-size: 12px; color: var(--ink-3); }
+  select { font: inherit; font-size: 13px; border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; background: var(--panel); }
+  .chip { border: 1px solid var(--line); background: var(--panel); border-radius: 12px; padding: 1px 9px; font-size: 12px; color: var(--ink-2); }
+  .chip:hover { background: var(--hover); }
+  .comp-row { display: flex; gap: 10px; align-items: flex-end; }
+  textarea { flex: 1; resize: none; font: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; height: 64px; }
+  .send { border: 0; background: var(--accent); color: #fff; border-radius: 8px; padding: 8px 18px; }
+  .send:disabled { background: #bbbfc4; cursor: default; }
+
+  /* 右栏 */
+  .aside { background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  .tabs { display: flex; gap: 18px; padding: 0 18px; border-bottom: 1px solid var(--line); height: 56px; align-items: flex-end; flex: none; }
+  .tab { border: 0; background: none; padding: 0 0 12px; color: var(--ink-3); border-bottom: 2px solid transparent; }
+  .tab[aria-selected="true"] { color: var(--ink); border-color: var(--ink); font-weight: 600; }
+  .pane { flex: 1; overflow: auto; padding: 12px 14px 20px; }
+  .script { margin-bottom: 18px; }
+  .script h3 { font-size: 13px; margin: 4px 4px 6px; display: flex; justify-content: space-between; align-items: baseline; }
+  .script h3 small { font-weight: 400; color: var(--ink-3); font-size: 12px; }
+  .line { display: flex; gap: 8px; align-items: flex-start; padding: 7px 6px; border-radius: 6px; }
+  .line:hover { background: var(--hover); }
+  .line .t { flex: 1; font-size: 13px; min-width: 0; }
+  .line .t b { display: block; font-weight: 400; font-size: 12px; color: var(--ink-3); }
+  .line.done .t { color: var(--ink-3); }
+  .line.next { background: #f0f4ff; }
+  .line .go { flex: none; }
+  .ticket { width: 100%; text-align: left; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 9px 11px; margin-bottom: 8px; display: block; }
+  .ticket:hover { border-color: #c9cdd4; }
+  .ticket .top { display: flex; gap: 8px; align-items: center; }
+  .ticket .id { color: var(--ink-3); font-variant-numeric: tabular-nums; font-size: 12px; }
+  .ticket .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ticket .sub { font-size: 12px; color: var(--ink-3); margin-top: 3px; }
+  .st { font-size: 11px; border-radius: 4px; padding: 0 6px; line-height: 18px; flex: none; }
+  .st.draft { background: #fff1e0; color: #b26a00; } .st.open { background: #e8f0ff; color: #245bdb; }
+  .st.resolved { background: #e0f7f4; color: #04866f; } .st.closed { background: #e8f7e6; color: #237a1c; }
+  .muted { color: var(--ink-3); font-size: 12px; padding: 4px; }
+
+  .toast { position: fixed; left: 50%; top: 18px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 7px 14px; border-radius: 8px; font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 10; }
+  .toast.show { opacity: 1; } .toast.error { background: var(--red); }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  @media (max-width: 1100px) { .app { grid-template-columns: 200px 1fr 290px; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <nav class="side" aria-label="群">
+    <div class="brand"><b>Collie</b><span>演示</span><a class="admin-link" href="/admin" target="_blank" rel="noopener" aria-label="打开管理者看板">看板 ↗</a></div>
+    <div class="chats" id="chats"></div>
+    <div class="clock">
+      <div class="label">演示时间</div>
+      <div class="time" id="now">—</div>
+      <div class="row">
+        <button class="btn" data-fwd="30">+30 分钟</button>
+        <button class="btn" data-fwd="120">+2 小时</button>
+        <button class="btn" data-fwd="1440">+1 天</button>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button class="btn" data-until="08:35">到明早 8:35</button>
+        <button class="btn" data-until="20:05">到 20:05 交班</button>
+      </div>
+    </div>
+  </nav>
+
+  <main class="main">
+    <header><h1 id="title">—</h1><span class="count" id="count"></span></header>
+    <div class="stream" id="stream" aria-live="polite"></div>
+    <div class="composer">
+      <div class="replying" id="replying" hidden><span id="replying-text"></span><button id="cancel-reply" aria-label="取消回复">✕</button></div>
+      <div class="comp-top">
+        <label for="as">发言人</label><select id="as"></select>
+        <span id="chips"></span>
+      </div>
+      <div class="comp-row">
+        <textarea id="input" placeholder="在群里说点什么，Enter 发送" aria-label="消息"></textarea>
+        <button class="send" id="send">发送</button>
+      </div>
+    </div>
+  </main>
+
+  <aside class="aside">
+    <div class="tabs" role="tablist">
+      <button class="tab" role="tab" aria-selected="true" data-tab="scripts">剧本</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="tickets">工单</button>
+    </div>
+    <div class="pane" id="pane-scripts" role="tabpanel"></div>
+    <div class="pane" id="pane-tickets" role="tabpanel" hidden></div>
+  </aside>
+</div>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const PALETTE = ["#5b8ff9", "#5ad8a6", "#f6bd16", "#e8684a", "#6dc8ec", "#9270ca", "#ff9d4d", "#269a99", "#ff99c3"];
+const HEADER = { blue: "#3370ff", orange: "#ff8800", turquoise: "#04b49c", green: "#2ea121", grey: "#8f959e",
+                 indigo: "#4954e6", purple: "#7f3bf5", red: "#f54a45", wathet: "#4ea0f5", yellow: "#ffc60a" };
+const state = { boot: null, chat: null, versions: {}, messages: {}, replyTo: null, sent: new Set(), tab: "scripts" };
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const nameOf = (id) => state.boot.names[id] || "某同事";
+const colorOf = (id) => { let h = 0; for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; };
+
+function md(src) {
+  let h = esc(src);
+  h = h.replace(/&lt;at (?:id|user_id)=(?:&quot;)?([\w-]+)(?:&quot;)?&gt;&lt;\/at&gt;/g, (_, id) => `<span class="at">@${esc(nameOf(id))}</span>`);
+  h = h.replace(/&lt;font color=&#39;(\w+)&#39;&gt;([\s\S]*?)&lt;\/font&gt;/g, (_, c, t) => `<span class="c-${c}">${t}</span>`);
+  h = h.replace(/\*\*([\s\S]+?)\*\*/g, "<b>$1</b>");
+  return h.replace(/\n/g, "<br>");
+}
+
+function userText(text) {
+  let h = esc(text);
+  const names = [...currentChat().members.map((m) => m.name), state.boot.bot.name].sort((a, b) => b.length - a.length);
+  for (const n of names) h = h.split("@" + esc(n)).join(`<span class="at">@${esc(n)}</span>`);
+  return h;
+}
+
+function currentChat() { return state.boot.chats.find((c) => c.chat_id === state.chat); }
+
+function toast(text, kind) {
+  const t = $("#toast");
+  t.textContent = text; t.className = "toast show" + (kind === "error" ? " error" : "");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.className = "toast"), 2400);
+}
+
+async function api(path, body) {
+  const r = await fetch("/sim/api/" + path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  return r.json();
+}
+
+/* ---------- 卡片 ---------- */
+function renderCard(card, messageId) {
+  const el = document.createElement("div");
+  el.className = "card";
+  if (card.header) {
+    const color = HEADER[card.header.template] || HEADER.blue;
+    const h = document.createElement("div");
+    h.className = "card-h"; h.style.background = color + "14";
+    h.innerHTML = `<i style="background:${color}"></i><span>${esc(card.header.title?.content)}</span>`;
+    el.appendChild(h);
+  }
+  const b = document.createElement("div");
+  b.className = "card-b" + (card.header ? "" : " solo");
+  for (const e of card.elements || []) {
+    if (e.tag === "div" && e.fields) {
+      const f = document.createElement("div"); f.className = "fields";
+      f.innerHTML = e.fields.map((x) => `<div>${md(x.text?.content)}</div>`).join("");
+      b.appendChild(f);
+    } else if (e.tag === "div") {
+      const d = document.createElement("div"); d.innerHTML = md(e.text?.content); b.appendChild(d);
+    } else if (e.tag === "note") {
+      const n = document.createElement("div"); n.className = "note";
+      n.textContent = (e.elements || []).map((x) => x.content).join(" "); b.appendChild(n);
+    } else if (e.tag === "action") {
+      const a = document.createElement("div"); a.className = "actions";
+      for (const btn of e.actions || []) {
+        const x = document.createElement("button");
+        x.className = "cbtn " + (btn.type || "default"); x.textContent = btn.text?.content || "按钮";
+        x.onclick = () => clickCard(messageId, btn.value, x);
+        a.appendChild(x);
+      }
+      b.appendChild(a);
+    }
+  }
+  el.appendChild(b);
+  return el;
+}
+
+async function clickCard(messageId, value, btn) {
+  const operator = $("#as").value;
+  btn.disabled = true;
+  try {
+    const r = await api("card_action", { message_id: messageId, operator, value });
+    toast(`${nameOf(operator)}：${r.toast}`, r.kind);
+    poll(); loadTickets();
+  } catch (e) { toast(e.message, "error"); }
+  finally { btn.disabled = false; }
+}
+
+/* ---------- 消息 ---------- */
+function renderMessage(m) {
+  const row = document.createElement("div");
+  row.className = "msg"; row.id = "m-" + m.message_id;
+  const isBot = m.sender === state.boot.bot.open_id;
+  const name = nameOf(m.sender);
+  const member = currentChat().members.find((x) => x.open_id === m.sender);
+  row.innerHTML = `<div class="avatar ${isBot ? "bot" : ""}" style="${isBot ? "" : "background:" + colorOf(m.sender)}">${esc(name.slice(0, 1))}</div>
+    <div class="body"><div class="who"><span class="n">${esc(name)}</span>${member?.title ? `<span>${esc(member.title)}</span>` : ""}<span>${esc(m.time)}</span></div></div>`;
+  const body = row.querySelector(".body");
+  if (m.quote) {
+    const q = document.createElement("div"); q.className = "quote";
+    q.textContent = `回复 ${nameOf(m.quote.sender)}：${(m.quote.text || "").replace(/<[^>]+>/g, "")}`;
+    body.appendChild(q);
+  }
+  if (m.kind === "card") body.appendChild(renderCard(m.content, m.message_id));
+  else {
+    const bub = document.createElement("div"); bub.className = "bubble";
+    bub.innerHTML = isBot ? md(m.content.text) : userText(m.content.text);
+    body.appendChild(bub);
+  }
+  const rb = document.createElement("button");
+  rb.className = "reply-btn"; rb.textContent = "回复"; rb.setAttribute("aria-label", "回复这条消息");
+  rb.onclick = () => setReply(m);
+  row.appendChild(rb);
+  return row;
+}
+
+function setReply(m) {
+  state.replyTo = m ? m.message_id : null;
+  $("#replying").hidden = !m;
+  if (m) {
+    const text = m.kind === "card" ? (m.content.header?.title?.content || "卡片") : m.content.text;
+    $("#replying-text").textContent = `回复 ${nameOf(m.sender)}：${text.replace(/<[^>]+>/g, "").slice(0, 40)}`;
+    $("#input").focus();
+  }
+}
+
+function drawAll() {
+  const list = Object.values(state.messages[state.chat] || {}).sort((a, b) => a.id - b.id);
+  const s = $("#stream");
+  s.innerHTML = "";
+  if (!list.length) { s.innerHTML = `<div class="empty">这个群还没有消息。用右边的剧本发第一句，或者自己在下面说。</div>`; return; }
+  for (const m of list) s.appendChild(renderMessage(m));
+  s.scrollTop = s.scrollHeight;
+  if (!state.jumped && location.hash.startsWith("#m-")) {  // 链接里带了消息：跳到那条
+    const n = document.getElementById(location.hash.slice(1));
+    if (n) { n.scrollIntoView({ block: "start" }); state.jumped = true; }
+  }
+}
+
+async function poll() {
+  const chat = state.chat;
+  try {
+    const r = await api(`messages?chat_id=${encodeURIComponent(chat)}&since=${state.versions[chat] || 0}`);
+    $("#now").textContent = r.now;
+    if (chat !== state.chat || !r.messages.length) { state.versions[chat] = Math.max(state.versions[chat] || 0, 0); return; }
+    const store = (state.messages[chat] ||= {});
+    const s = $("#stream");
+    const atBottom = s.scrollHeight - s.scrollTop - s.clientHeight < 80;
+    let appended = false;
+    for (const m of r.messages) {
+      const existing = store[m.message_id];
+      store[m.message_id] = m;
+      const node = document.getElementById("m-" + m.message_id);
+      if (existing && node) node.replaceWith(renderMessage(m));
+      else appended = true;
+    }
+    state.versions[chat] = r.version;
+    if (appended) { drawAll(); if (!atBottom) s.scrollTop = s.scrollHeight; }
+    if (appended || r.messages.length) loadTickets();
+  } catch (e) { /* 服务重启时静默重试 */ }
+}
+
+/* ---------- 左栏、发言 ---------- */
+function drawChats() {
+  const box = $("#chats"); box.innerHTML = "";
+  for (const c of state.boot.chats) {
+    const b = document.createElement("button");
+    b.className = "chat-item"; b.setAttribute("aria-current", c.chat_id === state.chat);
+    b.innerHTML = `<span class="gavatar">${esc(c.name.slice(0, 2))}</span><span class="meta"><div class="name">${esc(c.name)}</div>${c.external ? '<div class="tag">外部群</div>' : ""}</span>`;
+    b.onclick = () => openChat(c.chat_id);
+    box.appendChild(b);
+  }
+}
+
+function openChat(chatId, sender) {
+  state.chat = chatId; setReply(null);
+  const c = currentChat();
+  $("#title").textContent = c.name;
+  $("#count").textContent = `${c.members.length} 人`;
+  const sel = $("#as");
+  sel.innerHTML = c.members.map((m) => `<option value="${m.open_id}">${esc(m.name)}${m.title ? " · " + esc(m.title) : ""}</option>`).join("");
+  if (sender) sel.value = sender;
+  $("#chips").innerHTML = [state.boot.bot.name, ...c.members.map((m) => m.name)]
+    .map((n) => `<button class="chip" data-at="${esc(n)}">@${esc(n)}</button>`).join(" ");
+  drawChats(); drawAll(); drawScripts(); loadTickets(); poll();
+}
+
+async function send(text, sender) {
+  text = (text ?? $("#input").value).trim();
+  if (!text) return;
+  const btn = $("#send"); btn.disabled = true;
+  try {
+    await api("send", { chat_id: state.chat, sender: sender || $("#as").value, text, parent_id: state.replyTo || "" });
+    if (!sender) $("#input").value = "";
+    setReply(null); poll();
+  } catch (e) { toast(e.message, "error"); }
+  finally { btn.disabled = false; }
+}
+
+/* ---------- 剧本、工单 ---------- */
+function drawScripts() {
+  const pane = $("#pane-scripts"); pane.innerHTML = "";
+  for (const [si, s] of state.boot.scripts.entries()) {
+    const chat = state.boot.chats.find((c) => c.chat_id === s.chat_id);
+    const box = document.createElement("section"); box.className = "script";
+    box.innerHTML = `<h3>${esc(s.title)}<small>${esc(chat.name)}</small></h3>`;
+    const nextIdx = s.lines.findIndex((_, i) => !state.sent.has(`${si}-${i}`));
+    s.lines.forEach((l, i) => {
+      const key = `${si}-${i}`;
+      const row = document.createElement("div");
+      row.className = "line" + (state.sent.has(key) ? " done" : i === nextIdx ? " next" : "");
+      row.innerHTML = `<div class="t"><b>${esc(nameOf(l.sender))}</b>${esc(l.text)}</div>`;
+      const go = document.createElement("button");
+      go.className = "btn go"; go.textContent = state.sent.has(key) ? "再发" : "发送";
+      go.setAttribute("aria-label", `以${nameOf(l.sender)}的身份发送`);
+      go.onclick = async () => {
+        if (state.chat !== s.chat_id) openChat(s.chat_id, l.sender);
+        $("#as").value = l.sender;
+        state.sent.add(key); drawScripts();
+        await send(l.text, l.sender);
+      };
+      row.appendChild(go); box.appendChild(row);
+    });
+    pane.appendChild(box);
+  }
+}
+
+async function loadTickets() {
+  const chat = state.chat;
+  try {
+    const r = await api(`tickets?chat_id=${encodeURIComponent(chat)}`);
+    if (chat !== state.chat) return;
+    const pane = $("#pane-tickets"); pane.innerHTML = "";
+    if (!r.tickets.length) pane.innerHTML = `<div class="muted">本群还没有工单。</div>`;
+    for (const t of r.tickets) {
+      const b = document.createElement("button"); b.className = "ticket";
+      b.innerHTML = `<div class="top"><span class="id">#${t.id}</span><span class="title">${esc(t.title)}</span><span class="st ${t.status}">${esc(t.status_label)}</span></div>
+        <div class="sub">${esc(t.assignee)}${t.due ? " · 截止 " + (t.overdue ? `<span class="c-red">${esc(t.due)} 超时</span>` : esc(t.due)) : ""}</div>`;
+      b.onclick = () => {
+        const node = document.getElementById("m-" + t.card_message_id);
+        if (node) { node.scrollIntoView({ block: "center", behavior: "smooth" }); node.classList.add("flash"); setTimeout(() => node.classList.remove("flash"), 1200); }
+      };
+      pane.appendChild(b);
+    }
+    const note = document.createElement("div"); note.className = "muted"; note.textContent = `经验库共 ${r.experiences} 条`;
+    pane.appendChild(note);
+  } catch (e) { /* 忽略 */ }
+}
+
+/* ---------- 事件 ---------- */
+$("#send").onclick = () => send();
+$("#input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+$("#cancel-reply").onclick = () => setReply(null);
+$("#chips").addEventListener("click", (e) => {
+  const n = e.target.dataset?.at; if (!n) return;
+  const i = $("#input"); i.value += (i.value && !i.value.endsWith(" ") ? " " : "") + "@" + n + " "; i.focus();
+});
+document.querySelectorAll("[data-fwd],[data-until]").forEach((b) => b.onclick = async () => {
+  b.disabled = true;
+  try { const r = await api("forward", b.dataset.until ? { until: b.dataset.until } : { minutes: +b.dataset.fwd }); $("#now").textContent = r.now; toast(`快进到 ${r.now}`); poll(); loadTickets(); }
+  catch (e) { toast(e.message, "error"); } finally { b.disabled = false; }
+});
+document.querySelectorAll(".tab").forEach((t) => t.onclick = () => {
+  document.querySelectorAll(".tab").forEach((x) => x.setAttribute("aria-selected", x === t));
+  $("#pane-scripts").hidden = t.dataset.tab !== "scripts";
+  $("#pane-tickets").hidden = t.dataset.tab !== "tickets";
+});
+
+(async () => {
+  state.boot = await api("bootstrap");
+  $("#now").textContent = state.boot.now;
+  const want = new URLSearchParams(location.search).get("chat");  // ?chat=群号 打开指定的群
+  openChat(state.boot.chats.some((c) => c.chat_id === want) ? want : state.boot.chats[0].chat_id);
+  setInterval(poll, 1200);
+  setInterval(loadTickets, 4000);
+})();
+</script>
+</body>
+</html>

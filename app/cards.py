@@ -3,6 +3,7 @@
 import json
 
 from . import timeutil as tu
+from .config import get_settings
 from .feishu import card_at
 
 STATUS = {
@@ -57,6 +58,9 @@ def ticket_card(t: dict, footer: str = "") -> dict:
         _field("级别", t.get("priority") or "中"),
         _field("提出", card_at(t.get("reporter_open_id") or "") if t.get("reporter_open_id") else "—"),
     ]})
+    followers = json.loads(t.get("followers") or "[]")
+    if followers:
+        els.append(_md("**跟学**　" + " ".join(card_at(x) for x in followers)))
     if t.get("detail"):
         els.append(_md(t["detail"][:600]))
     tags = "　".join(x for x in (t.get("equipment"), t.get("part"), t.get("process")) if x)
@@ -70,7 +74,10 @@ def ticket_card(t: dict, footer: str = "") -> dict:
         cause = f"\n原因：{t['cause']}" if t.get("cause") else ""
         els.append(_md(f"**处理结果**\n{t['result']}{cause}"))
     if t.get("similar") and t["status"] in ("draft", "open"):
-        els.append(_md(f"**以前类似的**\n{t['similar']}"))
+        els.append(_md(t["similar"]))  # 自带小标题：标准做法、以前类似的、相关规矩
+    if t.get("suggested_assignee") and not t.get("assignee_open_id") and t["status"] in ("draft", "open"):
+        oid, _, n = t["suggested_assignee"].partition("|")
+        els.append(_md(f"**可能合适的人**\n{card_at(oid)}（处理过 {n} 次同类问题）"))
 
     actions: list[dict] = []
     if t["status"] == "draft":
@@ -120,3 +127,139 @@ def welcome_card(bot_name: str) -> dict:
         f"有事直接 @{bot_name}，比如「@{bot_name} 我的待办」「@{bot_name} 左门内板开裂以前怎么处理的」。"
     )
     return _card(f"{bot_name} 已加入", "blue", [_md(text)])
+
+
+def _numbered(items: list[str]) -> str:
+    return "\n".join(f"{i + 1}. {x}" for i, x in enumerate(items))
+
+
+def standard_card(sd: dict) -> dict:
+    """标准做法：草稿带批准按钮；批准后就是一份可查的做法。"""
+    status = sd["status"]
+    label = {"draft": "待批准", "approved": "标准做法", "rejected": "未采用", "superseded": "已被新版替换"}[status]
+    template = {"draft": "purple", "approved": "green", "rejected": "grey", "superseded": "grey"}[status]
+    els = []
+    if sd.get("applies"):
+        els.append(_md(f"**适用**\n{sd['applies']}"))
+    steps = json.loads(sd.get("steps") or "[]")
+    if steps:
+        els.append(_md(f"**步骤**\n{_numbered(steps)}"))
+    checks = json.loads(sd.get("checks") or "[]")
+    if checks:
+        els.append(_md("**怎么确认处理好了**\n" + "\n".join(f"· {x}" for x in checks)))
+    cautions = json.loads(sd.get("cautions") or "[]")
+    if cautions:
+        els.append(_md("**注意**\n" + "\n".join(f"· {x}" for x in cautions)))
+    src = "、".join(f"E-{i}" for i in json.loads(sd.get("experience_ids") or "[]"))
+    if sd.get("supersedes"):
+        els.append(_md(f"<font color='grey'>修订 S-{sd['supersedes']}：{sd.get('reason') or ''}</font>"))
+    if src:
+        els.append(_md(f"<font color='grey'>来源经验：{src}</font>"))
+    if status == "draft":
+        els.append({"tag": "action", "actions": [_button("批准", {"a": "std_ok", "s": sd["id"]}, "primary"),
+                                                 _button("不采用", {"a": "std_no", "s": sd["id"]})]})
+        els.append(_note("群主、群负责人或管理员可以批准。批准后，同类新问题优先推荐这份做法"))
+    elif status == "approved":
+        els.append(_note(f"已批准 · v{sd.get('version') or 1}"))
+    return _card(f"{label} · S-{sd['id']} {sd['title']}", template, els)
+
+
+def decision_card(d: dict, replaced: dict | None = None) -> dict:
+    status = d["status"]
+    label = {"active": "记下一条规矩", "revoked": "已撤销的规矩", "stopped": "已停用的规矩",
+             "superseded": "已被替换的规矩"}.get(status, "规矩")
+    els = [_md(d["content"])]
+    if d.get("subject"):
+        els.append(_md(f"**对象**　{d['subject_kind']}：{d['subject']}"))
+    if d.get("reason"):
+        els.append(_md(f"**为什么**\n{d['reason']}"))
+    meta = (f"定的人：{card_at(d['decided_by'])}　" if d.get("decided_by") else "") + tu.fmt(d["created_at"])
+    els.append(_md(f"<font color='grey'>{meta}</font>"))
+    if replaced:
+        els.append(_md(f"<font color='grey'>替换了 D-{replaced['id']}：{replaced['content']}</font>"))
+    if d.get("superseded_by"):
+        els.append(_md(f"<font color='grey'>已被 D-{d['superseded_by']} 替换</font>"))
+    if status == "active":
+        els.append({"tag": "action", "actions": [_button("记错了，撤销", {"a": "dec_undo", "d": d["id"]})]})
+        els.append(_note("以后可以问我「这个群有哪些规矩」或「B2312 批次怎么规定的」"))
+    return _card(f"{label} · D-{d['id']}", "indigo" if status == "active" else "grey", els)
+
+
+def recurrence_card(label: str, value: str, hits: list[dict], standard: dict | None, source_tid: int) -> dict:
+    lines = "\n".join(f"· #{h['id']} {h['title']}（{tu.local(h['created_at']).strftime('%m-%d')}，"
+                      f"{STATUS.get(h['status'], ('',))[0]}）" for h in hits[-6:])
+    els = [_md(f"{label}「{value}」30 天内第 {len(hits)} 次出问题：\n{lines}")]
+    if standard:
+        els.append(_md(f"已有标准做法 S-{standard['id']}「{standard['title']}」，可以看看是不是没照着做，或者做法本身要改。"))
+    else:
+        els.append(_md("反复出问题，说明每次只处理了表面。建议安排一次根治：查根本原因，定长期措施。"))
+    els.append({"tag": "action", "actions": [_button("建一张根治单", {"a": "rootfix", "t": source_tid}, "primary"),
+                                             _button("知道了", {"a": "ack", "t": source_tid})]})
+    return _card(f"反复出问题 · {value}", "red", els)
+
+
+def linked_card(t: dict, origin_name: str, reason: str) -> dict:
+    label = STATUS.get(t["status"], ("", ""))[0]
+    els = [{"tag": "div", "fields": [
+        _field("负责人", card_at(t.get("assignee_open_id") or "")),
+        _field("截止", _due_text(t)),
+        _field("状态", label),
+        _field("来自", origin_name or "其他群"),
+    ]}]
+    if reason:
+        els.append(_md(f"**和本群的关系**\n{reason}"))
+    if t.get("detail"):
+        els.append(_md(f"<font color='grey'>{t['detail'][:200]}</font>"))
+    if t["status"] in ("draft", "open", "resolved"):
+        els.append({"tag": "action", "actions": [_button("和我们无关", {"a": "unlink", "t": t["id"]})]})
+    els.append(_note("这张单在原群处理，进展会同步到这里；这里说的相关情况也会记到单子上"))
+    return _card(f"同步 · #{t['id']} {t['title']}", "wathet" if t["status"] != "closed" else "green", els)
+
+
+def rule_review_card(d: dict, age: str, breaches: int) -> dict:
+    els = [_md(f"**D-{d['id']}** {d['content']}")]
+    if d.get("reason"):
+        els.append(_md(f"<font color='grey'>为什么：{d['reason']}</font>"))
+    extra = f"，被提醒过 {breaches} 次没照做" if breaches else ""
+    els.append(_md(f"这条规矩定了 {age}{extra}。现在还在执行吗？"))
+    els.append({"tag": "action", "actions": [_button("还在用", {"a": "dec_keep", "d": d["id"]}, "primary"),
+                                             _button("停用", {"a": "dec_stop", "d": d["id"]})]})
+    els.append(_note("定规矩的人、群负责人或管理员可以停用；停用后不再提醒、不再推荐"))
+    return _card(f"规矩复查 · D-{d['id']}", "indigo", els)
+
+
+def standard_review_card(sd: dict, used: int, worked: int) -> dict:
+    els = [_md(f"**S-{sd['id']} {sd['title']}**（v{sd.get('version') or 1}）"),
+           _md(f"最近用了 {used} 次，只有 {worked} 次管用。做法可能过时了，或者适用范围写宽了。")]
+    els.append({"tag": "action", "actions": [_button("建一张修订单", {"a": "std_revise", "s": sd["id"]}, "primary"),
+                                             _button("先不改", {"a": "std_keep", "s": sd["id"]})]})
+    return _card(f"标准做法复查 · S-{sd['id']}", "orange", els)
+
+
+def onboarding_card(name: str, chat_name: str, role: str, rules: list[str], standards: list[str],
+                    contacts: list[str], open_count: int) -> dict:
+    els = [_md(f"欢迎 {name} 加入「{chat_name}」。" + (f"这个群是：{role}" if role else ""))]
+    if rules:
+        els.append(_md("**这个群的规矩**\n" + "\n".join(f"· {x}" for x in rules)))
+    if standards:
+        els.append(_md("**常用的标准做法**\n" + "\n".join(f"· {x}" for x in standards)))
+    if contacts:
+        els.append(_md("**遇到问题找谁**\n" + "\n".join(f"· {x}" for x in contacts)))
+    els.append(_md(f"<font color='grey'>现在有 {open_count} 张单在处理。有问题直接 @{get_settings().bot_name}，比如「540T 以前怎么处理的」。</font>"))
+    return _card("新人入门", "turquoise", els)
+
+
+def watch_card(title: str, summary: list[str], rows: list[dict], key: str) -> dict:
+    els = []
+    if summary:
+        els.append(_md("\n".join(f"· {x}" for x in summary)))
+    if rows:
+        cols = list(rows[0].keys())[:5]
+        lines = [" ｜ ".join(f"**{c}**" for c in cols)]
+        for r in rows[:8]:
+            lines.append(" ｜ ".join(str(r.get(c, "")) for c in cols))
+        more = f"\n<font color='grey'>共 {len(rows)} 行，只列前 8 行</font>" if len(rows) > 8 else ""
+        els.append(_md("\n".join(lines) + more))
+    els.append({"tag": "action", "actions": [_button("建单跟进", {"a": "watch_ticket", "w": key}, "primary")]})
+    els.append(_note("数据来自业务系统的只读查询；条件和频率在监控配置里改"))
+    return _card(f"风险预警 · {title}", "red", els)

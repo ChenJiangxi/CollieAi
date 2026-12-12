@@ -7,18 +7,28 @@ from zoneinfo import ZoneInfo
 from .config import get_settings
 
 WEEKDAYS = "一二三四五六日"
+_offset = 0.0  # 只有本地演示模式会用：「快进时间」
 
 
 def tz() -> ZoneInfo:
     return ZoneInfo(get_settings().tz_name)
 
 
+def shift(seconds: float) -> None:
+    global _offset
+    _offset += seconds
+
+
+def _time() -> float:
+    return time.time() + _offset
+
+
 def now() -> int:
-    return int(time.time())
+    return int(_time())
 
 
 def local(ts: int | float | None = None) -> datetime:
-    return datetime.fromtimestamp(ts if ts is not None else time.time(), tz())
+    return datetime.fromtimestamp(ts if ts is not None else _time(), tz())
 
 
 def fmt(ts: int | None, with_date: bool = True) -> str:

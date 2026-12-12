@@ -1,0 +1,136 @@
+"""演示网页的接口：/sim 页面，/sim/api/* 数据。"""
+
+import json
+from datetime import timedelta
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
+
+from .. import db, events, people, worker
+from .. import timeutil as tu
+from ..cards import STATUS
+from ..config import get_settings
+from . import backend, seed
+
+router = APIRouter(prefix="/sim")
+PAGE = Path(__file__).parent / "static" / "index.html"
+
+
+@router.get("", response_class=HTMLResponse)
+async def page() -> str:
+    return PAGE.read_text(encoding="utf-8")
+
+
+@router.get("/api/bootstrap")
+async def bootstrap() -> dict:
+    chats = await db.fetchall("SELECT * FROM sim_chats ORDER BY sort")
+    members = await db.fetchall("SELECT * FROM sim_members")
+    names = {oid: n for oid, (n, _t) in seed.PEOPLE.items()}
+    names[backend.BOT_OPEN_ID] = get_settings().bot_name
+    return {
+        "bot": {"open_id": backend.BOT_OPEN_ID, "name": get_settings().bot_name},
+        "chats": [{"chat_id": c["chat_id"], "name": c["name"], "external": bool(c["external"]),
+                   "members": [{"open_id": m["open_id"], "name": m["name"], "title": m["title"]}
+                               for m in members if m["chat_id"] == c["chat_id"]]} for c in chats],
+        "names": names,
+        "scripts": [{"title": s["title"], "chat_id": s["chat_id"],
+                     "lines": [{"sender": a, "text": b} for a, b in s["lines"]]} for s in seed.SCRIPTS],
+        "now": tu.fmt_model(tu.now()),
+    }
+
+
+@router.get("/api/messages")
+async def messages(chat_id: str, since: int = 0) -> dict:
+    rows = await db.fetchall("SELECT * FROM sim_messages WHERE chat_id=? AND version>? ORDER BY id", (chat_id, since))
+    parents = {}
+    pids = [r["parent_id"] for r in rows if r["parent_id"]]
+    if pids:
+        for p in await db.fetchall(f"SELECT * FROM sim_messages WHERE message_id IN ({','.join('?' * len(pids))})", pids):
+            parents[p["message_id"]] = p
+    out = []
+    for r in rows:
+        content = json.loads(r["content"])
+        parent = parents.get(r["parent_id"])
+        quote = None
+        if parent:
+            pc = json.loads(parent["content"])
+            quote = {"sender": parent["sender_open_id"],
+                     "text": pc.get("text") if parent["kind"] == "text"
+                     else ((pc.get("header") or {}).get("title") or {}).get("content", "卡片")}
+        out.append({"id": r["id"], "message_id": r["message_id"], "sender": r["sender_open_id"], "kind": r["kind"],
+                    "content": content, "quote": quote, "time": tu.local(r["created_at"]).strftime("%H:%M")})
+    return {"messages": out, "version": backend.version(), "now": tu.fmt_model(tu.now())}
+
+
+class SendBody(BaseModel):
+    chat_id: str
+    sender: str
+    text: str
+    parent_id: str = ""
+
+
+@router.post("/api/send")
+async def send(body: SendBody) -> dict:
+    if not body.text.strip():
+        raise HTTPException(400, "空消息")
+    member = await db.fetchone("SELECT 1 FROM sim_members WHERE chat_id=? AND open_id=?", (body.chat_id, body.sender))
+    if not member:
+        raise HTTPException(400, "这个人不在这个群里")
+    mid = await backend.post_user_message(body.chat_id, body.sender, body.text.strip(), body.parent_id)
+    return {"message_id": mid}
+
+
+class ActionBody(BaseModel):
+    message_id: str
+    operator: str
+    value: dict
+
+
+@router.post("/api/card_action")
+async def card_action(body: ActionBody) -> dict:
+    chat = await db.fetchone("SELECT chat_id FROM sim_messages WHERE message_id=?", (body.message_id,))
+    text, kind, card = await events.on_card_action(body.value, body.operator, (chat or {}).get("chat_id", ""))
+    if card is not None:
+        await backend.patch_card(body.message_id, card)
+    return {"toast": text, "kind": kind}
+
+
+class ForwardBody(BaseModel):
+    minutes: int = 0
+    until: str = ""  # 「08:35」：快进到下一个这个钟点
+
+
+@router.post("/api/forward")
+async def forward(body: ForwardBody) -> dict:
+    """快进时间，然后马上跑一轮提醒（到期、超时、验收、交接班、早间私信、日报）。"""
+    minutes = body.minutes
+    if body.until:
+        h, m = (int(x) for x in body.until.split(":"))
+        target = tu.local().replace(hour=h, minute=m, second=0, microsecond=0)
+        if target.timestamp() <= tu.now():
+            target = target + timedelta(days=1)
+        minutes = int((target.timestamp() - tu.now()) / 60) + 1
+    tu.shift(max(0, min(minutes, 7 * 24 * 60)) * 60)
+    await worker.tick()
+    return {"now": tu.fmt_model(tu.now())}
+
+
+@router.get("/api/tickets")
+async def tickets(chat_id: str) -> dict:
+    rows = await db.fetchall("SELECT * FROM tickets WHERE chat_id=? AND status!='dropped' ORDER BY "
+                             "CASE status WHEN 'draft' THEN 0 WHEN 'open' THEN 1 WHEN 'resolved' THEN 2 ELSE 3 END, id DESC",
+                             (chat_id,))
+    now = tu.now()
+    out = []
+    for t in rows[:30]:
+        out.append({
+            "id": t["id"], "title": t["title"], "status": t["status"], "status_label": STATUS[t["status"]][0],
+            "assignee": await people.name_of(t["assignee_open_id"], chat_id) if t["assignee_open_id"] else "未定",
+            "due": tu.fmt(t["due_at"]) if t["due_at"] else "",
+            "overdue": bool(t["due_at"] and t["status"] == "open" and t["due_at"] < now),
+            "card_message_id": t["card_message_id"],
+        })
+    exp = await db.fetchone("SELECT COUNT(*) AS n FROM experiences")
+    return {"tickets": out, "experiences": (exp or {}).get("n", 0)}

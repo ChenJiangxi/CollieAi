@@ -58,7 +58,7 @@ def _median(xs: list[int]) -> int | None:
 
 
 async def build_stats(chat_id: str, days: int = 7) -> tuple[str, bool]:
-    """最近几天的统计（周报和 @边牧 统计都用这个）。用时取中位数，不受个别特别久的单影响。"""
+    """最近几天的统计（周报和 @Collie 统计都用这个）。用时取中位数，不受个别特别久的单影响。"""
     now = tu.now()
     since = now - days * 86400
     rows = await db.fetchall("SELECT * FROM tickets WHERE chat_id=? AND (created_at>=? OR closed_at>=?)",

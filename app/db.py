@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS chats (
   external INTEGER DEFAULT 0,
   last_report_day INTEGER DEFAULT 0,
   last_weekly_day INTEGER DEFAULT 0,
+  last_handover_at INTEGER DEFAULT 0,
   members_synced_at INTEGER DEFAULT 0,
   created_at INTEGER NOT NULL
 );
@@ -80,6 +81,8 @@ CREATE TABLE IF NOT EXISTS tickets (
   card_message_id TEXT DEFAULT '',
   remind_state INTEGER DEFAULT 0,
   card_attempts INTEGER DEFAULT 0,
+  similar_ids TEXT DEFAULT '{}',
+  suggested_assignee TEXT DEFAULT '',
   bitable_record_id TEXT DEFAULT '',
   created_at INTEGER NOT NULL,
   confirmed_at INTEGER,
@@ -124,6 +127,161 @@ CREATE VIRTUAL TABLE IF NOT EXISTS experiences_fts USING fts5(
   body, tokenize='trigram'
 );
 
+-- 给出的以前做法有没有被用上、用了管不管用（经验被检验）
+CREATE TABLE IF NOT EXISTS experience_uses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticket_id INTEGER NOT NULL,
+  experience_id INTEGER,
+  standard_id INTEGER,
+  used INTEGER NOT NULL,
+  worked INTEGER,
+  note TEXT DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS experience_uses_exp ON experience_uses(experience_id);
+CREATE INDEX IF NOT EXISTS experience_uses_std ON experience_uses(standard_id);
+
+-- 标准做法：同类经验攒够了由模型起草，群负责人批准后优先推荐
+CREATE TABLE IF NOT EXISTS standards (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  equipment TEXT DEFAULT '',
+  part TEXT DEFAULT '',
+  process TEXT DEFAULT '',
+  applies TEXT DEFAULT '',
+  steps TEXT DEFAULT '[]',
+  checks TEXT DEFAULT '[]',
+  cautions TEXT DEFAULT '[]',
+  experience_ids TEXT DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'draft',
+  version INTEGER DEFAULT 1,
+  supersedes INTEGER,
+  reason TEXT DEFAULT '',
+  approved_by TEXT DEFAULT '',
+  approved_at INTEGER,
+  card_message_id TEXT DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS standards_fts USING fts5(body, tokenize='trigram');
+
+-- 同一设备或件号反复出问题时提醒过谁、什么时候
+CREATE TABLE IF NOT EXISTS recurrence_alerts (
+  key TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  last_at INTEGER NOT NULL,
+  PRIMARY KEY (key, chat_id)
+);
+
+-- 群里定下的决定和规矩
+CREATE TABLE IF NOT EXISTS decisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  content TEXT NOT NULL,
+  equipment TEXT DEFAULT '',
+  part TEXT DEFAULT '',
+  process TEXT DEFAULT '',
+  decided_by TEXT DEFAULT '',
+  source_message_ids TEXT DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'active',
+  superseded_by INTEGER,
+  card_message_id TEXT DEFAULT '',
+  created_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  ended_by TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS decisions_chat ON decisions(chat_id, status);
+CREATE VIRTUAL TABLE IF NOT EXISTS decisions_fts USING fts5(body, tokenize='trigram');
+
+-- 一张单牵涉到别的群：在那个群也挂一张同步卡片
+CREATE TABLE IF NOT EXISTS ticket_links (
+  ticket_id INTEGER NOT NULL,
+  chat_id TEXT NOT NULL,
+  card_message_id TEXT DEFAULT '',
+  reason TEXT DEFAULT '',
+  created_by TEXT DEFAULT '',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (ticket_id, chat_id)
+);
+CREATE INDEX IF NOT EXISTS ticket_links_chat ON ticket_links(chat_id);
+
+-- 设备、件号、客户、项目等对象的档案和别名（「540T」和「冲压 B 线 540T」是同一台）
+CREATE TABLE IF NOT EXISTS entities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  aliases TEXT DEFAULT '[]',
+  note TEXT DEFAULT '',
+  created_at INTEGER NOT NULL,
+  UNIQUE (kind, name)
+);
+
+-- 没按规矩做的提醒记录
+CREATE TABLE IF NOT EXISTS decision_breaches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  decision_id INTEGER NOT NULL,
+  chat_id TEXT NOT NULL,
+  note TEXT DEFAULT '',
+  message_ids TEXT DEFAULT '[]',
+  created_at INTEGER NOT NULL
+);
+
+-- 群里分享过的飞书文档，切成段做检索
+CREATE TABLE IF NOT EXISTS documents (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  token TEXT NOT NULL,
+  kind TEXT DEFAULT 'docx',
+  url TEXT DEFAULT '',
+  title TEXT DEFAULT '',
+  shared_by TEXT DEFAULT '',
+  chunks INTEGER DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (chat_id, token)
+);
+CREATE TABLE IF NOT EXISTS doc_chunks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  doc_id INTEGER NOT NULL,
+  idx INTEGER NOT NULL,
+  text TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS doc_chunks_fts USING fts5(body, tokenize='trigram');
+
+-- 用大白话查业务数据：每次查了什么、生成的 SQL，留底备查
+CREATE TABLE IF NOT EXISTS data_queries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT DEFAULT '',
+  asker TEXT DEFAULT '',
+  source TEXT DEFAULT '',
+  question TEXT DEFAULT '',
+  sql TEXT DEFAULT '',
+  rows INTEGER DEFAULT 0,
+  error TEXT DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+
+-- 风险监控：上次跑的时间和结果指纹（结果没变就不重复报）
+CREATE TABLE IF NOT EXISTS watch_state (
+  name TEXT PRIMARY KEY,
+  last_run INTEGER DEFAULT 0,
+  last_hash TEXT DEFAULT '',
+  last_alert INTEGER DEFAULT 0
+);
+
+-- 带教：谁跟着谁学哪一类问题
+CREATE TABLE IF NOT EXISTS mentorships (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  mentor TEXT NOT NULL,
+  mentee TEXT NOT NULL,
+  topic TEXT NOT NULL,
+  active INTEGER DEFAULT 1,
+  created_by TEXT DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS minutes_seen (
   minute_token TEXT NOT NULL,
   chat_id TEXT NOT NULL,
@@ -142,6 +300,16 @@ MIGRATIONS = [
     ("chats", "external", "INTEGER DEFAULT 0"),
     ("chats", "last_weekly_day", "INTEGER DEFAULT 0"),
     ("tickets", "card_attempts", "INTEGER DEFAULT 0"),
+    ("tickets", "similar_ids", "TEXT DEFAULT '{}'"),
+    ("tickets", "suggested_assignee", "TEXT DEFAULT ''"),
+    ("chats", "last_handover_at", "INTEGER DEFAULT 0"),
+    ("decisions", "reason", "TEXT DEFAULT ''"),
+    ("decisions", "evidence", "TEXT DEFAULT '[]'"),
+    ("decisions", "reviewed_at", "INTEGER DEFAULT 0"),
+    ("standards", "reviewed_at", "INTEGER DEFAULT 0"),
+    ("tickets", "followers", "TEXT DEFAULT '[]'"),
+    ("decisions", "subject_kind", "TEXT DEFAULT ''"),
+    ("decisions", "subject", "TEXT DEFAULT ''"),
 ]
 
 

@@ -31,7 +31,7 @@ class Settings:
     feishu_app_id: str = field(default_factory=lambda: _env("FEISHU_APP_ID"))
     feishu_app_secret: str = field(default_factory=lambda: _env("FEISHU_APP_SECRET"))
     feishu_domain: str = field(default_factory=lambda: _env("FEISHU_DOMAIN", default="https://open.feishu.cn"))
-    bot_name: str = field(default_factory=lambda: _env("BOT_NAME", default="边牧"))
+    bot_name: str = field(default_factory=lambda: _env("BOT_NAME", default="Collie"))
 
     llm_base_url: str = field(default_factory=lambda: _env("LLM_BASE_URL", "DEEPSEEK_BASE_URL", default="https://api.deepseek.com"))
     llm_api_key: str = field(default_factory=lambda: _env("LLM_API_KEY", "DEEPSEEK_API_KEY"))
@@ -55,6 +55,10 @@ class Settings:
     remind_before_minutes: int = field(default_factory=lambda: _int("REMIND_BEFORE_MINUTES", 30))
     escalate_after_minutes: int = field(default_factory=lambda: _int("ESCALATE_AFTER_MINUTES", 60))
     daily_report_time: str = field(default_factory=lambda: _env("DAILY_REPORT_TIME", default="18:00"))
+    # 每人的早间待办私信时间；off 不发
+    personal_digest_time: str = field(default_factory=lambda: _env("PERSONAL_DIGEST_TIME", default="08:30"))
+    # 待确认的草稿多少小时没人确认就自动收起
+    draft_ttl_hours: int = field(default_factory=lambda: _int("DRAFT_TTL_HOURS", 12))
     # 周报：每周一这个时间发上周的统计；off 不发
     weekly_report_time: str = field(default_factory=lambda: _env("WEEKLY_REPORT_TIME", default="09:00"))
     # 群消息原文保留天数（工单和经验不受影响）；0 表示一直留
@@ -65,6 +69,10 @@ class Settings:
         default_factory=lambda: tuple(x.strip() for x in _env("ADMIN_OPEN_IDS").split(",") if x.strip()))
 
     alarm_token: str = field(default_factory=lambda: _env("ALARM_TOKEN"))
+    # 管理者看板：对外访问地址（飞书登录回调用，比如 https://collie.example.com），会话签名密钥（不填就由 App Secret 派生）
+    public_base_url: str = field(default_factory=lambda: _env("PUBLIC_BASE_URL"))
+    session_secret: str = field(default_factory=lambda: _env("SESSION_SECRET"))
+    sim_mode: bool = field(default_factory=lambda: _env("SIM_MODE") == "1")
     http_host: str = field(default_factory=lambda: _env("HTTP_HOST", default="127.0.0.1"))
     http_port: int = field(default_factory=lambda: _int("HTTP_PORT", 8790))
 

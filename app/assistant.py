@@ -4,7 +4,8 @@ import json
 import logging
 import re
 
-from . import bitable, db, feishu, knowledge, llm, people, prompts, report, tickets
+from . import (bitable, datasources, db, decisions, digest, docs, entities, expertise, feishu, handover, knowledge, learning,
+               links, llm, mentoring, onboarding, people, prompts, report, tickets)
 from . import timeutil as tu
 from .cards import STATUS
 from .config import get_settings
@@ -41,7 +42,34 @@ TOOLS = [
     _fn("drop_ticket", "撤掉一张工单", {"id": {"type": "integer"}, "reason": {"type": "string"}}, ["id"]),
     _fn("accept_ticket", "验收通过一张待验收的工单（提出人、验收人或群负责人才行）", {"id": {"type": "integer"}}, ["id"]),
     _fn("reject_ticket", "把一张待验收的工单退回重做", {"id": {"type": "integer"}, "reason": {"type": "string"}}, ["id"]),
-    _fn("search_experience", "查经验库：以前类似问题怎么处理的", {"query": {"type": "string"}}, ["query"]),
+    _fn("search_experience", "查以前类似问题怎么处理的：已批准的标准做法、处理经验，以及采用情况", {"query": {"type": "string"}}, ["query"]),
+    _fn("rules", "查规矩：本群在用的规矩，或按关键词查（比如某个批次、某台设备怎么规定的）", {
+        "query": {"type": "string", "description": "关键词；不填就列出本群在用的规矩"}}),
+    _fn("add_rule", "记一条规矩（有人明确让你记下以后都要照着做的事）", {
+        "content": {"type": "string"}, "equipment": {"type": "string"}, "part": {"type": "string"},
+        "replaces": {"type": "integer", "description": "替换本群哪条在用的规矩（编号）"}}, ["content"]),
+    _fn("end_rule", "停用一条规矩", {"id": {"type": "integer"}}, ["id"]),
+    _fn("experts", "谁懂什么：按设备、件号或关键词找处理过的人；或者看某个人处理过哪些问题", {
+        "topic": {"type": "string", "description": "设备、件号、关键词，比如 540T"},
+        "person": {"type": "string", "description": "人名：看这个人擅长什么"}}),
+    _fn("link_ticket", "把一张单同步到另一个内部群（这件事会影响那个团队）", {
+        "id": {"type": "integer"}, "chat": {"type": "string", "description": "目标群的名字"},
+        "reason": {"type": "string", "description": "对那个团队的影响"}}, ["id", "chat"]),
+    _fn("handover", "生成本班到现在的交接班摘要", {}),
+    _fn("profile", "看一个设备、件号、客户或项目的档案：历次问题、处理人、标准做法、相关规矩、别名", {
+        "name": {"type": "string"}, "kind": {"type": "string", "enum": ["设备", "件号", "客户", "项目", "供应商"]}},
+        ["name", "kind"]),
+    _fn("same_thing", "告诉系统两个写法是同一个设备或件号（比如「540T」就是「冲压 B 线 540T」），以后统一算", {
+        "kind": {"type": "string", "enum": ["设备", "件号", "客户", "项目", "供应商"]},
+        "name": {"type": "string", "description": "标准名"}, "alias": {"type": "string", "description": "另一种写法"}},
+        ["kind", "name", "alias"]),
+    _fn("ask_data", "查业务系统的数据（订单、交期、库存、产量等），用大白话问", {
+        "question": {"type": "string"}}, ["question"]),
+    _fn("onboarding", "给新人的入门介绍：这个群是做什么的、规矩、标准做法、遇到问题找谁", {}),
+    _fn("checkup", "把本周组织体检（各群关键数字、最该关注的 3 件事、等批准的标准做法）私信给提问人（群负责人和管理员才有）", {}),
+    _fn("mentor", "安排带教：让某人跟着某人学某类问题（需要群负责人）", {
+        "mentor": {"type": "string", "description": "带的人"}, "mentee": {"type": "string", "description": "学的人"},
+        "topic": {"type": "string", "description": "学什么，比如 540T"}}, ["mentor", "mentee", "topic"]),
     _fn("daily_report", "生成本群现在的日报", {}),
     _fn("stats", "统计本群最近几天的工单：新建、结案、平均处理用时、超时率、反复出现的问题", {
         "days": {"type": "integer", "description": "统计最近几天，默认 7"}}),
@@ -52,6 +80,9 @@ TOOLS = [
         "acceptors": {"type": "array", "items": {"type": "string"}, "description": "验收人名单"},
         "report_time": {"type": "string", "description": "日报时间 HH:MM，off 表示不发"},
         "auto_extract": {"type": "boolean", "description": "是否从群聊里自动识别工单"},
+        "shifts": {"type": "array", "items": {"type": "string"}, "description": "交班时间 HH:MM 列表，比如 [\"08:00\", \"20:00\"]；空数组表示不倒班"},
+        "extract_level": {"type": "string", "enum": ["strict", "normal", "loose"],
+                          "description": "自动建单的松紧：strict 少打扰（只建明确要处理的），loose 多记"},
         "knowledge_scope": {"type": "string", "enum": ["shared", "private"],
                             "description": "经验库范围：shared 和其他共享群互通；private 只用本群自己的经验"}}),
     _fn("open_bitable", "开通或打开汇总所有工单和经验的多维表，并给提问人开权限（只有全局管理员能用）", {}),
@@ -73,6 +104,11 @@ class Ctx:
 
     def sees(self, chat_id: str) -> bool:
         return self.visible is None or chat_id in self.visible
+
+    async def sees_ticket(self, t: dict) -> bool:
+        if self.sees(t["chat_id"]):
+            return True
+        return any(self.sees(r["chat_id"]) for r in await links.linked(t["id"]))
 
     def scope_sql(self, col: str = "chat_id") -> tuple[str, list]:
         if self.visible is None:
@@ -129,25 +165,26 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
                 "all": "status!='dropped'"}[status]
         scope = args.get("scope") or "this_chat"
         params: list = []
-        if scope == "this_chat":
-            cond += " AND chat_id=?"
-            params.append(ctx.chat_id)
+        if scope == "this_chat":  # 本群的，加上从别的群同步过来的
+            cond += " AND (chat_id=? OR id IN (SELECT ticket_id FROM ticket_links WHERE chat_id=?))"
+            params += [ctx.chat_id, ctx.chat_id]
         elif scope in ("mine", "person"):
             oid = ctx.asker if scope == "mine" else await resolve_person(ctx, args.get("person"))
             if not oid:
                 return {"error": f"没找到「{args.get('person')}」这个人"}
             cond += " AND assignee_open_id=?"
             params.append(oid)
-        extra, extra_params = ctx.scope_sql()
-        cond += extra
-        params += extra_params
+        if scope != "this_chat":
+            extra, extra_params = ctx.scope_sql()
+            cond += extra
+            params += extra_params
         limit = max(1, min(int(args.get("limit") or 20), 50))
         rows = await db.fetchall(f"SELECT * FROM tickets WHERE {cond} ORDER BY id DESC LIMIT {limit}", params)
         return {"tickets": [await _brief(t) for t in rows]}
 
     if name in ("get_ticket", "update_ticket", "resolve_ticket", "drop_ticket", "accept_ticket", "reject_ticket"):
         t = await tickets.get(int(args.get("id") or 0))
-        if not t or not ctx.sees(t["chat_id"]):
+        if not t or not await ctx.sees_ticket(t):
             return {"error": "没有这张单，或者它不在你所在的群里"}
 
     if name == "get_ticket":
@@ -217,11 +254,110 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         return {"ok": ok, "说明": msg}
 
     if name == "search_experience":
-        rows = await knowledge.search(str(args.get("query") or ""), 6, await ctx.knowledge_chats())
-        return {"经验": [{"编号": f"E-{e['id']}", "来源工单": e["ticket_id"], "问题": e["title"], "现象": e["symptom"],
-                          "原因": e["cause"], "处理": e["action"], "设备": e["equipment"], "件号": e["part"],
-                          "用时": tu.duration(e.get("duration_seconds")), "日期": tu.fmt_model(e["created_at"])[:10]}
-                         for e in rows]}
+        q = str(args.get("query") or "")
+        kc = await ctx.knowledge_chats()
+        rows = await knowledge.search(q, 6, kc)
+        stds = await learning.search_standards(q, kc, 3)
+        e_stats = await learning.use_stats("experience", [e["id"] for e in rows])
+        s_stats = await learning.use_stats("standard", [x["id"] for x in stds])
+        return {
+            "标准做法（已批准，优先参考）": [{"编号": f"S-{x['id']}", "版本": x["version"], "标题": x["title"], "适用": x["applies"],
+                                       "步骤": json.loads(x["steps"] or "[]"), "确认": json.loads(x["checks"] or "[]"),
+                                       "注意": json.loads(x["cautions"] or "[]"), "采用情况": s_stats.get(x["id"], {})}
+                                      for x in stds],
+            "经验": [{"编号": f"E-{e['id']}", "来源工单": e["ticket_id"], "问题": e["title"], "现象": e["symptom"],
+                      "原因": e["cause"], "处理": e["action"], "设备": e["equipment"], "件号": e["part"],
+                      "用时": tu.duration(e.get("duration_seconds")), "日期": tu.fmt_model(e["created_at"])[:10],
+                      "采用情况": e_stats.get(e["id"], {})} for e in rows],
+            "文档里的相关段落（引用时说明出自哪篇）": [{"文档": d["title"], "段落": d["text"][:500]}
+                                             for d in await docs.search(q, kc, 4)]}
+
+    if name == "profile":
+        prof = await entities.profile(str(args.get("kind") or "设备"), str(args.get("name") or ""), await ctx.knowledge_chats())
+        return prof or {"error": "没有找到"}
+
+    if name == "same_thing":
+        if ctx.chat_type == "p2p" or not await people.is_manager(ctx.chat_id, ctx.asker):
+            return {"error": "群主、群负责人或管理员才能合并写法"}
+        ok, msg = await entities.merge(str(args["kind"]), str(args["name"]), str(args["alias"]))
+        return {"ok": ok, "说明": msg}
+
+    if name == "ask_data":
+        out = await datasources.ask(str(args.get("question") or ""), ctx.chat_id, ctx.asker)
+        return out
+
+    if name == "checkup":
+        ok = await digest.send_manager_digest(ctx.asker)
+        return {"ok": ok, "说明": "已经私信给你了，回复里简单说一句就好" if ok else "你不是任何群的负责人，或者私信发不出去"}
+
+    if name == "onboarding":
+        if ctx.chat_type == "p2p":
+            return {"error": "要在群里问，我才知道是哪个群"}
+        await feishu.send_card(ctx.chat_id, await onboarding.card_for(ctx.chat_id, await people.name_of(ctx.asker, ctx.chat_id)))
+        return {"ok": True, "说明": "入门卡片已经发到群里了，回复里不用重复内容，简单说一句就好"}
+
+    if name == "mentor":
+        mentor = await resolve_person(ctx, args.get("mentor"))
+        mentee = await resolve_person(ctx, args.get("mentee"))
+        if not (mentor and mentee):
+            return {"error": "没找到这两个人"}
+        ok, msg = await mentoring.add(ctx.chat_id, mentor, mentee, str(args.get("topic") or ""), ctx.asker)
+        return {"ok": ok, "说明": msg}
+
+    if name == "rules":
+        q = str(args.get("query") or "").strip()
+        rows = await decisions.search(q, await ctx.knowledge_chats()) if q else await decisions.active_in_chat(ctx.chat_id)
+        return {"规矩": [await decisions.line(d) for d in rows] or ["没有找到"]}
+
+    if name == "add_rule":
+        if ctx.chat_type == "p2p":
+            return {"error": "规矩要记在对应的群里"}
+        dup = await decisions.duplicate_of(ctx.chat_id, str(args.get("content") or ""))
+        if dup:
+            return {"ok": False, "说明": f"已经记过了：D-{dup['id']} {dup['content']}"}
+        d = await decisions.record(ctx.chat_id, str(args.get("content") or ""), ctx.asker, str(args.get("equipment") or ""),
+                                   str(args.get("part") or ""), "", [], args.get("replaces"))
+        return {"ok": bool(d), "编号": f"D-{d['id']}" if d else "", "说明": "卡片已发到群里" if d else "这条已经记过了"}
+
+    if name == "end_rule":
+        ok, msg = await decisions.end(int(args.get("id") or 0), ctx.asker, "stopped")
+        return {"ok": ok, "说明": msg}
+
+    if name == "experts":
+        kc = await ctx.knowledge_chats()
+        if args.get("person"):
+            oid = await resolve_person(ctx, args["person"])
+            if not oid:
+                return {"error": f"没找到「{args['person']}」"}
+            prof = await expertise.profile(oid, kc)
+            prof["用时中位"] = tu.duration(prof.pop("median_seconds"))
+            return {"人": await people.name_of(oid, ctx.chat_id), **prof}
+        found = await expertise.find(str(args.get("topic") or ""), kc)
+        return {"处理过的人": [{"人": await people.name_of(p["open_id"], ctx.chat_id), "次数": p["count"],
+                               "例子": p["examples"]} for p in found[:5]] or ["没找到处理过的人"]}
+
+    if name == "link_ticket":
+        target = await db.fetchone("SELECT chat_id FROM chats WHERE name=?", (str(args.get("chat") or ""),))
+        if not target:
+            rows = await db.fetchall("SELECT chat_id, name FROM chats WHERE name LIKE ?", (f"%{args.get('chat') or ''}%",))
+            target = rows[0] if len(rows) == 1 else None
+        if not target:
+            return {"error": f"没找到群「{args.get('chat')}」，要写群名"}
+        t = await tickets.get(int(args.get("id") or 0))
+        if not t or not ctx.sees(t["chat_id"]):
+            return {"error": "没有这张单，或者它不在你所在的群里"}
+        ok, msg = await links.link(t["id"], target["chat_id"], str(args.get("reason") or ""), ctx.asker)
+        return {"ok": ok, "说明": msg}
+
+    if name == "handover":
+        if ctx.chat_type == "p2p":
+            return {"error": "交接班摘要要在群里看"}
+        chat = await people.ensure_chat(ctx.chat_id)
+        shifts = people.settings_of(chat).get("shifts") or []
+        b = handover.boundaries(shifts, tu.now()) if shifts else None
+        since = b[0] if b else tu.day_start()
+        text, has = await handover.build(ctx.chat_id, since, tu.now())
+        return {"交接班摘要": re.sub(r"<[^>]+>", "", text) if has else "这一班还没有可交接的内容"}
 
     if name == "daily_report":
         text, has = await report.build(ctx.chat_id)
@@ -253,6 +389,13 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             changes["auto_extract"] = bool(args["auto_extract"])
         if args.get("knowledge_scope") in ("shared", "private"):
             changes["knowledge_scope"] = args["knowledge_scope"]
+        if args.get("extract_level") in ("strict", "normal", "loose"):
+            changes["extract_level"] = args["extract_level"]
+        if "shifts" in args:
+            shifts = [str(x).strip() for x in (args["shifts"] or [])]
+            if any(not re.fullmatch(r"\d{1,2}:\d{2}", x) for x in shifts):
+                return {"error": "交班时间要 HH:MM"}
+            changes["shifts"] = shifts
         s = await people.update_settings(ctx.chat_id, changes)
         return {"ok": True, "现在的设置": {**s, "supervisors": [await people.name_of(x) for x in s["supervisors"]],
                                        "acceptors": [await people.name_of(x) for x in s["acceptors"]]}}
@@ -298,14 +441,22 @@ async def handle(message: dict, mentions: dict[str, str]) -> None:
         rows = await people.members(chat_id)
         if rows and len(rows) <= 80:
             members = "群成员：" + "、".join(r["name"] for r in rows if r["name"])
+        active = await tickets.active_in_chat(chat_id)
+        if active:  # 让它知道本群已经有哪些单，免得重复建议建单
+            lines = []
+            for t in active[-15:]:
+                who = await people.name_of(t["assignee_open_id"], chat_id) if t["assignee_open_id"] else "未定"
+                lines.append(f"#{t['id']} [{STATUS[t['status']][0]}] {t['title']}｜负责人 {who}｜截止 {tu.fmt(t.get('due_at'))}")
+            members += "\n本群未结束的工单：\n" + "\n".join(lines)
     system = prompts.ASSISTANT_SYSTEM.format(
         bot=get_settings().bot_name, now=tu.now_for_model(),
         where=f"你在群「{(chat or {}).get('name') or ''}」里。" if chat_type != "p2p" else "这是私聊。",
         role=f"群说明：{s['role']}" if s.get("role") else "",
         asker=await people.name_of(asker, chat_id) if chat_type != "p2p" else "私聊对象", members=members)
+    # 之前 @ 我的消息不放进来：我自己的回复不在记录里，放进来模型会以为那些问题还没回答
     history = await db.fetchall(
-        "SELECT * FROM (SELECT * FROM messages WHERE chat_id=? AND id<? AND created_at>? ORDER BY id DESC LIMIT 12) "
-        "ORDER BY id", (chat_id, message["id"], tu.now() - 6 * 3600))
+        "SELECT * FROM (SELECT * FROM messages WHERE chat_id=? AND id<? AND created_at>? AND mentions_bot=0 "
+        "ORDER BY id DESC LIMIT 12) ORDER BY id", (chat_id, message["id"], tu.now() - 6 * 3600))
     ctx_lines = []
     for m in history:
         who = await people.name_of(m["sender_open_id"], chat_id) if m["sender_type"] == "user" else "机器人"
@@ -344,6 +495,9 @@ async def handle(message: dict, mentions: dict[str, str]) -> None:
         log.error("回答出错：%s", e)
         answer = "模型服务暂时连不上，稍后再试。"
     answer = _clean(answer) or "好的。"
+    if chat and chat.get("external"):  # 外部群里的回复一律脱敏
+        from . import privacy
+        answer = privacy.mask(answer)
     try:
         await feishu.reply_text(message["message_id"], answer[:3000])
     except feishu.FeishuError as e:

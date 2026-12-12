@@ -7,7 +7,7 @@ remind_state：0 还没提醒；1 发过到期前提醒；2 发过到期提醒�
 import asyncio
 import logging
 
-from . import cards, db, feishu, people, report, tickets
+from . import cards, datasources, db, digest, feishu, handover, people, report, review, tickets
 from . import timeutil as tu
 from .config import get_settings
 
@@ -26,11 +26,21 @@ async def loop() -> None:
         await asyncio.sleep(INTERVAL)
 
 
+_tick_lock = asyncio.Lock()
+
+
 async def tick() -> None:
-    await reminders()
-    await daily_reports()
-    await weekly_reports()
-    await cleanup()
+    async with _tick_lock:  # 定时轮询和演示模式的「快进」可能同时触发，排队跑，免得重复提醒
+        await reminders()
+        await expire_drafts()
+        await handover.due()
+        await digest.personal_due()
+        await digest.managers_due()
+        await daily_reports()
+        await weekly_reports()
+        await review.due()
+        await datasources.run_watches()
+        await cleanup()
 
 
 async def _reply(t: dict, text: str) -> None:
@@ -73,7 +83,9 @@ async def _remind_one(tid: int) -> None:
     now = tu.now()
     due, state = t["due_at"], t["remind_state"]
     before = s.remind_before_minutes * 60
-    escalate = s.escalate_after_minutes * 60
+    # 超时多久找群负责人：高优先级四分之一（至少 15 分钟），低优先级四倍
+    factor = {"高": 0.25, "低": 4.0}.get(t.get("priority") or "中", 1.0)
+    escalate = max(15 * 60, int(s.escalate_after_minutes * 60 * factor)) if factor < 1 else int(s.escalate_after_minutes * 60 * factor)
     if now >= due + escalate:
         new_state = 3
     elif state < 2 and now >= due:
@@ -99,9 +111,33 @@ async def _remind_one(tid: int) -> None:
         await _reply(t, f"{who} #{tid}「{t['title']}」到期了（{tu.fmt(due)}）。处理完在单子上点「处理完了」，"
                         f"要延后点「延后」或在群里说一声。")
     else:
-        await _reply(t, f"{who} #{tid}「{t['title']}」还有 {tu.duration(due - now)} 到期（{tu.fmt(due)}）。")
+        hint = await _estimate_hint(t, due - now)
+        await _reply(t, f"{who} #{tid}「{t['title']}」还有 {tu.duration(due - now)} 到期（{tu.fmt(due)}）。{hint}")
+    await tickets.log_event(tid, "bot", "remind", {"state": new_state})  # 看板统计「替你催了几次」
     if new_state >= 2:
         await tickets.refresh(t)  # 卡片上的截止时间标红（用现读的数据）
+
+
+async def _estimate_hint(t: dict, left: int) -> str:
+    """按以往同类问题（同设备，没有就同件号、同类别）的处理用时中位数，看现在的进度会不会来不及。"""
+    scope = await people.knowledge_chats(t["chat_id"])
+    for field in ("equipment", "part", "category"):
+        if not t.get(field):
+            continue
+        rows = await db.fetchall(
+            f"SELECT confirmed_at, created_at, resolved_at, closed_at FROM tickets WHERE status='closed' AND {field}=? "
+            f"AND id!=? AND chat_id IN ({','.join('?' * len(scope))}) ORDER BY closed_at DESC LIMIT 30",
+            [t[field], t["id"], *scope])
+        spans = sorted(((r["resolved_at"] or r["closed_at"]) - (r["confirmed_at"] or r["created_at"])) for r in rows)
+        if len(spans) < 3:
+            continue
+        median = spans[len(spans) // 2]
+        elapsed = tu.now() - (t.get("confirmed_at") or t["created_at"])
+        if median - elapsed > left:
+            return (f"以往同类问题处理一般要 {tu.duration(median)}，按现在的进度可能来不及，"
+                    f"需要的话早点调整截止时间或者找人帮忙。")
+        return f"以往同类问题处理一般要 {tu.duration(median)}。"
+    return ""
 
 
 async def _remind_accept(tid: int) -> None:
@@ -121,7 +157,10 @@ async def daily_reports() -> None:
     today = tu.day_start()
     chats = await db.fetchall("SELECT * FROM chats WHERE last_report_day<?", (today,))
     for chat in chats:
-        rt = people.settings_of(chat).get("report_time") or s.daily_report_time
+        cs = people.settings_of(chat)
+        if cs.get("shifts") and not cs.get("report_time"):
+            continue  # 设了班次的群发交接班摘要，不再发日报
+        rt = cs.get("report_time") or s.daily_report_time
         if rt == "off":
             continue
         try:
@@ -178,3 +217,17 @@ async def cleanup() -> None:
     cutoff = tu.now() - days * 86400
     await db.execute("DELETE FROM messages WHERE created_at<? AND processed=1", (cutoff,))
     await db.execute("DELETE FROM minutes_seen WHERE created_at<?", (cutoff,))
+
+
+EXPIRED_REASON = "没人确认，自动收起"
+
+
+async def expire_drafts() -> None:
+    """待确认的草稿放太久没人管：自动收起，免得群里挂着一堆没人认的卡片。识别准确率里单独算「过期」。"""
+    ttl = get_settings().draft_ttl_hours * 3600
+    rows = await db.fetchall("SELECT id FROM tickets WHERE status='draft' AND created_at<?", (tu.now() - ttl,))
+    for r in rows:
+        try:
+            await tickets.drop(r["id"], "bot", EXPIRED_REASON)
+        except Exception:
+            log.exception("#%s 收起过期草稿出错", r["id"])

@@ -1,0 +1,180 @@
+"""本地演示模式里的「假飞书」：把 app.feishu 的接口换成读写本地表，网页轮询读取。
+
+其余代码一行不改：它们照常调用 feishu.send_card、feishu.chat_members……
+"""
+
+import json
+import re
+import uuid
+
+from .. import bg, db, events, feishu
+from .. import timeutil as tu
+from ..config import get_settings
+
+BOT_OPEN_ID = "ou_sim_bot"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sim_chats (
+  chat_id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_open_id TEXT DEFAULT '', external INTEGER DEFAULT 0,
+  sort INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sim_members (
+  chat_id TEXT NOT NULL, open_id TEXT NOT NULL, name TEXT NOT NULL, title TEXT DEFAULT '',
+  PRIMARY KEY (chat_id, open_id)
+);
+CREATE TABLE IF NOT EXISTS sim_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT UNIQUE NOT NULL, chat_id TEXT NOT NULL,
+  sender_open_id TEXT NOT NULL, kind TEXT NOT NULL, content TEXT NOT NULL, parent_id TEXT DEFAULT '',
+  created_at INTEGER NOT NULL, version INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sim_messages_chat ON sim_messages(chat_id, version);
+"""
+
+_version = 0
+
+
+async def init() -> None:
+    global _version
+    c = await db.connect()
+    await c.executescript(SCHEMA)
+    row = await db.fetchone("SELECT MAX(version) AS v FROM sim_messages")
+    _version = (row or {}).get("v") or 0
+
+
+def _bump() -> int:
+    global _version
+    _version += 1
+    return _version
+
+
+def version() -> int:
+    return _version
+
+
+async def _insert(chat_id: str, sender: str, kind: str, content: dict, parent_id: str = "") -> str:
+    mid = f"om_sim_{uuid.uuid4().hex[:16]}"
+    await db.execute("INSERT INTO sim_messages(message_id, chat_id, sender_open_id, kind, content, parent_id, "
+                     "created_at, version) VALUES(?,?,?,?,?,?,?,?)",
+                     (mid, chat_id, sender, kind, json.dumps(content, ensure_ascii=False), parent_id, tu.now(), _bump()))
+    return mid
+
+
+async def _chat_of(message_id: str) -> str:
+    row = await db.fetchone("SELECT chat_id FROM sim_messages WHERE message_id=?", (message_id,))
+    if not row:
+        raise feishu.FeishuError(230011, "消息不存在", "sim")
+    return row["chat_id"]
+
+
+# ---------- 替换 app.feishu 的接口 ----------
+
+async def bot_info() -> dict:
+    return {"open_id": BOT_OPEN_ID, "app_name": get_settings().bot_name}
+
+
+async def send_text(chat_id: str, text: str) -> str:
+    return await _insert(chat_id, BOT_OPEN_ID, "text", {"text": text})
+
+
+async def reply_text(message_id: str, text: str) -> str:
+    return await _insert(await _chat_of(message_id), BOT_OPEN_ID, "text", {"text": text}, message_id)
+
+
+async def send_card(chat_id: str, card: dict) -> str:
+    return await _insert(chat_id, BOT_OPEN_ID, "card", card)
+
+
+async def reply_card(message_id: str, card: dict) -> str:
+    return await _insert(await _chat_of(message_id), BOT_OPEN_ID, "card", card, message_id)
+
+
+async def patch_card(message_id: str, card: dict) -> None:
+    await db.execute("UPDATE sim_messages SET content=?, version=? WHERE message_id=?",
+                     (json.dumps(card, ensure_ascii=False), _bump(), message_id))
+
+
+DM_CHAT = "oc_sim_dm"  # 演示里所有私信都放进这个「私信」窗口，标明发给谁
+
+
+async def _dm_name(open_id: str) -> str:
+    row = await db.fetchone("SELECT name FROM sim_members WHERE open_id=? LIMIT 1", (open_id,))
+    return (row or {}).get("name") or open_id
+
+
+async def send_text_to_user(open_id: str, text: str) -> str:
+    return await _insert(DM_CHAT, BOT_OPEN_ID, "text", {"text": f"→ {await _dm_name(open_id)}：{text}"})
+
+
+async def send_card_to_user(open_id: str, card: dict) -> str:
+    card = json.loads(json.dumps(card))
+    head = (card.get("header") or {}).get("title") or {}
+    if head:
+        head["content"] = f"→ {await _dm_name(open_id)}｜{head.get('content', '')}"
+    return await _insert(DM_CHAT, BOT_OPEN_ID, "card", card)
+
+
+async def chat_info(chat_id: str) -> dict:
+    row = await db.fetchone("SELECT * FROM sim_chats WHERE chat_id=?", (chat_id,))
+    if not row:
+        raise feishu.FeishuError(232011, "群不存在", "sim")
+    return {"name": row["name"], "owner_id": row["owner_open_id"], "external": bool(row["external"])}
+
+
+async def chat_members(chat_id: str) -> list[dict]:
+    rows = await db.fetchall("SELECT open_id, name FROM sim_members WHERE chat_id=?", (chat_id,))
+    return [{"member_id": r["open_id"], "name": r["name"]} for r in rows]
+
+
+async def download_resource(*_a, **_k) -> tuple[bytes, str]:
+    return b"", ""
+
+
+async def _unsupported(*_a, **_k):
+    raise feishu.FeishuError(-1, "演示模式没有接这个飞书接口", "sim")
+
+
+REPLACED = {
+    "bot_info": bot_info, "send_text": send_text, "reply_text": reply_text, "send_card": send_card,
+    "reply_card": reply_card, "patch_card": patch_card, "chat_info": chat_info, "chat_members": chat_members,
+    "download_resource": download_resource, "send_text_to_user": send_text_to_user,
+    "send_card_to_user": send_card_to_user,
+    "minute_info": _unsupported, "minute_artifacts": _unsupported, "minute_transcript": _unsupported,
+    "bitable_create_app": _unsupported, "bitable_list_tables": _unsupported, "bitable_create_table": _unsupported,
+    "bitable_delete_table": _unsupported, "bitable_create_record": _unsupported,
+    "bitable_update_record": _unsupported, "grant": _unsupported,
+}
+
+
+def install() -> None:
+    for name, fn in REPLACED.items():
+        setattr(feishu, name, fn)
+
+
+# ---------- 网页上「有人在群里说话」 ----------
+
+async def post_user_message(chat_id: str, sender: str, text: str, parent_id: str = "") -> str:
+    """把网页上发的话存下来，并按飞书事件的格式交给 events.on_message。"""
+    names = {r["name"]: r["open_id"] for r in
+             await db.fetchall("SELECT open_id, name FROM sim_members WHERE chat_id=?", (chat_id,))}
+    names[get_settings().bot_name] = BOT_OPEN_ID
+    mentions: list[dict] = []
+    wire = text
+    for name in sorted(names, key=len, reverse=True):  # 长名字先换，免得「王强」吃掉「王强强」
+        pattern = re.compile("@" + re.escape(name))
+        while pattern.search(wire):
+            key = f"@_user_{len(mentions) + 1}"
+            wire = pattern.sub(key, wire, count=1)
+            mentions.append({"key": key, "id": {"open_id": names[name]}, "name": name})
+    root = ""
+    if parent_id:
+        parent = await db.fetchone("SELECT parent_id FROM sim_messages WHERE message_id=?", (parent_id,))
+        root = (parent or {}).get("parent_id") or parent_id
+    mid = await _insert(chat_id, sender, "text", {"text": text}, parent_id)
+    ev = {
+        "message": {"message_id": mid, "chat_id": chat_id, "chat_type": "group", "message_type": "text",
+                    "content": json.dumps({"text": wire}, ensure_ascii=False), "mentions": mentions,
+                    "create_time": str(tu.now() * 1000), "parent_id": parent_id, "root_id": root},
+        "sender": {"sender_id": {"open_id": sender}, "sender_type": "user"},
+    }
+    bg.spawn(events.on_message(ev), f"sim_message_{mid}")
+    return mid

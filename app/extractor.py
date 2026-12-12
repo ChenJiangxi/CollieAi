@@ -6,7 +6,7 @@ import logging
 import re
 import time
 
-from . import bg, db, llm, people, prompts, tickets
+from . import bg, db, decisions, links, llm, people, prompts, tickets
 from . import timeutil as tu
 from .cards import STATUS
 from .config import get_settings
@@ -81,6 +81,18 @@ async def run(chat_id: str) -> None:
     new_ids = {m["id"] for m in new}
     active = await tickets.active_in_chat(chat_id)
     card_to_ticket = {t["card_message_id"]: t["id"] for t in active if t.get("card_message_id")}
+    origin_of: dict[int, str] = {}  # 从别的群同步过来的单：单号 -> 原群名
+    for r in await db.fetchall("SELECT l.card_message_id, t.* FROM ticket_links l JOIN tickets t ON t.id=l.ticket_id "
+                               "WHERE l.chat_id=? AND t.status IN ('draft','open','resolved')", (chat_id,)):
+        r = dict(r)
+        link_card = r.pop("card_message_id", "")
+        t = await tickets.get(r["id"])
+        if t:
+            active.append(t)
+            if link_card:
+                card_to_ticket[link_card] = t["id"]
+            o = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (t["chat_id"],))
+            origin_of[t["id"]] = (o or {}).get("name") or "其他群"
 
     # 人用 P 编号：消息里出现的人、工单相关的人优先，群小就全给
     all_members = await people.members(chat_id)
@@ -120,11 +132,47 @@ async def run(chat_id: str) -> None:
         star = "★" if m["id"] in new_ids else " "
         lines.append(f"{star}[{msg_code[m['message_id']]}] {tu.fmt_model(m['created_at'])} {who}{ref}：{(m['text'] or '')[:500]}")
 
+    rules = await decisions.active_in_chat(chat_id, 15)
+    others = await links.internal_chats(exclude=chat_id) if people.knowledge_scope(chat) == "shared" else []
+    others = others[:30]
+    chat_code = {f"C{i + 1}": c["chat_id"] for i, c in enumerate(others)}
+    other_lines = [f"C{i + 1} {c['name']}" + (f"：{people.settings_of(c).get('role')}" if people.settings_of(c).get("role") else "")
+                   for i, c in enumerate(others)]
+    ticket_lines = [_ticket_line(t, code_of) + (f"｜从「{origin_of[t['id']]}」同步过来" if t["id"] in origin_of else "")
+                    for t in active]
+    recent_closed = await db.fetchall("SELECT * FROM tickets WHERE chat_id=? AND status IN ('closed','dropped') "
+                                      "AND updated_at>? ORDER BY id DESC LIMIT 10", (chat_id, tu.now() - 86400))
+    for t in recent_closed:  # 让模型知道这些事已经办完了，别从旧消息里再建一张
+        ticket_lines.append(f"#{t['id']} [{'已结案' if t['status'] == 'closed' else '不建单'}] {t['title']}｜已结束，不要再为它建单")
+    # 本群以前的判断：确认建单的、标记不用建的，让模型学这个群的习惯
+    confirmed = await db.fetchall("SELECT title FROM tickets WHERE chat_id=? AND source IN ('chat','meeting') "
+                                  "AND confirmed_at IS NOT NULL ORDER BY id DESC LIMIT 8", (chat_id,))
+    dropped = await db.fetchall("SELECT t.title, e.detail FROM tickets t JOIN ticket_events e ON e.ticket_id=t.id "
+                                "AND e.kind='drop' AND e.actor!='bot' WHERE t.chat_id=? AND t.source='chat' "
+                                "AND t.status='dropped' AND t.confirmed_at IS NULL ORDER BY t.id DESC LIMIT 6",
+                                (chat_id,))  # 只学群里的人亲手否掉的，过期收起的不算
+    examples = []
+    if confirmed:
+        examples.append("确认建过单的：" + "；".join(r["title"] for r in confirmed))
+    if dropped:
+        parts = []
+        for r in dropped:
+            why = json.loads(r["detail"] or "{}").get("reason") if r.get("detail") else ""
+            parts.append(r["title"] + (f"（{why}）" if why else ""))
+        examples.append("群里标记不用建的：" + "；".join(parts))
+    level = settings.get("extract_level") or "normal"
+    level_hint = {"strict": "这个群希望少打扰：只为明确需要有人去处理、而且当场解决不了的问题建单，小事、待观察的不建。",
+                  "loose": "这个群希望多记：小问题、待办、需要跟一下的事也可以建单。"}.get(level, "")
+    if level_hint:
+        examples.append("本群的要求：" + level_hint)
     user = prompts.EXTRACT_USER.format(
+        examples="\n".join(examples) or "（还没有）",
         now=tu.now_for_model(), chat_name=(chat or {}).get("name") or "（未知）",
         role=f"群说明：{settings['role']}" if settings.get("role") else "",
         members="\n".join(member_lines) or "（无）",
-        tickets="\n".join(_ticket_line(t, code_of) for t in active) or "（无）",
+        tickets="\n".join(ticket_lines) or "（无）",
+        rules="\n".join(f"D-{d['id']} {d['content']}" for d in rules) or "（无）",
+        others="\n".join(other_lines) or "（无）",
         messages="\n".join(lines))
     try:
         data = await llm.json_call(prompts.EXTRACT_SYSTEM, user)
@@ -137,12 +185,14 @@ async def run(chat_id: str) -> None:
     actions = data.get("actions") or []
     if not isinstance(actions, list):
         return
-    active_ids = {t["id"]: t for t in active}
+    cx = {"chat_id": chat_id, "oid_of": oid_of, "by_code": by_code, "active": {t["id"]: t for t in active},
+          "chat_code": chat_code, "rules": {d["id"] for d in rules}, "new_ids": new_ids,
+          "recent_titles": {t["title"] for t in recent_closed}}
     for a in actions[:10]:
         if not isinstance(a, dict):
             continue
         try:
-            await _apply(chat_id, a, oid_of, by_code, active_ids)
+            await _apply(cx, a)
         except Exception:
             log.exception("执行识别结果出错：%s", json.dumps(a, ensure_ascii=False)[:300])
 
@@ -163,9 +213,60 @@ def _tid(a: dict) -> int | None:
         return None
 
 
-async def _apply(chat_id: str, a: dict, oid_of: dict, by_code: dict, active: dict) -> None:
-    kind = a.get("type")
+async def _notify(cx: dict, tid: int, a: dict) -> None:
+    """create / update 里的 notify：把单子同步到牵涉到的其他内部群。"""
+    for n in (a.get("notify") or [])[:3]:
+        if not isinstance(n, dict):
+            continue
+        target = cx["chat_code"].get(str(n.get("chat") or ""))
+        if target:
+            ok, msg = await links.link(tid, target, str(n.get("reason") or ""), "bot")
+            if not ok:
+                log.info("#%s 没同步到 %s：%s", tid, target, msg)
+
+
+async def _apply(cx: dict, a: dict) -> None:
+    chat_id, oid_of, by_code, active = cx["chat_id"], cx["oid_of"], cx["by_code"], cx["active"]
+    kind = a.get("type") or a.get("action") or a.get("kind")  # 模型偶尔不用 type 这个键
     refs = _msg_refs(a, by_code)
+    if kind == "decision":
+        by = oid_of.get(str(a.get("by") or "")) or (refs[-1]["sender_open_id"] if refs else "")
+        replaces = None
+        try:
+            replaces = int(str(a.get("replaces") or "").upper().replace("D-", "")) if a.get("replaces") else None
+        except ValueError:
+            replaces = None
+        if replaces not in cx["rules"]:
+            replaces = None
+        evidence = []
+        for x in a.get("evidence") or []:
+            try:
+                evidence.append(int(str(x).lstrip("#")))
+            except ValueError:
+                continue
+        subj = a.get("subject") if isinstance(a.get("subject"), dict) else {}
+        await decisions.record(chat_id, str(a.get("content") or ""), by, str(a.get("equipment") or ""),
+                               str(a.get("part") or ""), str(a.get("process") or ""),
+                               [m["message_id"] for m in refs], replaces, refs[-1]["message_id"] if refs else "",
+                               str(a.get("reason") or ""), evidence, str(subj.get("kind") or ""), str(subj.get("name") or ""))
+        return
+    if kind == "breach":
+        try:
+            did = int(str(a.get("decision") or "").upper().replace("D-", ""))
+        except ValueError:
+            return
+        if did in cx["rules"] and refs and any(m["id"] in cx["new_ids"] for m in refs):
+            await decisions.breach(did, chat_id, str(a.get("note") or ""), [m["message_id"] for m in refs],
+                                   refs[-1]["message_id"])
+        return
+    if kind == "end_decision":
+        try:
+            did = int(str(a.get("decision") or "").upper().replace("D-", ""))
+        except ValueError:
+            return
+        if did in cx["rules"]:
+            await decisions.end(did, "bot", "stopped")
+        return
     if kind == "create":
         title = str(a.get("title") or "").strip()
         if not title:
@@ -173,6 +274,11 @@ async def _apply(chat_id: str, a: dict, oid_of: dict, by_code: dict, active: dic
         for t in active.values():  # 防重复：同群同标题的还没结束
             if t["title"] == title:
                 return
+        if title in cx["recent_titles"]:  # 24 小时内刚结束的同一件事
+            return
+        if refs and not any(m["id"] in cx["new_ids"] for m in refs):
+            log.info("识别出的「%s」只依据旧消息，不建单", title)
+            return
         reporter = oid_of.get(str(a.get("reporter") or "")) or (refs[0]["sender_open_id"] if refs else "")
         t = await tickets.create(
             chat_id, title=title, detail=str(a.get("detail") or ""), priority=str(a.get("priority") or "中"),
@@ -183,6 +289,7 @@ async def _apply(chat_id: str, a: dict, oid_of: dict, by_code: dict, active: dic
             source_message_ids=[m["message_id"] for m in refs],
             reply_to=refs[-1]["message_id"] if refs else "")
         active[t["id"]] = t
+        await _notify(cx, t["id"], a)
         return
 
     tid = _tid(a)
@@ -200,6 +307,7 @@ async def _apply(chat_id: str, a: dict, oid_of: dict, by_code: dict, active: dic
             await tickets.update(tid, changes, "bot", str(a.get("reason") or ""), notify=t["status"] != "draft")
         if a.get("note"):
             await tickets.add_note(tid, str(a["note"]))
+        await _notify(cx, tid, a)
     elif kind == "resolve":
         actor = oid_of.get(str(a.get("by") or "")) or (refs[-1]["sender_open_id"] if refs else "bot")
         await tickets.resolve(tid, actor, str(a.get("result") or ""), str(a.get("cause") or ""))

@@ -17,6 +17,11 @@ from .config import get_settings
 
 app = FastAPI(title="collieAi", docs_url=None, redoc_url=None)
 
+from .admin import api as admin_api, auth as admin_auth  # noqa: E402  管理者看板 /admin
+
+app.include_router(admin_auth.router)
+app.include_router(admin_api.router)
+
 
 class Alarm(BaseModel):
     chat_id: str

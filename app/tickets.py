@@ -6,7 +6,7 @@ actor 是飞书 open_id，机器人按群聊自动做的记 "bot"。
 import json
 import logging
 
-from . import bg, bitable, cards, db, feishu, knowledge, people
+from . import bg, bitable, cards, db, entities, feishu, knowledge, learning, links, people
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -39,6 +39,7 @@ async def refresh(t: dict, footer: str = "") -> None:
         except feishu.FeishuError as e:
             log.warning("更新 #%s 卡片失败：%s", t["id"], e)
     bg.spawn(bitable.sync_ticket(t), f"sync_ticket_{t['id']}")
+    bg.spawn(links.refresh(t), f"links_{t['id']}")
 
 
 async def _say(t: dict, text: str) -> None:
@@ -58,6 +59,8 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
                  source_message_ids: list[str] | None = None, actor: str = "bot", reply_to: str = "") -> dict:
     now = tu.now()
     priority = priority if priority in ("高", "中", "低") else "中"
+    equipment = await entities.canonical("设备", equipment)  # 同一台设备不同写法，统一成标准名
+    part = await entities.canonical("件号", part)
     tid = await db.execute(
         "INSERT INTO tickets(chat_id, status, source, title, detail, priority, category, equipment, part, process,"
         " assignee_open_id, reporter_open_id, due_at, source_message_ids, created_at, confirmed_at, updated_at)"
@@ -97,20 +100,26 @@ async def post_card(t: dict, reply_to: str = "") -> bool:
 
 
 async def _add_similar(tid: int) -> None:
+    """建单后在后台找参考：标准做法、以前类似的、相关规矩、可能合适的人；找到了就改卡片。"""
     t = await get(tid)
     if not t:
         return
     try:
-        similar = await knowledge.similar_for(t)
-    except Exception as e:  # 找不到相似经验不影响建单
-        log.warning("找相似经验出错：%s", e)
+        sug = await knowledge.suggest_for(t)
+    except Exception:
+        log.exception("找参考出错")
         return
-    if not similar:
-        return
-    await db.execute("UPDATE tickets SET similar=? WHERE id=?", (similar, tid))
-    t = await get(tid)
-    if t and t["status"] in ("draft", "open"):
-        await refresh(t)
+    if sug["text"] or sug["assignee"]:
+        await db.execute("UPDATE tickets SET similar=?, similar_ids=?, suggested_assignee=? WHERE id=?",
+                         (sug["text"], json.dumps(sug["ids"]), sug["assignee"], tid))
+        t = await get(tid)
+        if t and t["status"] in ("draft", "open"):
+            await refresh(t)
+    if t and t["status"] == "open" and t.get("category") != "改进":
+        await learning.check_recurrence(t)
+    if t:
+        from . import mentoring
+        await mentoring.attach(t)
 
 
 async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", notify: bool = True) -> int | None:
@@ -118,6 +127,9 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
     t = await get(tid)
     if not t or t["status"] not in ACTIVE:
         return None
+    for k, kind in (("equipment", "设备"), ("part", "件号")):
+        if changes.get(k):
+            changes[k] = await entities.canonical(kind, changes[k])
     changes = {k: v for k, v in changes.items() if k in EDITABLE and v is not None and v != t.get(k)}
     if not changes:
         return None
@@ -150,6 +162,9 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
         if "assignee_open_id" in changes and changes["assignee_open_id"]:
             await _say(t, f"{feishu.at(changes['assignee_open_id'])} #{tid}「{t['title']}」现在由你负责，"
                           f"截止 {tu.fmt(t.get('due_at'))}。")
+    if changes.get("assignee_open_id"):
+        from . import mentoring
+        bg.spawn(mentoring.attach(await get(tid)), f"mentor_{tid}")
     return eid
 
 
@@ -178,8 +193,14 @@ async def confirm(tid: int, actor: str) -> tuple[bool, str]:
     await log_event(tid, actor, "confirm")
     t = await get(tid)
     await refresh(t)
+    if t.get("category") != "改进":
+        bg.spawn(learning.check_recurrence(t), f"recur_{tid}")
+    hint = ""
+    if t.get("due_at"):
+        from .worker import _estimate_hint  # 按以往同类问题的用时，看会不会来不及
+        hint = await _estimate_hint(t, t["due_at"] - tu.now())
     if t.get("assignee_open_id"):
-        await _say(t, f"{feishu.at(t['assignee_open_id'])} #{tid}「{t['title']}」交给你了，截止 {tu.fmt(t.get('due_at'))}。")
+        await _say(t, f"{feishu.at(t['assignee_open_id'])} #{tid}「{t['title']}」交给你了，截止 {tu.fmt(t.get('due_at'))}。{hint}")
     else:
         await _say(t, f"#{tid} 已建单，还没定负责人。谁接手在群里说一声，我来改。")
     return True, "已建单"
@@ -194,8 +215,12 @@ async def drop(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:
         return False, "已建的单只有提出人、负责人或群负责人能撤"
     await db.execute("UPDATE tickets SET status='dropped', updated_at=? WHERE id=?", (tu.now(), tid))
     await log_event(tid, actor, "drop", {"reason": reason})
-    who = "机器人" if actor == "bot" else await people.name_of(actor, t["chat_id"])
-    await refresh(await get(tid), f"{who} 标记为不建单" + (f"：{reason}" if reason else ""))
+    if actor == "bot" and reason:
+        footer = reason  # 比如「没人确认，自动收起」
+    else:
+        who = "机器人" if actor == "bot" else await people.name_of(actor, t["chat_id"])
+        footer = f"{who} 标记为不建单" + (f"：{reason}" if reason else "")
+    await refresh(await get(tid), footer)
     return True, "已标记不建单"
 
 
@@ -259,6 +284,7 @@ async def _close(t: dict, actor: str) -> tuple[bool, str]:
     await log_event(t["id"], actor, "close")
     t = await get(t["id"])
     await refresh(t, "正在把处理过程整理进经验库……")
+    bg.spawn(links.announce_closed(t), f"links_closed_{t['id']}")
     bg.spawn(_archive(t["id"]), f"archive_{t['id']}")  # 整理经验要调模型，不挡着按钮回应
     return True, "已结案"
 
@@ -268,12 +294,14 @@ async def _archive(tid: int) -> None:
     if not t:
         return
     footer = "经验整理失败，处理结果仍保留在工单里"
+    e = None
     try:
         e = await knowledge.archive(t)
         if e:
             footer = f"处理过程已存进经验库 E-{e['id']}，用时 {tu.duration(e.get('duration_seconds'))}"
     except Exception:
         log.exception("#%s 存经验失败", tid)
+    learning.after_archive(t, e)  # 采纳反馈、是否该起草标准做法
     await refresh(await get(tid), footer)
 
 

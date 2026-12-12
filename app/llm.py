@@ -49,6 +49,10 @@ async def close() -> None:
 async def chat(messages: list[dict], tools: list[dict] | None = None, json_mode: bool = False,
                temperature: float = 0.2) -> dict:
     """返回 assistant 消息：{"content": str, "tool_calls": [...]}。"""
+    from . import privacy
+    if privacy.llm_input_enabled():  # 发给模型服务前把号码和敏感词打码
+        messages = [{**m, "content": privacy.mask(m["content"])} if isinstance(m.get("content"), str) else m
+                    for m in messages]
     providers = _providers()
     last: Exception | None = None
     for i, (name, base, key, model) in enumerate(providers):

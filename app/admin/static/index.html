@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>管理者看板 · Collie</title>
+<style>
+  :root {
+    --ink: #1f2329; --ink-2: #646a73; --ink-3: #8f959e; --line: #e4e6ea; --line-2: #eff0f1;
+    --bg: #f5f6f7; --panel: #fff; --hover: #f2f3f5; --red: #d83931; --green: #2e7d32;
+    --s-created: #2a78d6; --s-closed: #eb6834;
+    --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; font: 14px/1.55 var(--font); color: var(--ink); background: var(--bg); }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:focus-visible, a:focus-visible { outline: 2px solid #3370ff; outline-offset: 1px; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .bar { max-width: 1240px; margin: 0 auto; height: 56px; display: flex; align-items: center; gap: 16px; padding: 0 24px; }
+  .bar b { font-size: 16px; }
+  .bar .sub { color: var(--ink-3); font-size: 13px; }
+  .bar .grow { flex: 1; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; background: var(--panel); padding: 4px 12px; font-size: 13px; color: var(--ink-2); }
+  .seg button[aria-pressed="true"] { background: var(--ink); color: #fff; }
+  .who { font-size: 13px; color: var(--ink-2); }
+  .who a { color: var(--ink-3); margin-left: 8px; text-decoration: none; }
+  main { max-width: 1240px; margin: 0 auto; padding: 20px 24px 48px; display: grid; gap: 16px; }
+  .kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .tile .k { font-size: 12px; color: var(--ink-3); }
+  .tile .v { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.3; margin-top: 2px; }
+  .tile .d { font-size: 12px; color: var(--ink-3); }
+  .tile .v.bad { color: var(--red); }
+  .row { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; }
+  .row.half { grid-template-columns: 1fr 1fr; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; min-width: 0; scroll-margin-top: 72px; }
+  section h2 { font-size: 14px; margin: 0 0 12px; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  section h2 small { font-weight: 400; color: var(--ink-3); font-size: 12px; }
+  .empty { color: var(--ink-3); font-size: 13px; padding: 6px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; font-weight: 400; color: var(--ink-3); font-size: 12px; padding: 0 8px 8px 0; border-bottom: 1px solid var(--line); }
+  td { padding: 8px 8px 8px 0; border-bottom: 1px solid var(--line-2); vertical-align: top; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  tr:last-child td { border-bottom: 0; }
+  .tag { font-size: 11px; border-radius: 4px; padding: 0 6px; line-height: 18px; display: inline-block; background: var(--hover); color: var(--ink-2); margin-left: 4px; }
+  .tag.ext { background: #fff1e0; color: #a35a00; }
+  .bad { color: var(--red); }
+  .list { display: grid; gap: 10px; }
+  .item { display: flex; gap: 10px; align-items: flex-start; }
+  .item .main { flex: 1; min-width: 0; }
+  .item .t { font-size: 13px; }
+  .item .s { font-size: 12px; color: var(--ink-3); }
+  .num { font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 13px; white-space: nowrap; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+  .chip { font-size: 11px; border: 1px solid var(--line); border-radius: 10px; padding: 0 7px; color: var(--ink-2); }
+  .std { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  .std + .std { margin-top: 10px; }
+  .std .head { display: flex; gap: 8px; align-items: baseline; }
+  .std .head b { flex: 1; font-size: 13px; }
+  .std ol { margin: 6px 0 0; padding-left: 20px; font-size: 13px; color: var(--ink-2); }
+  .std .actions { display: flex; gap: 8px; margin-top: 10px; }
+  .btn { border: 1px solid #d0d3d6; background: var(--panel); border-radius: 6px; padding: 3px 12px; font-size: 12px; }
+  .btn.primary { background: var(--ink); border-color: var(--ink); color: #fff; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .st-draft { background: #f3ecff; color: #6b3fc9; } .st-approved { background: #e8f5e9; color: var(--green); }
+  /* 趋势图 */
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--ink-2); }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .chart { position: relative; }
+  .chart svg { width: 100%; height: 220px; display: block; }
+  .chart .grid line { stroke: var(--line-2); }
+  .chart .axis text { fill: var(--ink-3); font-size: 11px; }
+  .chart .hit { fill: transparent; }
+  .chart .hit:hover { fill: rgba(31,35,41,.04); }
+  .tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.08); padding: 8px 10px; font-size: 12px; white-space: nowrap; }
+  .tip b { display: block; margin-bottom: 2px; }
+  details { margin-top: 8px; font-size: 12px; color: var(--ink-3); }
+  details table { margin-top: 6px; }
+  .err { background: #fdecea; color: var(--red); border-radius: 8px; padding: 12px 14px; }
+  @media (max-width: 960px) { .kpis { grid-template-columns: repeat(3, 1fr); } .row, .row.half { grid-template-columns: 1fr; } }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <b>管理者看板</b><span class="sub">Collie</span>
+    <span class="grow"></span>
+    <div class="seg" role="group" aria-label="统计周期">
+      <button data-days="7">7 天</button><button data-days="30">30 天</button><button data-days="90">90 天</button>
+    </div>
+    <span class="who" id="who"></span>
+  </div>
+</header>
+<main id="main"><div class="empty">加载中……</div></main>
+<div class="tip" id="tip" hidden></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let days = 30;
+
+async function load() {
+  document.querySelectorAll(".seg button").forEach((b) => b.setAttribute("aria-pressed", +b.dataset.days === days));
+  const r = await fetch(`/admin/api/overview?days=${days}`);
+  if (r.status === 401) { location.href = "/admin/login"; return; }
+  if (!r.ok) { $("#main").innerHTML = `<div class="err">${esc((await r.json().catch(() => ({}))).detail || "加载失败")}</div>`; return; }
+  render(await r.json());
+}
+
+function tile(k, v, d, bad) {
+  return `<div class="tile"><div class="k">${esc(k)}</div><div class="v ${bad ? "bad" : ""}">${esc(v)}</div><div class="d">${esc(d || "")}</div></div>`;
+}
+
+function render(d) {
+  $("#who").innerHTML = `${esc(d.user.name)} · ${d.user.role === "admin" ? "全局管理员" : "群负责人"}<a href="/admin/logout">退出</a>`;
+  const k = d.kpis;
+  const html = [];
+  html.push(`<div class="kpis">
+    ${tile("新建工单", k.created, `最近 ${d.days} 天`)}
+    ${tile("结案", k.closed, `等验收 ${k.waiting}`)}
+    ${tile("处理用时（中位）", k.median_handle, "从确认到处理完")}
+    ${tile("按时完成", k.on_time_rate == null ? "—" : k.on_time_rate + "%", k.on_time === "—" ? "没有带截止时间的结案" : k.on_time + " 张")}
+    ${tile("超时未结", k.overdue, "现在", k.overdue > 0)}
+    ${tile("以前做法被采用", k.reuse_rate == null ? "—" : k.reuse_rate + "%", k.reuse === "—" ? `经验库 ${d.experiences} 条` : `${k.reuse} 张单 · 经验库 ${d.experiences} 条`)}
+  </div>`);
+
+  const v = d.value;
+  html.push(`<section id="value"><h2>Collie 帮了多少忙<small>最近 ${d.days} 天</small></h2><div class="kpis">
+    ${tile("自动识别并确认的单", v.auto_tickets, "群里说一句就建好，不用手填")}
+    ${tile("替你催了", v.reminders + " 次", "到期、超时、等验收的提醒")}
+    ${tile("直接用了以前做法", v.reused + " 张", `其中管用 ${v.reused_worked} 张，少走弯路`)}
+    ${tile("根治单", v.rootfix, "反复出问题后立项")}
+    ${tile("新沉淀", `${v.new_experiences} 条经验`, `标准做法 ${v.new_standards} 份 · 规矩 ${v.new_rules} 条`)}
+    ${tile("查业务数据", v.data_queries + " 次", "用大白话问订单、库存、产量")}
+  </div></section>`);
+
+  html.push(`<div class="row">
+    <section><h2>每周新建和结案<span class="legend"><span><i style="background:var(--s-created)"></i>新建</span><span><i style="background:var(--s-closed)"></i>结案</span></span></h2>
+      <div class="chart" id="chart"></div>
+      <details><summary>看数据表</summary><table><tr><th>周</th><th class="n">新建</th><th class="n">结案</th></tr>
+        ${d.trend.map((w) => `<tr><td>${esc(w.week)} 那周</td><td class="n">${w.created}</td><td class="n">${w.closed}</td></tr>`).join("")}</table></details>
+    </section>
+    <section><h2>待你批准的标准做法<small>同类经验攒够了自动起草</small></h2>${stdList(d.standards.filter((s) => s.status === "draft"), true)}</section>
+  </div>`);
+
+  html.push(`<section><h2>各团队<small>按超时多少排</small></h2>${d.teams.length ? `<table>
+    <tr><th>群</th><th class="n">处理中</th><th class="n">超时</th><th class="n">等验收</th><th class="n">待确认</th><th class="n">新建</th><th class="n">结案</th><th class="n">处理用时中位</th><th class="n" title="自动识别的单里，确认建单的占「确认 + 群里否掉」的比例">识别准确</th></tr>
+    ${d.teams.map((t) => `<tr><td>${esc(t.name)}${t.external ? '<span class="tag ext">外部群</span>' : ""}</td><td class="n">${t.open}</td>
+      <td class="n ${t.overdue ? "bad" : ""}">${t.overdue}</td><td class="n">${t.waiting}</td><td class="n">${t.drafts}</td>
+      <td class="n">${t.created}</td><td class="n">${t.closed}</td><td class="n">${esc(t.median_handle)}</td>
+      <td class="n" title="识别 ${t.recognized}：确认 ${t.confirmed}，否掉 ${t.rejected}，过期 ${t.expired}">${esc(t.precision)}</td></tr>`).join("")}</table>` : `<div class="empty">还没有群。</div>`}</section>`);
+
+  html.push(`<div class="row half">
+    <section id="recurring"><h2>反复出问题的地方<small>同一设备或件号出了两次以上</small></h2>${d.recurring.length ? `<div class="list">${d.recurring.map((g) => `
+      <div class="item"><div class="main"><div class="t">${esc(g.kind)}「${esc(g.label)}」${g.standard ? `<span class="tag">有标准做法 ${esc(g.standard)}</span>` : '<span class="tag">还没有标准做法</span>'}</div>
+      <div class="s">${g.tickets.slice(0, 4).map((t) => `#${t.id} ${esc(t.title)}`).join("　")}</div></div><span class="num">${g.count} 次</span></div>`).join("")}</div>` : `<div class="empty">没有反复出现的问题。</div>`}</section>
+    <section><h2>关键人风险<small>近 90 天同一类问题大多压在一个人身上</small></h2>${d.risks.length ? `<div class="list">${d.risks.map((r) => `
+      <div class="item"><div class="main"><div class="t">${esc(r.kind)}「${esc(r.label)}」</div><div class="s">${r.total} 次里 ${r.count} 次是 ${esc(r.name)} 处理的，建议安排人跟着学</div></div><span class="num">${Math.round(r.count / r.total * 100)}%</span></div>`).join("")}</div>` : `<div class="empty">没有发现明显的关键人依赖。</div>`}</section>
+  </div>`);
+
+  html.push(`<div class="row half">
+    <section id="people"><h2>谁懂什么<small>最近 ${d.days} 天结案最多的人</small></h2>${d.people.length ? `<table>
+      <tr><th>人</th><th class="n">结案</th><th class="n">用时中位</th><th>常处理</th></tr>
+      ${d.people.map((p) => `<tr><td>${esc(p.name)}</td><td class="n">${p.closed}</td><td class="n">${esc(p.median)}</td><td><div class="chips">${p.areas.map((a) => `<span class="chip">${esc(a)}</span>`).join("")}</div></td></tr>`).join("")}</table>` : `<div class="empty">这段时间还没有结案。</div>`}</section>
+    <section><h2>在用的规矩<small>群里定下的，最近的在前</small></h2>${d.decisions.length ? `<div class="list">${d.decisions.map((x) => `
+      <div class="item"><div class="main"><div class="t">D-${x.id} ${esc(x.content)}</div><div class="s">${esc(x.chat)} · ${esc(x.by || "群里")} · ${esc(x.date)}${x.reason ? " · 为什么：" + esc(x.reason) : ""}</div></div>${x.breaches ? `<span class="num bad">没照做 ${x.breaches} 次</span>` : ""}</div>`).join("")}</div>` : `<div class="empty">还没有记下的规矩。</div>`}</section>
+  </div>`);
+
+  html.push(`<div class="row half">
+    <section id="overdue"><h2>超时未结<small>超时最久的在前</small></h2>${d.overdue.length ? `<div class="list">${d.overdue.map((t) => `
+      <div class="item"><div class="main"><div class="t">#${t.id} ${t.priority === "高" ? "【高】" : ""}${esc(t.title)}</div><div class="s">${esc(t.chat)} · ${esc(t.assignee)}</div></div><span class="num bad">超 ${esc(t.late)}</span></div>`).join("")}</div>` : `<div class="empty">没有超时的单。</div>`}</section>
+    <section><h2>已批准的标准做法</h2>${stdList(d.standards.filter((s) => s.status === "approved"), false)}</section>
+  </div>`);
+
+  html.push(`<div class="row half">
+    <section id="collab"><h2>跨团队协作<small>同步到别的群的单</small></h2>${d.collab.pairs.length ? `<table>
+      <tr><th>从</th><th>到</th><th class="n">同步</th><th class="n">还没结</th></tr>
+      ${d.collab.pairs.map((p) => `<tr><td>${esc(p.from)}</td><td>${esc(p.to)}</td><td class="n">${p.count}</td><td class="n">${p.open}</td></tr>`).join("")}</table>
+      <div class="s" style="font-size:12px;color:var(--ink-3);margin-top:8px">跨团队的单处理用时中位 ${esc(d.collab.linked_median)}，其他单 ${esc(d.collab.other_median)}</div>` : `<div class="empty">这段时间没有跨团队的单。</div>`}</section>
+    <section id="mentoring"><h2>带教<small>学的人跟学了几张、自己独立处理了几张</small></h2>${d.mentoring.length ? `<table>
+      <tr><th>学什么</th><th>带的人</th><th>学的人</th><th class="n">跟学</th><th class="n">独立处理</th></tr>
+      ${d.mentoring.map((m) => `<tr><td>${esc(m.topic)}</td><td>${esc(m.mentor)}</td><td>${esc(m.mentee)}<div class="s" style="font-size:11px;color:var(--ink-3)">${esc(m.since)} 开始</div></td><td class="n">${m.followed}</td><td class="n">${m.alone}</td></tr>`).join("")}</table>` : `<div class="empty">还没有安排带教。可以在群里说「让刘洋跟着赵磊学 540T」。</div>`}</section>
+  </div>`);
+
+  $("#main").innerHTML = html.join("");
+  drawChart(d.trend);
+  if (location.hash && !render.jumped) { document.querySelector(location.hash)?.scrollIntoView({ block: "start" }); render.jumped = true; }
+  document.querySelectorAll("[data-decide]").forEach((b) => b.onclick = () => decide(+b.dataset.id, b.dataset.decide === "1", b));
+}
+
+function stdList(list, pending) {
+  if (!list.length) return `<div class="empty">${pending ? "没有等批准的。" : "还没有。"}</div>`;
+  return list.map((s) => `<div class="std"><div class="head"><b>S-${s.id} ${esc(s.title)}</b><span class="tag st-${s.status}">${pending ? "待批准" : "v" + s.version}</span></div>
+    <div class="s" style="font-size:12px;color:var(--ink-3)">${esc(s.chat)} · 来自 ${s.sources} 条经验${s.used ? ` · 已用 ${s.used} 次` : ""}${s.supersedes ? ` · 修订 S-${s.supersedes}` : ""}</div>
+    ${s.applies ? `<div style="font-size:13px;margin-top:6px">${esc(s.applies)}</div>` : ""}
+    <ol>${s.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>
+    ${pending ? `<div class="actions"><button class="btn primary" data-decide="1" data-id="${s.id}">批准</button><button class="btn" data-decide="0" data-id="${s.id}">不采用</button></div>` : ""}</div>`).join("");
+}
+
+async function decide(id, approve, btn) {
+  btn.disabled = true;
+  const r = await fetch(`/admin/api/standards/${id}/decide`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approve }) });
+  if (!r.ok) { alert((await r.json().catch(() => ({}))).detail || "操作失败"); btn.disabled = false; return; }
+  load();
+}
+
+function drawChart(trend) {
+  const box = $("#chart"), W = box.clientWidth || 600, H = 220, P = { l: 28, r: 8, t: 10, b: 24 };
+  const max = Math.max(1, ...trend.flatMap((w) => [w.created, w.closed]));
+  const step = Math.max(1, Math.ceil(max / 4));
+  const top = step * 4;
+  const iw = W - P.l - P.r, ih = H - P.t - P.b, gw = iw / trend.length, bw = Math.min(18, (gw - 14) / 2);
+  const y = (v) => P.t + ih - (v / top) * ih;
+  const bar = (x, v, color) => {
+    if (!v) return "";
+    const h = Math.max(1, ih - (y(v) - P.t)), r = Math.min(4, bw / 2, h);
+    const yy = y(v);
+    return `<path d="M${x},${P.t + ih} V${yy + r} Q${x},${yy} ${x + r},${yy} H${x + bw - r} Q${x + bw},${yy} ${x + bw},${yy + r} V${P.t + ih} Z" fill="${color}"/>`;
+  };
+  let svg = `<g class="grid">${[0, 1, 2, 3, 4].map((i) => `<line x1="${P.l}" x2="${W - P.r}" y1="${y(i * step)}" y2="${y(i * step)}"/>`).join("")}</g>`;
+  svg += `<g class="axis">${[0, 1, 2, 3, 4].map((i) => `<text x="${P.l - 6}" y="${y(i * step) + 4}" text-anchor="end">${i * step}</text>`).join("")}</g>`;
+  trend.forEach((w, i) => {
+    const x0 = P.l + i * gw + (gw - (bw * 2 + 2)) / 2;
+    svg += bar(x0, w.created, "var(--s-created)") + bar(x0 + bw + 2, w.closed, "var(--s-closed)");
+    svg += `<text class="axis" x="${P.l + i * gw + gw / 2}" y="${H - 6}" text-anchor="middle" fill="#8f959e" font-size="11">${w.week}</text>`;
+    svg += `<rect class="hit" x="${P.l + i * gw}" y="${P.t}" width="${gw}" height="${ih}" data-i="${i}"/>`;
+  });
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="最近 8 周每周新建和结案的工单数">${svg}</svg>`;
+  const tip = $("#tip");
+  box.querySelectorAll(".hit").forEach((h) => {
+    h.addEventListener("mousemove", (e) => {
+      const w = trend[+h.dataset.i];
+      tip.innerHTML = `<b>${w.week} 那周</b>新建 ${w.created}　结案 ${w.closed}`;
+      tip.hidden = false;
+      tip.style.left = Math.min(e.clientX + 12, innerWidth - 160) + "px";
+      tip.style.top = e.clientY + window.scrollY + 12 + "px";
+    });
+    h.addEventListener("mouseleave", () => (tip.hidden = true));
+  });
+}
+
+document.querySelectorAll(".seg button").forEach((b) => b.onclick = () => { days = +b.dataset.days; load(); });
+addEventListener("resize", () => load());
+load();
+</script>
+</body>
+</html>

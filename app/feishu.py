@@ -124,6 +124,19 @@ async def reply_card(message_id: str, card: dict) -> str:
     return d.get("message_id", "")
 
 
+async def send_text_to_user(open_id: str, text: str) -> str:
+    """私信（用户要在应用的可用范围里）。"""
+    d = await call("POST", "/open-apis/im/v1/messages", {"receive_id_type": "open_id"},
+                   {"receive_id": open_id, "msg_type": "text", "content": json.dumps({"text": text}, ensure_ascii=False)})
+    return d.get("message_id", "")
+
+
+async def send_card_to_user(open_id: str, card: dict) -> str:
+    d = await call("POST", "/open-apis/im/v1/messages", {"receive_id_type": "open_id"},
+                   {"receive_id": open_id, "msg_type": "interactive", "content": json.dumps(card, ensure_ascii=False)})
+    return d.get("message_id", "")
+
+
 async def patch_card(message_id: str, card: dict) -> None:
     """更新机器人发出的卡片（卡片 config 里要有 update_multi=true，所有人看到的都会变）。"""
     await call("PATCH", f"/open-apis/im/v1/messages/{message_id}", None,
@@ -184,6 +197,24 @@ async def minute_transcript(minute_token: str) -> str:
 async def minute_info(minute_token: str) -> dict:
     d = await call("GET", f"/open-apis/minutes/v1/minutes/{minute_token}", {"user_id_type": "open_id"})
     return d.get("minute") or {}
+
+
+# ---------- 云文档 ----------
+
+async def docx_raw(document_id: str) -> str:
+    d = await call("GET", f"/open-apis/docx/v1/documents/{document_id}/raw_content")
+    return d.get("content") or ""
+
+
+async def docx_meta(document_id: str) -> dict:
+    d = await call("GET", f"/open-apis/docx/v1/documents/{document_id}")
+    return d.get("document") or {}
+
+
+async def wiki_node(token: str) -> dict:
+    """知识库链接里的 token 换成实际文档：{obj_token, obj_type, title}。"""
+    d = await call("GET", "/open-apis/wiki/v2/spaces/get_node", {"token": token})
+    return d.get("node") or {}
 
 
 # ---------- 群 ----------

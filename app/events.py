@@ -12,7 +12,7 @@ import threading
 from concurrent.futures import TimeoutError as FutureTimeout
 
 import lark_oapi as lark
-from lark_oapi.api.im.v1 import P2ImChatMemberBotAddedV1, P2ImMessageReceiveV1
+from lark_oapi.api.im.v1 import P2ImChatMemberBotAddedV1, P2ImChatMemberUserAddedV1, P2ImMessageReceiveV1
 from lark_oapi.event.callback.model.p2_card_action_trigger import (
     CallBackCard, CallBackToast, P2CardActionTrigger, P2CardActionTriggerResponse)
 
@@ -179,6 +179,8 @@ async def on_message(ev: dict) -> None:
         if await minutes.handle(chat_id, message_id, text, sender_open_id):  # 妙记链接：整理会上的待办
             await db.execute("UPDATE messages SET processed=1 WHERE id=?", (rid,))
             return
+        from . import docs
+        await docs.handle(chat_id, message_id, text, sender_open_id)  # 文档链接：读进来建索引（消息照常识别）
 
     if mentions_bot or chat_type == "p2p":
         row = await db.fetchone("SELECT * FROM messages WHERE id=?", (rid,))
@@ -198,9 +200,50 @@ async def on_bot_added(ev: dict) -> None:
         log.warning("发欢迎卡片失败：%s", e)
 
 
-async def on_card_action(value: dict, operator: str) -> tuple[str, str, dict | None]:
+async def on_card_action(value: dict, operator: str, chat_id: str = "") -> tuple[str, str, dict | None]:
     """返回（提示文字, 提示类型 success/info/error, 新卡片或 None）。"""
+    from . import decisions, learning, links
+
     action = value.get("a")
+    try:
+        if action in ("std_ok", "std_no"):
+            ok, msg = await learning.decide_standard(int(value.get("s") or 0), operator, action == "std_ok")
+            return msg, "success" if ok else "error", None
+        if action == "dec_undo":
+            ok, msg = await decisions.end(int(value.get("d") or 0), operator, "revoked")
+            return msg, "success" if ok else "error", None
+        if action == "rootfix":
+            ok, msg = await learning.create_rootfix(int(value.get("t") or 0), operator)
+            return msg, "success" if ok else "error", None
+        if action == "ack":
+            who = await people.name_of(operator, chat_id)
+            return "好的", "success", cards.plain_card(f"<font color='grey'>反复出问题的提醒，{who} 已知悉</font>")
+        if action == "unlink":
+            ok, msg = await links.unlink(int(value.get("t") or 0), chat_id, operator)
+            return msg, "success" if ok else "error", None
+        if action in ("dec_keep", "dec_stop"):
+            from . import review
+            did = int(value.get("d") or 0)
+            if action == "dec_keep":
+                ok, msg = await review.keep_rule(did, operator)
+                card = cards.plain_card(f"<font color='grey'>D-{did} 确认继续执行（{await people.name_of(operator, chat_id)}）</font>") if ok else None
+                return msg, "success" if ok else "error", card
+            ok, msg = await decisions.end(did, operator, "stopped")
+            card = cards.plain_card(f"<font color='grey'>D-{did} 已停用（{await people.name_of(operator, chat_id)}）</font>") if ok else None
+            return msg, "success" if ok else "error", card
+        if action in ("std_revise", "std_keep"):
+            from . import review
+            sid = int(value.get("s") or 0)
+            if action == "std_keep":
+                return "好的，先不改", "success", cards.plain_card(f"<font color='grey'>S-{sid} 暂不修订</font>")
+            ok, msg = await review.revise_standard(sid, operator)
+            return msg, "success" if ok else "error", None
+        if action == "watch_ticket":
+            from . import datasources
+            ok, msg = await datasources.ticket_from_alert(str(value.get("w") or ""), chat_id, operator)
+            return msg, "success" if ok else "error", None
+    except ValueError:
+        return "按钮数据不对", "error", None
     try:
         tid = int(value.get("t") or 0)
     except ValueError:
@@ -263,10 +306,18 @@ def _h_bot_added(data: P2ImChatMemberBotAddedV1) -> None:
     _submit(on_bot_added(ev))
 
 
-async def _card_action_late_aware(value: dict, operator: str, message_id: str,
+def _h_user_added(data: P2ImChatMemberUserAddedV1) -> None:
+    ev = _to_dict(data).get("event") or {}
+    users = [{"open_id": (u.get("user_id") or {}).get("open_id", ""), "name": u.get("name", "")}
+             for u in ev.get("users") or []]
+    from . import onboarding
+    _submit(onboarding.welcome(ev.get("chat_id") or "", users))
+
+
+async def _card_action_late_aware(value: dict, operator: str, message_id: str, chat_id: str,
                                   timed_out: threading.Event) -> tuple[str, str, dict | None]:
     """按钮处理超过等待时间时，提示已经回过「处理中」；如果最后是失败，在卡片下面补一句原因。"""
-    text, kind, card = await on_card_action(value, operator)
+    text, kind, card = await on_card_action(value, operator, chat_id)
     if timed_out.is_set() and kind == "error" and message_id:
         try:
             await feishu.reply_text(message_id, f"{feishu.at(operator)} {text}")
@@ -285,8 +336,9 @@ def _h_card(data: P2CardActionTrigger) -> P2CardActionTriggerResponse:
             value = {}
     operator = (ev.get("operator") or {}).get("open_id") or ""
     message_id = (ev.get("context") or {}).get("open_message_id") or ""
+    chat_id = (ev.get("context") or {}).get("open_chat_id") or ""
     timed_out = threading.Event()
-    fut = _submit(_card_action_late_aware(value, operator, message_id, timed_out))
+    fut = _submit(_card_action_late_aware(value, operator, message_id, chat_id, timed_out))
     resp = P2CardActionTriggerResponse()
     try:
         text, kind, card = fut.result(timeout=CARD_WAIT)
@@ -320,6 +372,7 @@ def start_ws(loop: asyncio.AbstractEventLoop, bot_open_id: str, on_dead) -> thre
             handler = (lark.EventDispatcherHandler.builder("", "")
                        .register_p2_im_message_receive_v1(_h_message)
                        .register_p2_im_chat_member_bot_added_v1(_h_bot_added)
+                       .register_p2_im_chat_member_user_added_v1(_h_user_added)
                        .register_p2_card_action_trigger(_h_card)
                        .build())
             cli = lark.ws.Client(s.feishu_app_id, s.feishu_app_secret, event_handler=handler,

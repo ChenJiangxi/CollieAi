@@ -1,0 +1,65 @@
+"""本地演示模式：不连飞书，用网页模拟几个工作群。
+
+  LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim          # 打开 http://127.0.0.1:8791/sim，看板在 /admin
+  secret exec DEEPSEEK_API_KEY -- .venv/bin/python -m app.sim --reset  # 清空演示数据重来
+
+模型照常调用（识别工单、整理经验要用）；数据存在 data/sim.db，和正式库分开。
+"""
+
+import asyncio
+import logging
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+os.environ.setdefault("DB_PATH", str(ROOT / "data" / "sim.db"))
+os.environ.setdefault("HTTP_PORT", "8791")
+os.environ.setdefault("EXTRACT_QUIET_SECONDS", "4")  # 演示时不用等 20 秒
+os.environ.setdefault("EXTRACT_MAX_WAIT_SECONDS", "15")
+os.environ.setdefault("SIM_MODE", "1")  # 管理者看板不走飞书登录，选人登录
+os.environ.setdefault("ADMIN_OPEN_IDS", "ou_sim_chen")  # 演示里陈静（生产计划）是全局管理员
+os.environ.setdefault("DATASOURCES_FILE", str(ROOT / "data" / "sim_datasources.json"))  # 模拟 MES 的只读查询
+
+from .. import db, events, llm, worker  # noqa: E402  环境变量要先于配置读取
+from ..config import get_settings  # noqa: E402
+from ..webhook import app  # noqa: E402
+from . import backend, seed, web  # noqa: E402
+
+
+async def amain() -> None:
+    import uvicorn
+
+    s = get_settings()
+    if not s.llm_api_key:
+        sys.exit("缺少模型密钥：设置 LLM_API_KEY（或 DEEPSEEK_API_KEY）后再运行")
+    if "--reset" in sys.argv:
+        for suffix in ("", "-wal", "-shm"):
+            Path(s.db_path + suffix).unlink(missing_ok=True)
+        (ROOT / "data" / "sim_mes.db").unlink(missing_ok=True)
+    await db.connect()
+    await backend.init()
+    backend.install()
+    events.BOT_OPEN_ID = backend.BOT_OPEN_ID
+    events.MAIN_LOOP = asyncio.get_running_loop()
+    seed.prepare_files()
+    await seed.run()
+    app.include_router(web.router)
+    worker_task = asyncio.create_task(worker.loop(), name="worker")
+    logging.info("演示页面：http://%s:%s/sim", s.http_host, s.http_port)
+    server = uvicorn.Server(uvicorn.Config(app, host=s.http_host, port=s.http_port, log_level="warning"))
+    try:
+        await server.serve()
+    finally:
+        worker_task.cancel()
+        await llm.close()
+        await db.close()
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    asyncio.run(amain())
+
+
+if __name__ == "__main__":
+    main()
