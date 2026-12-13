@@ -170,7 +170,8 @@ async def _describe(e: dict, names: dict, chat_names: dict) -> str:
         before, after = d.get("before") or {}, d.get("after") or {}
         parts = [f"{tickets.LABELS.get(k, k)}：{await _value(k, before.get(k), names)} → {await _value(k, v, names)}"
                  for k, v in after.items()]
-        return "改了" + "；".join(parts) + (f"。依据：{d['reason']}" if d.get("reason") else "")
+        why = d.get("quote") or d.get("reason")  # 优先群里的原话
+        return "改了" + "；".join(parts) + (f"。依据：{why}" if why else "")
     if kind == "note":
         return f"进展：{d.get('text', '')}"
     if kind == "drop":

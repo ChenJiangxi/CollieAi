@@ -103,6 +103,7 @@ class Ctx:
         self.chat_type = chat_type
         self.asker = asker
         self.mentions = mentions  # 名字 -> open_id（这条消息里 @ 到的人，不含机器人）
+        self.text = ""  # 提问原话：改单时写进「工单更新」卡片的更新依据
         self.visible: list[str] | None = []  # 能看哪些群的工单；None 表示全部（全局管理员）
 
     async def load(self) -> "Ctx":
@@ -242,7 +243,8 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             changes["due_at"] = due
         if args.get("priority"):
             changes["priority"] = args["priority"]
-        eid = await tickets.update(tid, changes, ctx.asker, notify=True) if changes else None
+        quote = f"{await people.name_of(ctx.asker, ctx.chat_id)}：{ctx.text[:120]}" if ctx.text else ""
+        eid = await tickets.update(tid, changes, ctx.asker, notify=True, quote=quote) if changes else None
         if args.get("note"):
             await tickets.add_note(tid, str(args["note"]), ctx.asker)
         return {"ok": True, "改动": bool(eid) or bool(args.get("note"))}
@@ -491,6 +493,7 @@ async def handle(message: dict, mentions: dict[str, str]) -> None:
     """message 是 messages 表里的一行。"""
     chat_id, chat_type, asker = message["chat_id"], message["chat_type"], message["sender_open_id"]
     ctx = await Ctx(chat_id, chat_type, asker, mentions).load()
+    ctx.text = (message.get("text") or "").strip()
     chat = await people.ensure_chat(chat_id) if chat_type != "p2p" else None
     s = people.settings_of(chat)
     members = ""

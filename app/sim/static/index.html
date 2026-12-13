@@ -72,6 +72,7 @@
   .card-b.solo { padding-top: 10px; }
   .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; }
   .note { font-size: 12px; color: var(--ink-3); }
+  .card-b hr { border: 0; border-top: 1px solid var(--line); margin: 2px 0; width: 100%; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
   .cbtn { border: 1px solid #d0d3d6; background: var(--panel); border-radius: 6px; padding: 4px 14px; font-size: 13px; }
   .cbtn:hover { background: var(--hover); }
@@ -248,6 +249,8 @@ function renderCard(card, messageId) {
       b.appendChild(f);
     } else if (e.tag === "div") {
       const d = document.createElement("div"); d.innerHTML = md(e.text?.content); b.appendChild(d);
+    } else if (e.tag === "hr") {
+      b.appendChild(document.createElement("hr"));
     } else if (e.tag === "note") {
       const n = document.createElement("div"); n.className = "note";
       n.textContent = (e.elements || []).map((x) => x.content).join(" "); b.appendChild(n);

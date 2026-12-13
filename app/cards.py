@@ -102,8 +102,56 @@ def ticket_card(t: dict, footer: str = "") -> dict:
     return _card(f"{label} · #{tid} {t['title']}", template, els)
 
 
+CHANGE_KINDS = {"assignee_open_id": "负责人变更", "due_at": "截止调整", "priority": "级别调整"}
+OTHER_LABELS = {"title": "标题", "detail": "描述", "equipment": "设备", "part": "件号", "process": "工序",
+                "category": "类别"}
+
+
+def update_card(t: dict, before: dict, after: dict, quote: str, footer: str, event_id: int | None,
+                undone_by: str = "") -> dict:
+    """工单更新：改了负责人、截止、级别以后发的分栏卡片，带撤销按钮。
+    before / after 是这次改动前后的字段；quote 是更新依据（群里的原话）；undone_by 非空表示已撤销。"""
+    kinds = [CHANGE_KINDS[k] for k in CHANGE_KINDS if k in after]
+    kinds += [f"{OTHER_LABELS[k]}更新" for k in OTHER_LABELS if k in after]
+    if "assignee_open_id" in after:
+        old = before.get("assignee_open_id") or ""
+        owner = f"{card_at(old) if old else '未定'} → {card_at(after['assignee_open_id'])}"
+    else:
+        owner = card_at(t.get("assignee_open_id") or "")
+    if "due_at" in after:
+        due = f"{tu.fmt(before.get('due_at'))} → **{tu.fmt(after['due_at'])}**"
+    else:
+        due = _due_text(t)
+    fields = [_field("变更类型", "\n".join(kinds) or "—"), _field("负责人", owner), _field("完成节点", due)]
+    if "priority" in after:
+        fields.append(_field("级别", f"{before.get('priority') or '中'} → **{after['priority']}**"))
+    else:
+        fields.append(_field("级别", t.get("priority") or "中"))
+    els: list[dict] = [{"tag": "div", "fields": fields}]
+    others = []
+    for k, label in OTHER_LABELS.items():
+        if k not in after:
+            continue
+        if k == "detail":
+            others.append("描述已更新")
+        else:
+            others.append(f"{label}：{before.get(k) or '空'} → {after[k] or '空'}")
+    if others:
+        els.append(_md("\n".join(others)))
+    if quote:
+        els.append(_md(f"**更新依据**\n<font color='grey'>「{quote[:200]}」</font>"))
+    els.append({"tag": "hr"})
+    if undone_by:
+        els.append(_note(f"{undone_by} 撤销了这次改动，工单已恢复原样"))
+    elif event_id:
+        els.append({"tag": "action", "actions": [_button("撤销", {"a": "undo", "t": t["id"], "e": event_id})]})
+    els.append(_note(footer))
+    title = f"{'已撤销 · ' if undone_by else ''}工单更新 · #{t['id']} {t['title']}"
+    return _card(title, "grey" if undone_by else "wathet", els)
+
+
 def notice_card(text: str, ticket_id: int, event_id: int | None) -> dict:
-    """自动改了负责人、截止时间之后发的说明，带撤销按钮。"""
+    """一段说明，带撤销按钮。"""
     els = [_md(text)]
     if event_id:
         els.append({"tag": "action", "actions": [_button("撤销", {"a": "undo", "t": ticket_id, "e": event_id})]})

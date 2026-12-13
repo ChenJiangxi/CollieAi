@@ -271,9 +271,12 @@ async def on_card_action(value: dict, operator: str, chat_id: str = "") -> tuple
     elif action == "reject":
         ok, msg = await tickets.reject(tid, operator)
     elif action == "undo":
-        ok, msg = await tickets.undo(int(value.get("e") or 0), operator)
+        eid = int(value.get("e") or 0)
+        ok, msg = await tickets.undo(eid, operator)
         if ok:
-            return msg, "success", cards.plain_card(f"<font color='grey'>#{tid} 这次改动已撤销</font>")
+            t = await tickets.get(tid) or {}
+            card = await tickets.update_card_for(eid, await tickets.actor_name(operator, t.get("chat_id", "")))
+            return msg, "success", card or cards.plain_card(f"<font color='grey'>#{tid} 这次改动已撤销</font>")
         return msg, "error", None
     else:
         return "不认识的按钮", "error", None

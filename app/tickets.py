@@ -8,6 +8,7 @@ import logging
 
 from . import bg, bitable, cards, db, entities, feishu, knowledge, learning, links, people, roles
 from . import timeutil as tu
+from .config import get_settings
 
 log = logging.getLogger(__name__)
 
@@ -136,8 +137,32 @@ async def _add_similar(tid: int) -> None:
         await mentoring.attach(t)
 
 
-async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", notify: bool = True) -> int | None:
-    """改字段。返回事件号（可以撤销），没改动返回 None。"""
+async def _update_footer(actor: str, chat_id: str) -> str:
+    bot = get_settings().bot_name
+    if actor == "bot":
+        return f"{bot} · 已读群聊 · 自动更新工单"
+    if actor == "bitable":
+        return f"{bot} · 多维表有改动 · 同步更新工单"
+    return f"{bot} · 按 {await actor_name(actor, chat_id)} 的指令更新工单"
+
+
+async def update_card_for(event_id: int, undone_by: str = "") -> dict | None:
+    """按一条 update 事件重新画「工单更新」卡片（撤销后把原卡片改成已撤销）。"""
+    ev = await db.fetchone("SELECT * FROM ticket_events WHERE id=?", (event_id,))
+    if not ev or ev["kind"] != "update":
+        return None
+    t = await get(ev["ticket_id"])
+    if not t:
+        return None
+    d = json.loads(ev["detail"] or "{}")
+    return cards.update_card(t, d.get("before") or {}, d.get("after") or {}, d.get("quote") or d.get("reason") or "",
+                             await _update_footer(ev["actor"], t["chat_id"]), event_id, undone_by)
+
+
+async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", notify: bool = True,
+                 quote: str = "") -> int | None:
+    """改字段。返回事件号（可以撤销），没改动返回 None。
+    reason 是模型或调用方写的依据，quote 是群里的原话（「孙浩：……」），卡片上优先引原话。"""
     t = await get(tid)
     if not t or t["status"] not in ACTIVE:
         return None
@@ -151,21 +176,12 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
     sets = ", ".join(f"{k}=?" for k in changes)
     extra = ", remind_state=0" if "due_at" in changes else ""
     await db.execute(f"UPDATE tickets SET {sets}{extra}, updated_at=? WHERE id=?", [*changes.values(), tu.now(), tid])
-    eid = await log_event(tid, actor, "update", {"before": before, "after": changes, "reason": reason})
+    eid = await log_event(tid, actor, "update", {"before": before, "after": changes, "reason": reason,
+                                                 "quote": quote})
     t = await get(tid)
     await refresh(t)
     if notify and t["status"] != "draft":
-        parts = []
-        if "assignee_open_id" in changes:
-            parts.append(f"负责人改为 {feishu.card_at(changes['assignee_open_id'])}")
-        if "due_at" in changes:
-            parts.append(f"截止改为 {tu.fmt(changes['due_at'])}")
-        for k in changes:
-            if k not in ("assignee_open_id", "due_at"):
-                parts.append(f"{LABELS.get(k, k)}已更新")
-        why = f"\n<font color='grey'>依据：{reason}</font>" if reason else ""
-        who = "" if actor == "bot" else f"（{await actor_name(actor, t['chat_id'])}）"
-        notice = cards.notice_card(f"**#{tid}** {'；'.join(parts)}{who}{why}", tid, eid)
+        notice = cards.update_card(t, before, changes, quote or reason, await _update_footer(actor, t["chat_id"]), eid)
         try:
             if t.get("card_message_id"):
                 await feishu.reply_card(t["card_message_id"], notice)

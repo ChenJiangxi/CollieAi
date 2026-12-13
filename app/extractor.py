@@ -57,7 +57,8 @@ def _ticket_line(t: dict, code_of: dict) -> str:
     def person(oid: str) -> str:
         return code_of.get(oid, "未定") if oid else "未定"
     return (f"#{t['id']} [{STATUS[t['status']][0]}] {t['title']}｜负责人 {person(t['assignee_open_id'])}"
-            f"｜截止 {tu.fmt_model(t.get('due_at'))}｜提出 {person(t['reporter_open_id'])}"
+            f"｜截止 {tu.fmt_model(t.get('due_at'))}｜级别 {t.get('priority') or '中'}"
+            f"｜提出 {person(t['reporter_open_id'])}"
             + (f"｜处理结果 {t['result'][:60]}" if t.get("result") else ""))
 
 
@@ -211,6 +212,19 @@ def _msg_refs(a: dict, by_code: dict) -> list[dict]:
     return out
 
 
+async def _quote(refs: list[dict], new_ids: set, chat_id: str) -> str:
+    """更新依据：引群里的原话（优先新消息，最多两条），没有就让卡片用模型写的 reason。"""
+    picked = [m for m in refs if m["id"] in new_ids] or refs
+    parts = []
+    for m in picked[-2:]:
+        text = (m["text"] or "").strip()
+        if not text:
+            continue
+        who = await people.name_of(m["sender_open_id"], chat_id) if m["sender_type"] == "user" else "其他机器人"
+        parts.append(f"{who}：{text[:120]}")
+    return "　".join(parts)
+
+
 def _tid(a: dict) -> int | None:
     try:
         return int(str(a.get("ticket", "")).lstrip("#"))
@@ -308,8 +322,11 @@ async def _apply(cx: dict, a: dict) -> None:
         due = tu.parse(a.get("due"))
         if due:
             changes["due_at"] = due
+        if a.get("priority") in ("高", "中", "低"):
+            changes["priority"] = a["priority"]
         if changes:
-            await tickets.update(tid, changes, "bot", str(a.get("reason") or ""), notify=t["status"] != "draft")
+            await tickets.update(tid, changes, "bot", str(a.get("reason") or ""), notify=t["status"] != "draft",
+                                 quote=await _quote(refs, cx["new_ids"], chat_id))
         if a.get("note") and (not refs or any(m["id"] in cx["new_ids"] for m in refs)):
             await tickets.add_note(tid, str(a["note"]))  # 只依据旧消息的进展已经记过，模型常会重复写
         await _notify(cx, tid, a)
