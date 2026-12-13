@@ -9,7 +9,7 @@ import sys
 
 import uvicorn
 
-from . import bitable, db, events, feishu, llm, preflight, worker
+from . import bitable, db, events, feishu, llm, preflight, roles, worker
 from .config import get_settings
 from .webhook import app
 
@@ -35,6 +35,7 @@ async def amain() -> None:
     for w in warns:
         logging.warning("配置提醒：%s", w)
     await db.connect()
+    await roles.migrate()  # 旧群设置里的负责人、验收人迁成角色（只在第一次有事做）
     try:
         bot = await feishu.bot_info()
     except feishu.FeishuError as e:

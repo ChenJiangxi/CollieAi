@@ -9,7 +9,7 @@ import json
 import logging
 from collections import defaultdict
 
-from . import cards, db, feishu, llm, people
+from . import cards, db, feishu, llm, people, roles
 from . import timeutil as tu
 from .config import get_settings
 
@@ -89,7 +89,7 @@ async def managers_due() -> None:
     for c in await db.fetchall("SELECT * FROM chats"):
         if c.get("owner_open_id"):
             managers.add(c["owner_open_id"])
-        managers.update(people.settings_of(c).get("supervisors") or [])
+    managers.update(await roles.anyone_with(*roles.MANAGER_ROLES))
     for oid in list(managers)[:100]:
         try:
             await send_manager_digest(oid)

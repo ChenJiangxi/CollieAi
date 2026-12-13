@@ -6,7 +6,7 @@ import logging
 import re
 import time
 
-from . import bg, db, decisions, links, llm, people, prompts, tickets, usage
+from . import bg, db, decisions, links, llm, people, prompts, roles, tickets, usage
 from . import timeutil as tu
 from .cards import STATUS
 from .config import get_settings
@@ -115,8 +115,10 @@ async def run(chat_id: str) -> None:
     code_of = {oid: f"P{i + 1}" for i, oid in enumerate(involved)}
     oid_of = {v: k for k, v in code_of.items()}
     member_lines = []
+    role_of = await roles.by_person(chat_id)  # 「P3 王强（质量、验收人）」：派单时能按角色找人
     for oid in involved:
-        member_lines.append(f"{code_of[oid]} {await people.name_of(oid, chat_id)}")
+        tag = f"（{'、'.join(role_of[oid])}）" if role_of.get(oid) else ""
+        member_lines.append(f"{code_of[oid]} {await people.name_of(oid, chat_id)}{tag}")
 
     msg_code = {m["message_id"]: f"m{i + 1}" for i, m in enumerate(msgs)}
     by_code = {f"m{i + 1}": m for i, m in enumerate(msgs)}

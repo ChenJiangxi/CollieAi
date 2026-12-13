@@ -4,7 +4,7 @@
 import logging
 from collections import defaultdict
 
-from . import cards, db, decisions, feishu, people
+from . import cards, db, decisions, feishu, people, roles
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +31,8 @@ async def card_for(chat_id: str, name: str) -> dict:
         contacts.append(f"{await people.name_of(oid, chat_id)}：{top}")
     open_count = await db.fetchone("SELECT COUNT(*) AS n FROM tickets WHERE chat_id=? AND status='open'", (chat_id,))
     return cards.onboarding_card(name, (chat or {}).get("name") or "本群", s.get("role") or "", rules,
-                                 [f"S-{x['id']} {x['title']}" for x in stds], contacts, (open_count or {}).get("n", 0))
+                                 [f"S-{x['id']} {x['title']}" for x in stds], contacts, (open_count or {}).get("n", 0),
+                                 await roles.describe(chat_id))
 
 
 async def welcome(chat_id: str, users: list[dict]) -> None:

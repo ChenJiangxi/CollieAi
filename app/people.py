@@ -1,10 +1,10 @@
-"""群和群成员：名字缓存、群设置、谁有管理权限。"""
+"""群和群成员：名字缓存、群设置、谁有管理权限（角色见 roles.py）。"""
 
 import asyncio
 import json
 import logging
 
-from . import db, feishu
+from . import db, feishu, roles
 from . import timeutil as tu
 from .config import get_settings
 
@@ -15,8 +15,6 @@ _locks: dict[str, asyncio.Lock] = {}
 
 DEFAULT_SETTINGS = {
     "role": "",            # 这个群是做什么的，给模型看（同一套记忆，不同群不同说明）
-    "supervisors": [],     # 超时找谁（open_id）；为空时找群主
-    "acceptors": [],       # 除了提出人，还有谁能验收（比如质量）
     "report_time": "",     # 日报时间 HH:MM；为空用全局 DAILY_REPORT_TIME；"off" 不发
     "auto_extract": True,  # 是否从群聊里自动识别工单
     # 经验库共享范围：shared 和其他共享群互通；private 只看本群自己的经验，本群经验也不给别的群看。
@@ -130,7 +128,7 @@ async def can_see_chat(open_id: str, chat_id: str) -> bool:
 
 
 async def is_manager(chat_id: str, open_id: str) -> bool:
-    """全局管理员、群主、本群负责人。"""
+    """全局管理员、群主，本群或全厂的负责人、主管、厂长。"""
     if not open_id:
         return False
     if open_id in get_settings().admin_open_ids:
@@ -138,12 +136,13 @@ async def is_manager(chat_id: str, open_id: str) -> bool:
     chat = await ensure_chat(chat_id)
     if chat and chat.get("owner_open_id") == open_id:
         return True
-    return open_id in settings_of(chat).get("supervisors", [])
+    return await roles.has(chat_id, open_id, *roles.MANAGER_ROLES)
 
 
 async def escalation_targets(chat_id: str) -> list[str]:
+    """超时找谁：本群负责人，本群没设找全厂负责人，再没有找群主。"""
+    targets = await roles.holders(chat_id, "负责人")
+    if targets:
+        return targets
     chat = await ensure_chat(chat_id)
-    s = settings_of(chat)
-    if s.get("supervisors"):
-        return list(s["supervisors"])
     return [chat["owner_open_id"]] if chat and chat.get("owner_open_id") else []

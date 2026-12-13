@@ -2,7 +2,7 @@
 
 import json
 
-from .. import db, people
+from .. import db, people, roles
 from .. import timeutil as tu
 
 STAMPING = "oc_sim_stamping"
@@ -20,19 +20,33 @@ PEOPLE = {
     "ou_sim_sun": ("孙浩", "物料"),
     "ou_sim_wu": ("吴经理", "供应商"),
     "ou_sim_xiaowang": ("小王", "新进操作工"),
+    "ou_sim_he": ("何振华", "生产主管"),
 }
 
 CHATS = [
     (STAMPING, "冲压 B 线夜班群", "ou_sim_zhang", 0,
-     ["ou_sim_zhang", "ou_sim_liu", "ou_sim_li", "ou_sim_wang", "ou_sim_zhao", "ou_sim_xiaowang"],
-     {"role": "冲压车间 B 线夜班协同：开裂、起皱等质量问题，模具和设备异常都在这里说", "acceptors": ["ou_sim_wang"],
-      "shifts": ["08:00", "20:00"]}),
+     ["ou_sim_zhang", "ou_sim_liu", "ou_sim_li", "ou_sim_wang", "ou_sim_zhao", "ou_sim_xiaowang", "ou_sim_he"],
+     {"role": "冲压车间 B 线夜班协同：开裂、起皱等质量问题，模具和设备异常都在这里说", "shifts": ["08:00", "20:00"]}),
     (ASSEMBLY, "总装生产协同群", "ou_sim_chen", 0,
-     ["ou_sim_chen", "ou_sim_zhou", "ou_sim_zhao", "ou_sim_sun", "ou_sim_wang"],
+     ["ou_sim_chen", "ou_sim_zhou", "ou_sim_zhao", "ou_sim_sun", "ou_sim_wang", "ou_sim_he"],
      {"role": "总装车间生产协同：工位异常、备件、换型排产"}),
     (SUPPLIER, "螺栓供应商对接群（外部）", "ou_sim_sun", 1,
      ["ou_sim_sun", "ou_sim_wu", "ou_sim_chen"],
      {"role": "和外部螺栓供应商对接交货和来料质量"}),
+]
+
+# 角色：(群, 角色, 人)；群写 "*" 是全厂通用（质量、设备各群都找同一个人，群里自己设了就用群里的）
+ROLES = [
+    (STAMPING, "班长", "ou_sim_zhang"),
+    (STAMPING, "验收人", "ou_sim_wang"),
+    (STAMPING, "主管", "ou_sim_he"),
+    (ASSEMBLY, "班长", "ou_sim_zhou"),
+    (ASSEMBLY, "主管", "ou_sim_he"),
+    (ASSEMBLY, "计划", "ou_sim_chen"),
+    (ASSEMBLY, "物料", "ou_sim_sun"),
+    (SUPPLIER, "物料", "ou_sim_sun"),
+    (roles.GLOBAL, "质量", "ou_sim_wang"),
+    (roles.GLOBAL, "设备", "ou_sim_zhao"),
 ]
 
 # 以前的处理经验（演示「以前类似的」）
@@ -78,6 +92,12 @@ SCRIPTS = [
         ("ou_sim_zhang", "@Collie 氮气弹簧多久要检查一次"),
         ("ou_sim_liu", "B2312 那批料没抽检，先上了 20 件"),
         ("ou_sim_xiaowang", "@Collie 我是新来的，这个群要注意什么"),
+    ]},
+    {"title": "冲压：分工和角色", "chat_id": STAMPING, "lines": [
+        ("ou_sim_zhang", "@Collie 本群谁负责什么"),
+        ("ou_sim_zhang", "@Collie 李明是本群的模具"),
+        ("ou_sim_zhang", "@Collie 超时找何振华"),
+        ("ou_sim_liu", "@Collie 我是质量"),
     ]},
     {"title": "总装：问业务数据", "chat_id": ASSEMBLY, "lines": [
         ("ou_sim_chen", "@Collie 这周哪些订单有交付风险"),
@@ -219,6 +239,8 @@ async def run() -> None:
                              (chat_id, oid, n, title))
         await people.ensure_chat(chat_id, force=True)
         await people.update_settings(chat_id, settings)
+    for chat_id, role, oid in ROLES:
+        await roles.assign(chat_id, role, oid, "seed")
     now = tu.now()
     for (chat_id, title, symptom, cause, action, equipment, part, process, keywords, ago, spent, handler) in EXPERIENCES:
         eid = await db.execute(

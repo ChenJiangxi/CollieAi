@@ -5,7 +5,7 @@ import logging
 import re
 
 from . import (bitable, datasources, db, decisions, digest, docs, entities, expertise, feishu, handover, knowledge, learning,
-               links, llm, mentoring, onboarding, people, prompts, report, tickets)
+               links, llm, mentoring, onboarding, people, prompts, report, roles, tickets)
 from . import timeutil as tu
 from .cards import STATUS
 from .config import get_settings
@@ -75,10 +75,17 @@ TOOLS = [
     _fn("stats", "统计本群最近几天的工单：新建、结案、平均处理用时、超时率、反复出现的问题", {
         "days": {"type": "integer", "description": "统计最近几天，默认 7"}}),
     _fn("whoami", "查提问人的飞书 open_id、本群 chat_id 和权限（配置管理员、接告警时要用）", {}),
-    _fn("update_chat_settings", "改本群设置（需要群主、群负责人或管理员）", {
+    _fn("roles", "查角色：本群谁是负责人、验收人、班长、质量等；或者某人担任什么角色", {
+        "person": {"type": "string", "description": "人名：看这个人担任什么；不填就列出本群全部角色"}}),
+    _fn("set_role", "设置或去掉某人在群里的角色（不是工单的负责人，改工单负责人用 update_ticket），比如「王强是本群的质量」「超时找张三」（负责人）「验收人 @李四」「去掉李明的验收人」"
+        "「何振华是全厂的主管」。负责人：超时找他们、能改群设置；验收人：提出人之外能验收的人；主管、厂长也有管理权限",
+        {"person": PERSON,
+         "role": {"type": "string", "description": "角色名。内置：" + "、".join(roles.BUILTIN) + "；也可以自定义"},
+         "remove": {"type": "boolean", "description": "true 表示去掉这个角色"},
+         "scope": {"type": "string", "enum": ["chat", "global"], "description": "chat 本群（默认）；global 全厂所有群通用（只有全局管理员能设）"}},
+        ["person", "role"]),
+    _fn("update_chat_settings", "改本群设置（需要群主、群负责人或管理员）。负责人、验收人这些用 set_role 设", {
         "role": {"type": "string", "description": "这个群是做什么的，比如「冲压车间夜班协同群」"},
-        "supervisors": {"type": "array", "items": {"type": "string"}, "description": "群负责人名单（超时提醒找他们）"},
-        "acceptors": {"type": "array", "items": {"type": "string"}, "description": "验收人名单"},
         "report_time": {"type": "string", "description": "日报时间 HH:MM，off 表示不发"},
         "auto_extract": {"type": "boolean", "description": "是否从群聊里自动识别工单"},
         "shifts": {"type": "array", "items": {"type": "string"}, "description": "交班时间 HH:MM 列表，比如 [\"08:00\", \"20:00\"]；空数组表示不倒班"},
@@ -384,15 +391,6 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         changes: dict = {}
         if "role" in args:
             changes["role"] = str(args["role"])[:300]
-        for key in ("supervisors", "acceptors"):
-            if key in args:
-                ids, missing = [], []
-                for n in args[key] or []:
-                    oid = await resolve_person(ctx, n)
-                    (ids.append(oid) if oid else missing.append(n))
-                if missing:
-                    return {"error": f"没找到：{'、'.join(missing)}"}
-                changes[key] = ids
         if "report_time" in args:
             rt = str(args["report_time"]).strip()
             if rt != "off" and not re.fullmatch(r"\d{1,2}:\d{2}", rt):
@@ -413,8 +411,49 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
                 return {"error": "交班时间要 HH:MM"}
             changes["shifts"] = shifts
         s = await people.update_settings(ctx.chat_id, changes)
-        return {"ok": True, "现在的设置": {**s, "supervisors": [await people.name_of(x) for x in s["supervisors"]],
-                                       "acceptors": [await people.name_of(x) for x in s["acceptors"]]}}
+        return {"ok": True, "现在的设置": s, "本群角色": await roles.describe(ctx.chat_id) or ["还没设"]}
+
+    if name == "roles":
+        if args.get("person"):
+            oid = await resolve_person(ctx, args["person"])
+            if not oid:
+                return {"error": f"没找到「{args['person']}」"}
+            mine = await roles.roles_of(oid, ctx.chat_id) if ctx.chat_type != "p2p" else \
+                [f"{r}（全厂）" for r in await roles.roles_of(oid, roles.GLOBAL)]
+            return {"人": await people.name_of(oid, ctx.chat_id), "角色": mine or ["没有设角色"]}
+        if ctx.chat_type == "p2p":
+            return {"全厂通用的角色": [f"{r}：{'、'.join([await people.name_of(x) for x in ids])}"
+                                  for r, ids in (await roles.in_chat(roles.GLOBAL)).items()] or ["没有设"]}
+        return {"本群角色": await roles.describe(ctx.chat_id) or ["还没设任何角色。没设负责人时，超时找群主"]}
+
+    if name == "set_role":
+        glob = args.get("scope") == "global"
+        role = roles.clean(str(args.get("role") or ""))
+        if not role:
+            return {"error": "角色名不能为空"}
+        if glob:
+            if not people.is_admin(ctx.asker):
+                return {"error": "全厂通用的角色只有全局管理员能设"}
+        elif ctx.chat_type == "p2p":
+            return {"error": "本群的角色要在那个群里 @我 设；全厂通用的说「全厂」"}
+        elif not await people.is_manager(ctx.chat_id, ctx.asker):
+            return {"error": "只有群主、群负责人或管理员能设角色"}
+        oid = await resolve_person(ctx, args.get("person"))
+        if not oid:
+            return {"error": f"没找到「{args.get('person')}」，可以 @ 他"}
+        where = roles.GLOBAL if glob else ctx.chat_id
+        who = await people.name_of(oid, ctx.chat_id)
+        if args.get("remove"):
+            if not glob and oid == ctx.asker and role in roles.MANAGER_ROLES and not people.is_admin(ctx.asker):
+                chat = await people.ensure_chat(ctx.chat_id)
+                left = [x for x in (await roles.in_chat(ctx.chat_id)).get(role, []) if x != oid]
+                if (chat or {}).get("owner_open_id") != oid and not await roles.would_keep_manager(ctx.chat_id, oid, {role: left}):
+                    return {"error": "去掉以后你就管不了这个群了，请让群主或管理员来改"}
+            ok = await roles.unassign(where, role, oid)
+            return {"ok": ok, "说明": f"已去掉{who}的{role}" if ok else f"{who}本来就不是{'全厂' if glob else '本群'}的{role}"}
+        ok = await roles.assign(where, role, oid, ctx.asker)
+        note = "" if role in roles.BUILTIN else f"（「{role}」是自定义角色）"
+        return {"ok": True, "说明": (f"{who}现在是{'全厂' if glob else '本群'}的{role}" if ok else f"{who}已经是{role}了") + note}
 
     if name == "open_bitable":
         if not get_settings().admin_open_ids:
@@ -436,7 +475,8 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
 
     if name == "whoami":
         return {"open_id": ctx.asker, "本群 chat_id": ctx.chat_id, "全局管理员": people.is_admin(ctx.asker),
-                "本群管理权限": await people.is_manager(ctx.chat_id, ctx.asker) if ctx.chat_type != "p2p" else False}
+                "本群管理权限": await people.is_manager(ctx.chat_id, ctx.asker) if ctx.chat_type != "p2p" else False,
+                "本群角色": await roles.roles_of(ctx.asker, ctx.chat_id) if ctx.chat_type != "p2p" else []}
 
     return {"error": f"没有工具 {name}"}
 
@@ -458,6 +498,9 @@ async def handle(message: dict, mentions: dict[str, str]) -> None:
         rows = await people.members(chat_id)
         if rows and len(rows) <= 80:
             members = "群成员：" + "、".join(r["name"] for r in rows if r["name"])
+        role_lines = await roles.describe(chat_id)
+        if role_lines:
+            members += ("\n" if members else "") + "本群角色：" + "；".join(role_lines)
         active = await tickets.active_in_chat(chat_id)
         if active:  # 让它知道本群已经有哪些单，免得重复建议建单
             lines = []

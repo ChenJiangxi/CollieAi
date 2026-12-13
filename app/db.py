@@ -307,6 +307,17 @@ CREATE TABLE IF NOT EXISTS llm_usage (
 );
 CREATE INDEX IF NOT EXISTS llm_usage_day ON llm_usage(day);
 
+-- 角色：谁在哪个群担任什么（负责人、验收人、班长、质量……）；chat_id 为 * 表示全厂通用
+CREATE TABLE IF NOT EXISTS roles (
+  chat_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  open_id TEXT NOT NULL,
+  created_by TEXT DEFAULT '',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (chat_id, role, open_id)
+);
+CREATE INDEX IF NOT EXISTS roles_open_id ON roles(open_id);
+
 CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL

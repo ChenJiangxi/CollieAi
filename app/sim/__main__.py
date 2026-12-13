@@ -22,7 +22,7 @@ os.environ.setdefault("ADMIN_OPEN_IDS", "ou_sim_chen")  # 演示里陈静（生�
 os.environ.setdefault("DATASOURCES_FILE", str(ROOT / "data" / "sim_datasources.json"))  # 模拟 MES 的只读查询
 os.environ.setdefault("BACKUP_TIME", "off")  # 演示数据不备份
 
-from .. import db, events, llm, preflight, worker  # noqa: E402  环境变量要先于配置读取
+from .. import db, events, llm, preflight, roles, worker  # noqa: E402  环境变量要先于配置读取
 from ..config import get_settings  # noqa: E402
 from ..webhook import app  # noqa: E402
 from . import backend, seed, web  # noqa: E402
@@ -40,6 +40,7 @@ async def amain() -> None:
             Path(s.db_path + suffix).unlink(missing_ok=True)
         (ROOT / "data" / "sim_mes.db").unlink(missing_ok=True)
     await db.connect()
+    await roles.migrate()
     await backend.init()
     backend.install()
     events.BOT_OPEN_ID = backend.BOT_OPEN_ID

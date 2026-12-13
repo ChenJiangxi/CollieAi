@@ -24,6 +24,13 @@
   .pick button { border: 0; background: none; color: var(--ink-3); font-size: 15px; line-height: 1; padding: 2px 5px; border-radius: 10px; }
   .pick button:hover { background: var(--hover); color: var(--ink); }
   .none { font-size: 13px; color: var(--ink-3); }
+  .roles { display: grid; gap: 10px; }
+  .role-row { display: grid; grid-template-columns: 72px 1fr; gap: 10px; align-items: start; }
+  .role-row .rname { font-size: 13px; padding-top: 4px; }
+  .role-row .hint { margin-top: 4px; }
+  .role-add { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .role-add input { width: 9em; }
+  .groups .sep { height: 1px; background: var(--line-2); margin: 6px 4px; }
   .inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .save { display: flex; gap: 12px; align-items: center; padding-top: 14px; border-top: 1px solid var(--line-2); }
   .save .msg { font-size: 13px; color: var(--ink-3); }
@@ -52,7 +59,9 @@
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const LEVELS = [["off", "关"], ["strict", "少打扰"], ["normal", "正常"], ["loose", "多记"]];
-let chats = [], cur = null, draft = null, saved = "";
+const GLOBAL = "*";
+const BASE_ROLES = ["负责人", "验收人"];  // 群里总是列出来的两个角色
+let chats = [], cur = null, draft = null, saved = "", isAdmin = false;
 
 async function api(url, opts) {
   const r = await fetch(url, opts);
@@ -67,14 +76,15 @@ async function init() {
   try { d = await api("/admin/api/chats"); }
   catch (e) { $("#groups").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   $("#who").innerHTML = `${esc(d.user.name)} · ${d.user.role === "admin" ? "全局管理员" : "群负责人"}<a href="/admin/logout">退出</a>`;
-  chats = d.chats;
-  if (!chats.length) { $("#groups").innerHTML = `<div class="empty">还没有群。</div>`; return; }
+  chats = d.chats; isAdmin = d.user.role === "admin";
+  if (!chats.length && !isAdmin) { $("#groups").innerHTML = `<div class="empty">还没有群。</div>`; return; }
   const want = new URLSearchParams(location.search).get("chat");
-  select((chats.find((c) => c.chat_id === want) || chats[0]).chat_id);
+  select(want === GLOBAL && isAdmin ? GLOBAL : (chats.find((c) => c.chat_id === want) || chats[0] || { chat_id: GLOBAL }).chat_id);
 }
 
 function renderGroups() {
-  $("#groups").innerHTML = chats.map((c) => `<button data-chat="${esc(c.chat_id)}" aria-current="${cur && c.chat_id === cur.chat_id}">
+  const all = isAdmin ? `<button data-chat="${GLOBAL}" aria-current="${cur && cur.chat_id === GLOBAL}"><span>全厂通用的角色</span></button><div class="sep"></div>` : "";
+  $("#groups").innerHTML = all + chats.map((c) => `<button data-chat="${esc(c.chat_id)}" aria-current="${cur && c.chat_id === cur.chat_id}">
     <span>${esc(c.name)}</span>${c.external ? '<span class="tag ext">外部群</span>' : ""}</button>`).join("");
   document.querySelectorAll("[data-chat]").forEach((b) => b.onclick = () => select(b.dataset.chat));
 }
@@ -84,20 +94,51 @@ async function select(chatId) {
   history.replaceState(null, "", "/admin/chats?chat=" + encodeURIComponent(chatId));
   cur = { chat_id: chatId }; renderGroups();
   $("#form").innerHTML = `<div class="empty">加载中……</div>`;
-  try { cur = await api(`/admin/api/chats/${encodeURIComponent(chatId)}`); }
+  try { cur = await api(url(chatId)); }
   catch (e) { $("#form").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   reset(); renderGroups();
 }
 
+const url = (chatId) => chatId === GLOBAL ? "/admin/api/roles/global" : `/admin/api/chats/${encodeURIComponent(chatId)}`;
 function reset() { draft = structuredClone(cur.settings); saved = JSON.stringify(draft); render(); }
 function dirty() { return JSON.stringify(draft) !== saved; }
 const nameOf = (id) => (cur.members.find((m) => m.open_id === id) || {}).name || "某同事";
 
-function people(key) {
-  const picked = draft[key];
+function people(role) {
+  const picked = draft.roles[role] || [];
   const rest = cur.members.filter((m) => !picked.includes(m.open_id) && !m.name.endsWith("（不在群里）"));
-  return `<div class="picks">${picked.map((id) => `<span class="pick">${esc(nameOf(id))}<button data-del="${key}" data-id="${esc(id)}" aria-label="去掉 ${esc(nameOf(id))}">×</button></span>`).join("") || ""}
-    <select data-add="${key}" aria-label="添加"><option value="">添加…</option>${rest.map((m) => `<option value="${esc(m.open_id)}">${esc(m.name)}</option>`).join("")}</select></div>`;
+  return `<div class="picks">${picked.map((id) => `<span class="pick">${esc(nameOf(id))}<button data-del="${esc(role)}" data-id="${esc(id)}" aria-label="去掉${esc(role)} ${esc(nameOf(id))}">×</button></span>`).join("")}
+    <select data-add="${esc(role)}" aria-label="添加${esc(role)}"><option value="">添加…</option>${rest.map((m) => `<option value="${esc(m.open_id)}">${esc(m.name)}</option>`).join("")}</select></div>`;
+}
+
+function roleHint(role) {
+  const g = (cur.global_roles || {})[role] || [];
+  const has = (draft.roles[role] || []).length;
+  if (cur.chat_id === GLOBAL) return "";
+  if (role === "负责人") return `超时没处理完找他们${has ? "" : g.length ? `；没设时找全厂的 ${esc(g.join("、"))}` : `；没设时找群主${cur.owner ? " " + esc(cur.owner) : ""}`}`;
+  if (role === "验收人") return "提出人之外，还能点「验收通过」的人" + (g.length ? `；全厂的 ${esc(g.join("、"))} 也能验收` : "");
+  return !has && g.length ? `本群没设，用全厂的 ${esc(g.join("、"))}` : "";
+}
+
+function rolesBlock() {
+  const base = cur.chat_id === GLOBAL ? [] : BASE_ROLES;
+  const shown = [...new Set([...base, ...Object.keys(draft.roles)])];
+  const addable = cur.builtin_roles.filter((r) => !shown.includes(r));
+  const rows = shown.map((role) => {
+    const hint = roleHint(role);
+    return `<div class="role-row"><div class="rname">${esc(role)}</div><div>${people(role)}${hint ? `<div class="hint">${hint}</div>` : ""}</div></div>`;
+  }).join("");
+  return `<div class="roles">${rows || '<span class="none">还没有设角色</span>'}
+    <div class="role-add"><select id="role-pick" aria-label="添加角色"><option value="">添加角色…</option>${addable.map((r) => `<option>${esc(r)}</option>`).join("")}</select>
+      <input id="role-custom" maxlength="12" placeholder="自定义角色" aria-label="自定义角色名"><button type="button" class="btn" id="role-add">添加</button></div></div>`;
+}
+
+function renderGlobal() {
+  $("#form").innerHTML = `<h2>全厂通用的角色</h2>
+    <div class="owner">所有群都算。群里自己设了同一个角色时，找人先找本群的；${esc(cur.manager_roles.join("、"))}在所有群都有管理权限</div>
+    <div class="field"><div class="label">角色</div>${rolesBlock()}</div>
+    <div class="save"><button class="btn primary" id="save" ${dirty() ? "" : "disabled"}>保存</button><button class="btn" id="undo" ${dirty() ? "" : "disabled"}>还原</button><span class="msg" id="msg"></span></div>`;
+  bindRoles(); bindSave();
 }
 
 function seg(name, options, value, disabled = {}) {
@@ -106,6 +147,7 @@ function seg(name, options, value, disabled = {}) {
 }
 
 function render() {
+  if (cur.chat_id === GLOBAL) return renderGlobal();
   const s = draft, df = cur.defaults;
   const level = s.auto_extract === false ? "off" : (s.extract_level || "normal");
   const scopeNow = s.knowledge_scope || df.knowledge_scope;
@@ -114,9 +156,7 @@ function render() {
   html.push(`<h2>${esc(cur.name)}${cur.external ? '<span class="tag ext">外部群</span>' : ""}</h2>
     <div class="owner">群主 ${esc(cur.owner || "未知")}</div>`);
   html.push(`<div class="field"><label for="role">群是做什么的</label><div><textarea id="role" maxlength="300" placeholder="比如：冲压 B 线夜班，设备故障和质量问题在这里协同">${esc(s.role)}</textarea></div></div>`);
-  html.push(`<div class="field"><div class="label">负责人</div><div>${people("supervisors")}
-    <div class="hint">超时没处理完找他们${s.supervisors.length ? "" : `；没设时找群主${cur.owner ? " " + esc(cur.owner) : ""}`}</div></div></div>`);
-  html.push(`<div class="field"><div class="label">验收人</div><div>${people("acceptors")}<div class="hint">提出人之外，还能点「验收通过」的人</div></div></div>`);
+  html.push(`<div class="field"><div class="label">角色</div>${rolesBlock()}</div>`);
   html.push(`<div class="field"><div class="label">自动建单</div><div>${seg("level", LEVELS, level)}</div></div>`);
   html.push(`<div class="field"><div class="label">经验共享</div><div>${seg("scope", [["", `按群类型（${df.knowledge_scope === "shared" ? "互通" : "只用本群"}）`], ["shared", "和其他内部群互通"], ["private", "只用本群"]],
       s.knowledge_scope, cur.can_share ? {} : { shared: "外部群改成互通要全局管理员来改" })}
@@ -132,15 +172,37 @@ function render() {
   bind();
 }
 
-function bind() {
-  const changed = () => { $("#save").disabled = !dirty(); $("#undo").disabled = !dirty(); $("#msg").textContent = ""; $("#msg").className = "msg"; };
-  $("#role").oninput = (e) => { draft.role = e.target.value; changed(); };
+const changed = () => { $("#save").disabled = !dirty(); $("#undo").disabled = !dirty(); $("#msg").textContent = ""; $("#msg").className = "msg"; };
+const addSel = (role) => [...document.querySelectorAll("[data-add]")].find((x) => x.dataset.add === role);
+
+function bindRoles() {
   document.querySelectorAll("[data-add]").forEach((sel) => sel.onchange = () => {
-    if (sel.value) { draft[sel.dataset.add].push(sel.value); render(); document.querySelector(`[data-add="${sel.dataset.add}"]`).focus(); }
+    const role = sel.dataset.add;
+    if (sel.value) { draft.roles[role] = [...(draft.roles[role] || []), sel.value]; render(); addSel(role)?.focus(); }
   });
   document.querySelectorAll("[data-del]").forEach((b) => b.onclick = () => {
-    draft[b.dataset.del] = draft[b.dataset.del].filter((x) => x !== b.dataset.id); render(); document.querySelector(`[data-add="${b.dataset.del}"]`).focus();
+    const role = b.dataset.del;
+    draft.roles[role] = (draft.roles[role] || []).filter((x) => x !== b.dataset.id); render(); addSel(role)?.focus();
   });
+  const addRole = (name) => {
+    name = name.replace(/\s+/g, "");
+    if (!name) return;
+    if (!(name in draft.roles)) draft.roles[name] = [];
+    render(); addSel(name)?.focus();
+  };
+  $("#role-pick").onchange = (e) => addRole(e.target.value);
+  $("#role-add").onclick = () => { const v = $("#role-custom").value; if (v.trim()) addRole(v); else $("#role-custom").focus(); };
+  $("#role-custom").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); $("#role-add").click(); } };
+}
+
+function bindSave() {
+  $("#undo").onclick = () => reset();
+  $("#save").onclick = save;
+}
+
+function bind() {
+  $("#role").oninput = (e) => { draft.role = e.target.value; changed(); };
+  bindRoles();
   document.querySelectorAll("[data-seg]").forEach((b) => b.onclick = () => {
     const v = b.dataset.v;
     if (b.dataset.seg === "level") { draft.auto_extract = v !== "off"; if (v !== "off") draft.extract_level = v; }
@@ -157,16 +219,16 @@ function bind() {
     if (!draft.shifts.includes(v)) draft.shifts = [...draft.shifts, v].sort();
     render(); $("#shift-new").focus();
   };
-  $("#undo").onclick = () => reset();
-  $("#save").onclick = save;
+  bindSave();
 }
 
 async function save() {
   const btn = $("#save");
   btn.disabled = true; $("#msg").textContent = "保存中……"; $("#msg").className = "msg";
   try {
-    cur = await api(`/admin/api/chats/${encodeURIComponent(cur.chat_id)}`, {
-      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draft) });
+    const roles = Object.fromEntries(Object.entries(draft.roles).filter(([, ids]) => ids.length));  // 空的角色就是去掉
+    cur = await api(url(cur.chat_id), {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...draft, roles }) });
   } catch (e) {
     $("#msg").textContent = e.message; $("#msg").className = "msg bad"; btn.disabled = false; return;
   }

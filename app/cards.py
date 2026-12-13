@@ -242,8 +242,10 @@ def standard_review_card(sd: dict, used: int, worked: int) -> dict:
 
 
 def onboarding_card(name: str, chat_name: str, role: str, rules: list[str], standards: list[str],
-                    contacts: list[str], open_count: int) -> dict:
+                    contacts: list[str], open_count: int, roles: list[str] | None = None) -> dict:
     els = [_md(f"欢迎 {name} 加入「{chat_name}」。" + (f"这个群是：{role}" if role else ""))]
+    if roles:
+        els.append(_md("**本群的分工**\n" + "\n".join(f"· {x}" for x in roles)))
     if rules:
         els.append(_md("**这个群的规矩**\n" + "\n".join(f"· {x}" for x in rules)))
     if standards:

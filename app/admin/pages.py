@@ -1,6 +1,6 @@
 """看板的工单查询页和群设置页。
 
-权限和总览一样：全局管理员看全部群，群主、群负责人只看自己管的群；别的群的单当作不存在（404）。
+权限和总览一样：全局管理员看全部群，群主和群里的负责人、主管、厂长只看自己管的群；别的群的单当作不存在（404）。
 """
 
 import json
@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from .. import db, people, tickets
+from .. import db, people, roles, tickets
 from .. import timeutil as tu
 from ..cards import STATUS
 from ..config import get_settings
@@ -282,9 +282,10 @@ async def chat_list(user: dict = Depends(current)) -> dict:
 async def chat_settings(chat_id: str, user: dict = Depends(current)) -> dict:
     c = await _chat_in_scope(chat_id, user)
     s = people.settings_of(c)
+    chat_roles = await roles.in_chat(chat_id)
     members = [m for m in await people.members(chat_id) if m["name"]]
     known = {m["open_id"] for m in members}
-    for oid in [*s["supervisors"], *s["acceptors"]]:  # 已经退群的负责人、验收人也要显示名字
+    for oid in [x for ids in chat_roles.values() for x in ids]:  # 已经退群的人也要显示名字
         if oid not in known:
             members.append({"open_id": oid, "name": await people.name_of(oid) + "（不在群里）"})
             known.add(oid)
@@ -292,18 +293,39 @@ async def chat_settings(chat_id: str, user: dict = Depends(current)) -> dict:
     return {
         "chat_id": chat_id, "name": c["name"], "external": external,
         "owner": await people.name_of(c["owner_open_id"]) if c.get("owner_open_id") else "",
-        "settings": {k: s[k] for k in ("role", "supervisors", "acceptors", "report_time", "auto_extract",
-                                         "extract_level", "knowledge_scope", "shifts")},
+        "settings": {**{k: s[k] for k in ("role", "report_time", "auto_extract", "extract_level", "knowledge_scope", "shifts")},
+                     "roles": chat_roles},
         "members": members,
+        "global_roles": {r: [await people.name_of(x) for x in ids] for r, ids in (await roles.in_chat(roles.GLOBAL)).items()},
+        **_role_names(),
         "defaults": {"report_time": get_settings().daily_report_time, "knowledge_scope": "private" if external else "shared"},
         "can_share": not external or user["role"] == "admin",
     }
 
 
+def _role_names() -> dict:
+    return {"builtin_roles": roles.BUILTIN, "manager_roles": list(roles.MANAGER_ROLES)}
+
+
+def _role_changes(current: dict[str, list[str]], wanted: dict[str, list[str]], allowed: set[str]) -> dict[str, list[str]]:
+    """wanted 是改完后的完整名单（角色 -> open_id 列表），没出现的角色当作去掉。返回真正变了的角色。"""
+    if len(wanted) > 30 or any(len(ids) > 50 for ids in wanted.values()):
+        raise HTTPException(400, "角色太多了")
+    merged: dict[str, list[str]] = {}
+    for name, ids in wanted.items():
+        r = roles.clean(name)
+        if not r:
+            raise HTTPException(400, "角色名不能为空")
+        merged.setdefault(r, []).extend(x for x in ids if x)
+    if any(x not in allowed for ids in merged.values() for x in ids):
+        raise HTTPException(400, "只能从成员里选")
+    full = {**{r: [] for r in current}, **{r: list(dict.fromkeys(ids)) for r, ids in merged.items()}}
+    return {r: ids for r, ids in full.items() if set(ids) != set(current.get(r, []))}
+
+
 class ChatSettings(BaseModel):
     role: str | None = None
-    supervisors: list[str] | None = None
-    acceptors: list[str] | None = None
+    roles: dict[str, list[str]] | None = None  # 改完后本群完整的角色名单
     report_time: str | None = None
     auto_extract: bool | None = None
     extract_level: str | None = None
@@ -318,19 +340,15 @@ async def save_chat_settings(chat_id: str, body: ChatSettings, user: dict = Depe
     changes: dict = {}
     if body.role is not None:
         changes["role"] = body.role.strip()[:300]
-    allowed = {m["open_id"] for m in await people.members(chat_id)} | set(old["supervisors"]) | set(old["acceptors"])
-    for key in ("supervisors", "acceptors"):
-        picked = getattr(body, key)
-        if picked is None:
-            continue
-        picked = list(dict.fromkeys(x for x in picked if x))
-        if any(x not in allowed for x in picked):
-            raise HTTPException(400, "只能从本群成员里选")
-        changes[key] = picked
     me = user["open_id"]
-    if "supervisors" in changes and me in old["supervisors"] and me not in changes["supervisors"] \
-            and user["role"] != "admin" and c.get("owner_open_id") != me:
-        raise HTTPException(400, "去掉自己以后你就管不了这个群了，请让群主或管理员来改")
+    role_changes: dict[str, list[str]] = {}
+    if body.roles is not None:
+        current = await roles.in_chat(chat_id)
+        allowed = {m["open_id"] for m in await people.members(chat_id)} | {x for ids in current.values() for x in ids}
+        role_changes = _role_changes(current, body.roles, allowed)
+        if role_changes and user["role"] != "admin" and c.get("owner_open_id") != me \
+                and not await roles.would_keep_manager(chat_id, me, role_changes):
+            raise HTTPException(400, "去掉自己以后你就管不了这个群了，请让群主或管理员来改")
     if body.report_time is not None:
         rt = body.report_time.strip()
         if rt not in ("", "off"):
@@ -360,4 +378,48 @@ async def save_chat_settings(chat_id: str, body: ChatSettings, user: dict = Depe
     if changes:
         await people.update_settings(chat_id, changes)
         log.info("看板上改了群设置：%s（%s 改的）%s", c["name"], user.get("name") or me, changes)
+    for r, ids in role_changes.items():
+        await roles.replace(chat_id, r, ids, me)
+    if role_changes:
+        log.info("看板上改了角色：%s（%s 改的）%s", c["name"], user.get("name") or me, role_changes)
     return await chat_settings(chat_id, user)
+
+
+# ---------- 全厂通用的角色（只有全局管理员） ----------
+
+class GlobalRoles(BaseModel):
+    roles: dict[str, list[str]]
+
+
+async def _everyone() -> list[dict]:
+    rows = await db.fetchall("SELECT open_id, name FROM members WHERE name!='' ORDER BY updated_at")
+    by_id = {r["open_id"]: r["name"] for r in rows}  # 同一个人在几个群里，用最近的名字
+    return sorted(({"open_id": k, "name": v} for k, v in by_id.items()), key=lambda m: m["name"])
+
+
+@router.get("/api/roles/global")
+async def global_roles(user: dict = Depends(current)) -> dict:
+    if user["role"] != "admin":
+        raise HTTPException(403, "全厂通用的角色只有全局管理员能看和改")
+    members = await _everyone()
+    current = await roles.in_chat(roles.GLOBAL)
+    known = {m["open_id"] for m in members}
+    for oid in [x for ids in current.values() for x in ids]:
+        if oid not in known:
+            members.append({"open_id": oid, "name": await people.name_of(oid)})
+            known.add(oid)
+    return {"chat_id": roles.GLOBAL, "settings": {"roles": current}, "members": members, **_role_names()}
+
+
+@router.put("/api/roles/global")
+async def save_global_roles(body: GlobalRoles, user: dict = Depends(current)) -> dict:
+    if user["role"] != "admin":
+        raise HTTPException(403, "全厂通用的角色只有全局管理员能改")
+    current = await roles.in_chat(roles.GLOBAL)
+    allowed = {m["open_id"] for m in await _everyone()} | {x for ids in current.values() for x in ids}
+    changes = _role_changes(current, body.roles, allowed)
+    for r, ids in changes.items():
+        await roles.replace(roles.GLOBAL, r, ids, user["open_id"])
+    if changes:
+        log.info("看板上改了全厂角色（%s 改的）%s", user.get("name"), changes)
+    return await global_roles(user)

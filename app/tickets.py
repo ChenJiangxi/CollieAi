@@ -6,7 +6,7 @@ actor 是飞书 open_id，机器人按群聊自动做的记 "bot"，在多维表
 import json
 import logging
 
-from . import bg, bitable, cards, db, entities, feishu, knowledge, learning, links, people
+from . import bg, bitable, cards, db, entities, feishu, knowledge, learning, links, people, roles
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -278,8 +278,7 @@ async def resolve(tid: int, actor: str, result: str = "", cause: str = "", close
 async def _can_accept(t: dict, actor: str) -> bool:
     if actor == "bitable" or actor == t.get("reporter_open_id"):  # 多维表只给管理员开权限
         return True
-    chat = await people.ensure_chat(t["chat_id"])
-    if actor in people.settings_of(chat).get("acceptors", []):
+    if await roles.has(t["chat_id"], actor, "验收人"):
         return True
     return await people.is_manager(t["chat_id"], actor)
 
