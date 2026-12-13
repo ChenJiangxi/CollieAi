@@ -198,6 +198,20 @@ async def _describe(e: dict, names: dict, chat_names: dict) -> str:
     if kind == "war_room":
         who = "、".join(_who(names, x) or "?" for x in d.get("members") or [])
         return f"拉抢修群「{d.get('name') or ''}」" + (f"，拉入 {who}" if who else "") + (f"（{d['reason']}）" if d.get("reason") else "")
+    if kind == "pull_in":  # 派给不在群里的人：拉进群，或者拉不进私信通知
+        who = _who(names, d.get("open_id") or "")
+        out = []
+        for r in d.get("chats") or []:
+            where = chat_names.get(r.get("chat_id"), r.get("name") or "工单群")
+            if r.get("result") == "pulled":
+                out.append(f"把{d.get('as') or '负责人'} {who} 拉进「{where}」")
+            elif r.get("result") == "pending":
+                out.append(f"申请拉 {who} 进「{where}」，等群主审批")
+            else:
+                out.append(f"拉 {who} 进「{where}」没成：{r.get('why') or '原因未知'}")
+        if len(out) > len([r for r in d.get("chats") or [] if r.get("result") == "pulled"]):
+            out.append("已私信通知本人" if d.get("dm") else "私信也没发出去")
+        return "；".join(out) or "拉人进群"
     return kind
 
 

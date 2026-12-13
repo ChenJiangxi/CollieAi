@@ -260,6 +260,16 @@ async def rename_chat(chat_id: str, name: str) -> None:
     await call("PUT", f"/open-apis/im/v1/chats/{chat_id}", {"user_id_type": "open_id"}, {"name": name})
 
 
+async def add_chat_members(chat_id: str, user_ids: list[str]) -> dict:
+    """把人拉进群（机器人要在群里），一次最多 50 人。succeed_type=1：能拉的照拉，拉不了的跳过并列在返回里——
+    invalid_id_list（不在应用可用范围、已离职等）、not_existed_id_list（编号不对）、
+    pending_approval_id_list（群开了入群审批，等群主或管理员同意）。
+    群设了「仅群主和管理员可添加群成员」时报 232017（应用自己建的群开了 im:chat:operate_as_owner 能拉）；
+    同一个群并发调会报 232019，调用方要串行。权限 im:chat 或 im:chat.members:write_only（官方文档「将用户或机器人拉入群聊」）。"""
+    return await call("POST", f"/open-apis/im/v1/chats/{chat_id}/members",
+                      {"member_id_type": "open_id", "succeed_type": 1}, {"id_list": user_ids[:50]})
+
+
 # ---------- 多维表 ----------
 
 async def bitable_create_app(name: str) -> dict:

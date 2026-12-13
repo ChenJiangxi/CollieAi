@@ -157,10 +157,16 @@ async def resolve_person(ctx: Ctx, name: str | None) -> str | None:
     part = [r for r in rows if name in (r["name"] or "")]
     if len(part) == 1:
         return part[0]["open_id"]
-    if ctx.chat_type == "p2p":  # 私聊里找不到就到所有群里找
-        rows = await db.fetchall("SELECT DISTINCT open_id FROM members WHERE name=?", (name,))
-        if len(rows) == 1:
-            return rows[0]["open_id"]
+    # 本群（私聊）找不到就到所有群里找同名的人，只有一个才算：派给不在本群的人时，改派会把他拉进群。
+    # 外部群里只有本企业的人（在哪个内部群里出现过）能这么找，企业外的人不能借这个打听或拉公司的人
+    chat = await db.fetchone("SELECT external FROM chats WHERE chat_id=?", (ctx.chat_id,))
+    if chat and chat.get("external") and not await db.fetchone(
+            "SELECT 1 FROM members m JOIN chats c ON c.chat_id=m.chat_id WHERE m.open_id=? AND c.external=0",
+            (ctx.asker,)):
+        return None
+    rows = await db.fetchall("SELECT DISTINCT open_id FROM members WHERE name=?", (name,))
+    if len(rows) == 1:
+        return rows[0]["open_id"]
     return None
 
 

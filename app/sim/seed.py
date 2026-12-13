@@ -35,6 +35,9 @@ CHATS = [
      {"role": "和外部螺栓供应商对接交货和来料质量"}),
 ]
 
+# 这些群模拟「仅群主和管理员可添加群成员」：Collie 不是群主，改派给群外的人时拉不进，改成私信通知
+OWNER_ONLY_ADD = {SUPPLIER}
+
 # 角色：(群, 角色, 人)；群写 "*" 是全厂通用（质量、设备各群都找同一个人，群里自己设了就用群里的）
 ROLES = [
     (STAMPING, "班长", "ou_sim_zhang"),
@@ -120,6 +123,13 @@ SCRIPTS = [
         ("ou_sim_sun", "物流说要明天上午"),
         ("ou_sim_zhao", "设备库还有一把备用的，我十分钟后过去换，一个小时内能好"),
         ("ou_sim_zhao", "换好了，扭矩试了 20 次都正常，旧的送计量室了"),
+    ]},
+    {"title": "总装：改派拉人进群", "chat_id": ASSEMBLY, "lines": [
+        ("ou_sim_zhou", "5 号工位左前门装不上，铰链安装孔偏了 2 mm 左右，看着像冲压件的问题，今天这批都这样"),
+        ("ou_sim_chen", "@Collie 这张单转给李明，让模修查一下冲压件的孔位，今天下班前给结论"),
+    ]},
+    {"title": "外部群：拉不进群改私信", "chat_id": SUPPLIER, "lines": [
+        ("ou_sim_sun", "@Collie 建个单：M10 螺栓这批来料扭矩衰减偏大，让王强做一次质量复核，明天中午前"),
     ]},
     {"title": "问 Collie", "chat_id": ASSEMBLY, "lines": [
         ("ou_sim_zhou", "@Collie 扭矩扳手以前怎么处理的"),

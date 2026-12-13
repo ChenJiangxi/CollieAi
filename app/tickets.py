@@ -70,6 +70,62 @@ async def _say(t: dict, text: str, origin: bool = False) -> None:
         log.warning("在 #%s 下发消息失败：%s", t["id"], e)
 
 
+async def bring_in(t: dict, open_id: str, what: str = "负责人", actor: str = "bot") -> tuple[str, bool]:
+    """派给的人不在工单所在的群里（原群；拉了抢修群的，抢修群也算）就拉进来，拉不进来就私信告诉本人。
+    what 是这个人在单上的身份：负责人，第 13 项的协办人也走这里。
+    返回（写在卡片或通知里的一句话, 是不是都进群了）；本来都在群里返回 ("", True)。"""
+    if not open_id or open_id in SYSTEM_ACTORS:
+        return "", True
+    _, here = await warroom.target(t)  # 卡片和通知发在哪个群，哪个群就叫「本群」
+    chats = [t["chat_id"]] + ([t["war_room"]] if t.get("war_room") else [])
+    results = []
+    for c in chats:
+        res, why = await people.pull_in(c, open_id)
+        if res != "in":
+            row = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (c,))
+            results.append({"chat_id": c, "name": (row or {}).get("name") or "", "result": res, "why": why})
+    if not results:
+        return "", True
+
+    def where(r: dict) -> str:
+        return "本群" if r["chat_id"] == here else f"「{r['name'] or '原群'}」"
+
+    who = await people.name_of(open_id, t["chat_id"])
+    parts = []
+    pulled = [where(r) for r in results if r["result"] == "pulled"]
+    if pulled:
+        parts.append(f"{who} 原来不在群里，已同步拉入{'和'.join(pulled)}")
+    stuck = [r for r in results if r["result"] != "pulled"]
+    for r in stuck:
+        head = f"已申请拉 {who} 进{where(r)}" if r["result"] == "pending" else f"{who} 不在{where(r)}，没能拉进来"
+        parts.append(f"{head}（{r['why']}）")
+    dm = await _dm_stuck(t, open_id, what, stuck) if stuck else False
+    if stuck:
+        parts.append("已私信通知本人" if dm else "私信也没发出去，请群主拉人进群")
+    await log_event(t["id"], actor, "pull_in", {"open_id": open_id, "as": what, "chats": results, "dm": dm})
+    return "；".join(parts), not stuck
+
+
+async def _dm_stuck(t: dict, open_id: str, what: str, stuck: list[dict]) -> bool:
+    """拉不进群：私信告诉本人这张单交给他了、在哪个群、该找谁拉。"""
+    groups = "、".join(f"「{r['name'] or '工单群'}」" for r in stuck)
+    owner = ""
+    row = await db.fetchone("SELECT owner_open_id FROM chats WHERE chat_id=?", (stuck[0]["chat_id"],))
+    if row and row.get("owner_open_id"):
+        owner = await people.name_of(row["owner_open_id"], stuck[0]["chat_id"])
+    role = "负责" if what == "负责人" else "一起协办"
+    text = (f"#{t['id']}「{t['title']}」现在由你{role}，截止 {tu.fmt(t.get('due_at'))}。" +
+            (f"情况：{t['detail'][:120]}。" if t.get("detail") else "") +
+            f"这张单在群{groups}里跟进，我没能拉你进群（{stuck[0]['why']}），"
+            f"请找{'群主 ' + owner if owner else '群主'}拉你进去。进群前想了解这张单，可以直接私聊问我。")
+    try:
+        await feishu.send_text_to_user(open_id, text)
+        return True
+    except feishu.FeishuError as e:
+        log.warning("私信 %s 说明 #%s 失败：%s", open_id, t["id"], e)
+        return False
+
+
 async def create(chat_id: str, *, title: str, detail: str = "", priority: str = "中", category: str = "",
                  equipment: str = "", part: str = "", process: str = "", assignee: str = "", reporter: str = "",
                  due_at: int | None = None, status: str = "draft", source: str = "chat",
@@ -89,7 +145,9 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
     await post_card(t, reply_to)
     t = await get(tid)
     if status == "open" and assignee:
-        await _say(t, f"{feishu.at(assignee)} #{tid}「{t['title']}」交给你了，截止 {tu.fmt(due_at)}。")
+        pulled, _ = await bring_in(t, assignee, actor=actor)
+        await _say(t, f"{feishu.at(assignee)} #{tid}「{t['title']}」交给你了，截止 {tu.fmt(due_at)}。" +
+                   (f"{pulled}。" if pulled else ""))
     bg.spawn(_add_similar(tid), f"similar_{tid}")  # 找以前类似的要调模型，不挡着发卡片
     bg.spawn(bitable.sync_ticket(t), f"sync_ticket_{tid}")
     if status == "open":
@@ -160,7 +218,8 @@ async def update_card_for(event_id: int, undone_by: str = "") -> dict | None:
         return None
     d = json.loads(ev["detail"] or "{}")
     return cards.update_card(t, d.get("before") or {}, d.get("after") or {}, d.get("quote") or d.get("reason") or "",
-                             await _update_footer(ev["actor"], t["chat_id"]), event_id, undone_by)
+                             await _update_footer(ev["actor"], t["chat_id"]), event_id, undone_by,
+                             pulled=d.get("pulled") or "", pulled_ok=d.get("pulled_ok", True))
 
 
 async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", notify: bool = True,
@@ -180,12 +239,19 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
     sets = ", ".join(f"{k}=?" for k in changes)
     extra = ", remind_state=0" if "due_at" in changes else ""
     await db.execute(f"UPDATE tickets SET {sets}{extra}, updated_at=? WHERE id=?", [*changes.values(), tu.now(), tid])
-    eid = await log_event(tid, actor, "update", {"before": before, "after": changes, "reason": reason,
-                                                 "quote": quote})
+    detail = {"before": before, "after": changes, "reason": reason, "quote": quote}
+    eid = await log_event(tid, actor, "update", detail)
     t = await get(tid)
+    pulled, pulled_ok = "", True
+    if changes.get("assignee_open_id") and t["status"] != "draft":  # 新负责人不在群里就拉进来（待确认的单等确认时再拉）
+        pulled, pulled_ok = await bring_in(t, changes["assignee_open_id"], actor=actor)
+        if pulled:
+            detail.update(pulled=pulled, pulled_ok=pulled_ok)
+            await db.execute("UPDATE ticket_events SET detail=? WHERE id=?", (json.dumps(detail, ensure_ascii=False), eid))
     await refresh(t)
     if notify and t["status"] != "draft":
-        notice = cards.update_card(t, before, changes, quote or reason, await _update_footer(actor, t["chat_id"]), eid)
+        notice = cards.update_card(t, before, changes, quote or reason, await _update_footer(actor, t["chat_id"]), eid,
+                                   pulled=pulled, pulled_ok=pulled_ok)
         mid, chat_id = await warroom.target(t)  # 拉了抢修群就发在抢修群里
         try:
             if mid:
@@ -237,7 +303,9 @@ async def confirm(tid: int, actor: str) -> tuple[bool, str]:
         from .worker import _estimate_hint  # 按以往同类问题的用时，看会不会来不及
         hint = await _estimate_hint(t, t["due_at"] - tu.now())
     if t.get("assignee_open_id"):
-        await _say(t, f"{feishu.at(t['assignee_open_id'])} #{tid}「{t['title']}」交给你了，截止 {tu.fmt(t.get('due_at'))}。{hint}")
+        pulled, _ = await bring_in(t, t["assignee_open_id"], actor=actor)  # 待确认时定的人可能不在群里
+        await _say(t, f"{feishu.at(t['assignee_open_id'])} #{tid}「{t['title']}」交给你了，截止 {tu.fmt(t.get('due_at'))}。"
+                      f"{hint}" + (f"{pulled}。" if pulled else ""))
     else:
         await _say(t, f"#{tid} 已建单，还没定负责人。谁接手在群里说一声，我来改。")
     bg.spawn(warroom.maybe_auto(tid), f"war_room_{tid}")  # 停线、高优先级设备单：按群设置拉抢修群

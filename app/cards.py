@@ -114,9 +114,10 @@ OTHER_LABELS = {"title": "标题", "detail": "描述", "equipment": "设备", "p
 
 
 def update_card(t: dict, before: dict, after: dict, quote: str, footer: str, event_id: int | None,
-                undone_by: str = "") -> dict:
+                undone_by: str = "", pulled: str = "", pulled_ok: bool = True) -> dict:
     """工单更新：改了负责人、截止、级别以后发的分栏卡片，带撤销按钮。
-    before / after 是这次改动前后的字段；quote 是更新依据（群里的原话）；undone_by 非空表示已撤销。"""
+    before / after 是这次改动前后的字段；quote 是更新依据（群里的原话）；undone_by 非空表示已撤销；
+    pulled 是新负责人进群的情况（「李明 原来不在群里，已同步拉入本群」），pulled_ok=False 时（没拉进来）标红。"""
     kinds = [CHANGE_KINDS[k] for k in CHANGE_KINDS if k in after]
     kinds += [f"{OTHER_LABELS[k]}更新" for k in OTHER_LABELS if k in after]
     if "assignee_open_id" in after:
@@ -134,6 +135,8 @@ def update_card(t: dict, before: dict, after: dict, quote: str, footer: str, eve
     else:
         fields.append(_field("级别", t.get("priority") or "中"))
     els: list[dict] = [{"tag": "div", "fields": fields}]
+    if pulled:
+        els.append(_md(f"<font color='{'grey' if pulled_ok else 'red'}'>{pulled}</font>"))
     others = []
     for k, label in OTHER_LABELS.items():
         if k not in after:

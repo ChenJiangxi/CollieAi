@@ -157,6 +157,28 @@ async def rename_chat(chat_id: str, name: str) -> None:
     _bump_roster()
 
 
+async def add_chat_members(chat_id: str, user_ids: list[str]) -> dict:
+    """拉人进群，网页左栏的成员跟着变。seed.OWNER_ONLY_ADD 里的群模拟「仅群主和管理员可添加群成员」：
+    Collie 不是群主就拉不进，报 232017，和真飞书一样走私信通知。"""
+    from .seed import OWNER_ONLY_ADD, PEOPLE
+
+    row = await db.fetchone("SELECT owner_open_id FROM sim_chats WHERE chat_id=?", (chat_id,))
+    if not row:
+        raise feishu.FeishuError(232006, "群不存在", "sim")
+    if chat_id in OWNER_ONLY_ADD and row["owner_open_id"] != BOT_OPEN_ID:
+        raise feishu.FeishuError(232017, "群设置为仅群主和管理员可添加群成员", "sim")
+    missing = []
+    for oid in user_ids[:50]:
+        if oid not in PEOPLE:
+            missing.append(oid)
+            continue
+        name_, title = PEOPLE[oid]
+        await db.execute("INSERT OR IGNORE INTO sim_members(chat_id, open_id, name, title) VALUES(?,?,?,?)",
+                         (chat_id, oid, name_, title))
+    _bump_roster()
+    return {"invalid_id_list": [], "not_existed_id_list": missing, "pending_approval_id_list": []}
+
+
 async def download_resource(*_a, **_k) -> tuple[bytes, str]:
     return b"", ""
 
@@ -170,6 +192,7 @@ REPLACED = {
     "reply_card": reply_card, "patch_card": patch_card, "chat_info": chat_info, "chat_members": chat_members,
     "download_resource": download_resource, "send_text_to_user": send_text_to_user,
     "send_card_to_user": send_card_to_user, "create_chat": create_chat, "rename_chat": rename_chat,
+    "add_chat_members": add_chat_members,
     "minute_info": _unsupported, "minute_artifacts": _unsupported, "minute_transcript": _unsupported,
     "wiki_node": _unsupported, "docx_meta": _unsupported, "docx_raw": _unsupported,  # 不然演示里贴文档链接会去连真飞书
     "bitable_create_app": _unsupported, "bitable_list_tables": _unsupported, "bitable_create_table": _unsupported,

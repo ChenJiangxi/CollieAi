@@ -12,6 +12,15 @@ log = logging.getLogger(__name__)
 
 MEMBER_TTL = 6 * 3600
 _locks: dict[str, asyncio.Lock] = {}
+_pull_locks: dict[str, asyncio.Lock] = {}  # 同一个群拉人要串行：飞书对同一个群的并发拉人会报 232019
+
+# 拉人进群失败的说明（错误码见官方文档「将用户或机器人拉入群聊」，没在真实飞书里逐个试过）
+PULL_ERRORS = {
+    232017: "群里设了只有群主和管理员能拉人",
+    232019: "飞书那边同一个群正在拉人，稍后再试",
+    99991672: "应用还没开通拉人进群的权限（im:chat 或 im:chat.members:write_only）",
+    230027: "应用还没开通拉人进群的权限（im:chat 或 im:chat.members:write_only）",
+}
 
 DEFAULT_SETTINGS = {
     "role": "",            # 这个群是做什么的，给模型看（同一套记忆，不同群不同说明）
@@ -94,6 +103,43 @@ async def remember_name(chat_id: str, open_id: str, name: str) -> None:
         "INSERT INTO members(chat_id, open_id, name, updated_at) VALUES(?,?,?,?) "
         "ON CONFLICT(chat_id, open_id) DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at",
         (chat_id, open_id, name, tu.now()))
+
+
+async def in_chat(chat_id: str, open_id: str) -> bool | None:
+    """现查飞书：这个人在不在群里，查不了返回 None。
+    不用 members 表判断：消息里 @ 到的人也会记进去，退群的人也不删，拿它判断会漏拉。"""
+    try:
+        items = await feishu.chat_members(chat_id)
+    except feishu.FeishuError as e:
+        log.warning("查群 %s 成员失败：%s", chat_id, e)
+        return None
+    return any(m.get("member_id") == open_id for m in items)
+
+
+async def pull_in(chat_id: str, open_id: str) -> tuple[str, str]:
+    """确保这个人在群里，不在就拉进来。返回（结果, 原因）：
+    in 本来就在；pulled 拉进来了；pending 群开了入群审批，等群主同意；failed 拉不进来（原因写在第二项）。"""
+    lock = _pull_locks.setdefault(chat_id, asyncio.Lock())
+    async with lock:
+        here = await in_chat(chat_id, open_id)
+        if here is None:  # 查不了成员就看缓存：缓存里有就当他在，没有再试着拉
+            here = bool(await db.fetchone("SELECT 1 FROM members WHERE chat_id=? AND open_id=?", (chat_id, open_id)))
+        if here:
+            return "in", ""
+        try:
+            d = await feishu.add_chat_members(chat_id, [open_id])
+        except feishu.FeishuError as e:
+            log.warning("拉 %s 进群 %s 失败：%s", open_id, chat_id, e)
+            return "failed", PULL_ERRORS.get(e.code) or f"飞书返回：{e.msg or e.code}"
+        if open_id in (d.get("pending_approval_id_list") or []):
+            return "pending", "群里开了入群审批，等群主或管理员同意"
+        if open_id in (d.get("invalid_id_list") or []):
+            return "failed", "他不在应用的可用范围里，或者已经离职"
+        if open_id in (d.get("not_existed_id_list") or []):
+            return "failed", "飞书里找不到这个人"
+        row = await db.fetchone("SELECT name FROM members WHERE open_id=? AND name!='' LIMIT 1", (open_id,))
+        await remember_name(chat_id, open_id, (row or {}).get("name") or "")  # 不知道名字就等下次刷新成员
+        return "pulled", ""
 
 
 def is_admin(open_id: str) -> bool:

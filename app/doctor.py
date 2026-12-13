@@ -49,6 +49,7 @@ EVENT_SCOPES = [
     ("以应用身份发消息", ("im:message:send_as_bot", "im:message"), True),
     ("建抢修群（停线、高优先级设备单）", ("im:chat", "im:chat:create"), False),
     ("抢修群结案后改群名", ("im:chat", "im:chat:update"), False),
+    ("改派时把不在群里的人拉进群", ("im:chat", "im:chat.members:write_only"), False),
 ]
 
 # 用假编号试探的接口：(名称, 用途, 方法, 路径, 参数, 缺了算不算「没配好」)
