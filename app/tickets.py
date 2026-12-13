@@ -56,6 +56,8 @@ async def refresh(t: dict, footer: str = "") -> None:
             log.warning("更新 #%s 卡片失败：%s", t["id"], e)
     bg.spawn(bitable.sync_ticket(t), f"sync_ticket_{t['id']}")
     bg.spawn(links.refresh(t, footer), f"links_{t['id']}")
+    from . import minutes
+    bg.spawn(minutes.refresh_for(t["id"]), f"meeting_card_{t['id']}")  # 会议待办和关联的单：汇总卡跟着更新
 
 
 async def _say(t: dict, text: str, origin: bool = False) -> None:
@@ -130,7 +132,9 @@ async def _dm_stuck(t: dict, open_id: str, what: str, stuck: list[dict]) -> bool
 async def create(chat_id: str, *, title: str, detail: str = "", priority: str = "中", category: str = "",
                  equipment: str = "", part: str = "", process: str = "", assignee: str = "", reporter: str = "",
                  due_at: int | None = None, status: str = "draft", source: str = "chat",
-                 source_message_ids: list[str] | None = None, actor: str = "bot", reply_to: str = "") -> dict:
+                 source_message_ids: list[str] | None = None, actor: str = "bot", reply_to: str = "",
+                 post: bool = True) -> dict:
+    """post=False：先不发单张卡片（会议待办在汇总卡上确认，确认时 confirm 再发）。"""
     now = tu.now()
     priority = priority if priority in ("高", "中", "低") else "中"
     equipment = await entities.canonical("设备", equipment)  # 同一台设备不同写法，统一成标准名
@@ -143,8 +147,9 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
          reporter, due_at, json.dumps(source_message_ids or []), now, now if status == "open" else None, now))
     await log_event(tid, actor, "create", {"status": status, "source": source, "msgs": source_message_ids or []})
     t = await get(tid)
-    await post_card(t, reply_to)
-    t = await get(tid)
+    if post:
+        await post_card(t, reply_to)
+        t = await get(tid)
     if status == "open" and assignee:
         pulled, _ = await bring_in(t, assignee, actor=actor)
         await _say(t, f"{feishu.at(assignee)} #{tid}「{t['title']}」交给你了，截止 {tu.fmt(due_at)}。" +
@@ -284,7 +289,9 @@ async def add_note(tid: int, text: str, actor: str = "bot") -> None:
     await refresh(await get(tid))
 
 
-async def confirm(tid: int, actor: str) -> tuple[bool, str]:
+async def confirm(tid: int, actor: str, announce: bool = True) -> tuple[bool, str]:
+    """announce=False（会议待办「全部确认建单」）：不逐张说「交给你了」，由调用方汇总成一句；
+    这时返回的第二项是拉人进群的说明（没有就是空字符串）。"""
     t = await get(tid)
     if not t:
         return False, "找不到这张单"
@@ -296,21 +303,27 @@ async def confirm(tid: int, actor: str) -> tuple[bool, str]:
                      (now, now, person(actor), tid))
     await log_event(tid, actor, "confirm")
     t = await get(tid)
+    if not t.get("card_message_id"):  # 会议待办没发过单张卡片，确认时发，回在会议汇总卡下面
+        from . import minutes
+        await post_card(t, await minutes.card_message_of(tid))
+        t = await get(tid)
     await refresh(t)
     if t.get("category") != "改进":
         bg.spawn(learning.check_recurrence(t), f"recur_{tid}")
     hint = ""
-    if t.get("due_at"):
+    if t.get("due_at") and announce:
         from .worker import _estimate_hint  # 按以往同类问题的用时，看会不会来不及
         hint = await _estimate_hint(t, t["due_at"] - tu.now())
+    pulled = ""
     if t.get("assignee_open_id"):
         pulled, _ = await bring_in(t, t["assignee_open_id"], actor=actor)  # 待确认时定的人可能不在群里
-        await _say(t, f"{feishu.at(t['assignee_open_id'])} #{tid}「{t['title']}」交给你了，截止 {tu.fmt(t.get('due_at'))}。"
-                      f"{hint}" + (f"{pulled}。" if pulled else ""))
-    else:
+        if announce:
+            await _say(t, f"{feishu.at(t['assignee_open_id'])} #{tid}「{t['title']}」交给你了，截止 {tu.fmt(t.get('due_at'))}。"
+                          f"{hint}" + (f"{pulled}。" if pulled else ""))
+    elif announce:
         await _say(t, f"#{tid} 已建单，还没定负责人。谁接手在群里说一声，我来改。")
     bg.spawn(warroom.maybe_auto(tid), f"war_room_{tid}")  # 停线、高优先级设备单：按群设置拉抢修群
-    return True, "已建单"
+    return True, "已建单" if announce else pulled
 
 
 async def drop(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:

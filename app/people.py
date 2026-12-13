@@ -33,6 +33,8 @@ DEFAULT_SETTINGS = {
     "extract_level": "normal",  # 自动建单的松紧：strict 少打扰、normal、loose 多记
     # 自动拉抢修群：off 不自动拉；high 高优先级的设备单和停线单；all 设备单和停线单不论级别。手动拉不受这个限制
     "war_room": "high",
+    # 会议标题关键字，比如 ["班前会", "生产例会"]：妙记生成后标题命中的，自动把会上的待办整理进本群
+    "meetings": [],
 }
 
 

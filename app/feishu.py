@@ -204,6 +204,45 @@ async def minute_info(minute_token: str) -> dict:
     return d.get("minute") or {}
 
 
+# ---------- 日历（会议待办写进责任人的日程） ----------
+# 接口按官方 SDK（lark_oapi.api.calendar.v4）和官方文档核对过路径和字段，没在真实飞书里试过。
+# 用应用身份在机器人自己的主日历上建日程，再把责任人加成参与人，日程就出现在他的日历里。
+
+_calendar: dict[str, str] = {}
+
+
+async def calendar_primary() -> str:
+    """机器人自己的主日历 id（POST calendars/primary，要 calendar:calendar:read 或 calendar:calendar:readonly）。"""
+    if not _calendar.get("id"):
+        d = await call("POST", "/open-apis/calendar/v4/calendars/primary", {"user_id_type": "open_id"})
+        cals = d.get("calendars") or []
+        cid = ((cals[0] if cals else {}).get("calendar") or {}).get("calendar_id") or ""
+        if not cid:
+            raise FeishuError(-1, "没拿到机器人的主日历", "calendar primary")
+        _calendar["id"] = cid
+    return _calendar["id"]
+
+
+async def calendar_create_event(calendar_id: str, summary: str, description: str, start: int, end: int,
+                                idempotency_key: str = "") -> str:
+    """建日程，返回 event_id。start、end 是秒级时间戳；idempotency_key 32–128 位，同一个键重复调用只建一次。
+    要 calendar:calendar 或 calendar:calendar.event:create。"""
+    tz = get_settings().tz_name
+    body = {"summary": summary[:200], "description": description[:2000],
+            "start_time": {"timestamp": str(int(start)), "timezone": tz},
+            "end_time": {"timestamp": str(int(end)), "timezone": tz}}
+    params = {"user_id_type": "open_id", **({"idempotency_key": idempotency_key} if idempotency_key else {})}
+    d = await call("POST", f"/open-apis/calendar/v4/calendars/{calendar_id}/events", params, body)
+    return (d.get("event") or {}).get("event_id") or ""
+
+
+async def calendar_add_attendees(calendar_id: str, event_id: str, open_ids: list[str], notify: bool = True) -> None:
+    """把人加成日程参与人（要 calendar:calendar 或 calendar:calendar.event:update；人要在本企业里）。"""
+    await call("POST", f"/open-apis/calendar/v4/calendars/{calendar_id}/events/{event_id}/attendees",
+               {"user_id_type": "open_id"},
+               {"attendees": [{"type": "user", "user_id": x} for x in open_ids], "need_notification": notify})
+
+
 # ---------- 云文档 ----------
 
 async def docx_raw(document_id: str) -> str:

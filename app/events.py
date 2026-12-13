@@ -1,4 +1,4 @@
-"""飞书长连接：收消息、收卡片按钮回调、机器人进群。
+"""飞书长连接：收消息、收卡片按钮回调、机器人进群、妙记生成。
 
 SDK 的长连接跑在单独的线程里（它有自己的事件循环），这里的回调是同步函数：
 收到事件就转交给主线程的事件循环处理，自己马上返回。卡片按钮要在 3 秒内回应，
@@ -13,6 +13,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 
 import lark_oapi as lark
 from lark_oapi.api.im.v1 import P2ImChatMemberBotAddedV1, P2ImChatMemberUserAddedV1, P2ImMessageReceiveV1
+from lark_oapi.api.minutes.v1 import P2MinutesMinuteGeneratedV1
 from lark_oapi.event.callback.model.p2_card_action_trigger import (
     CallBackCard, CallBackToast, P2CardActionTrigger, P2CardActionTriggerResponse)
 
@@ -248,6 +249,12 @@ async def on_card_action(value: dict, operator: str, chat_id: str = "") -> tuple
             from . import datasources
             ok, msg = await datasources.ticket_from_alert(str(value.get("w") or ""), chat_id, operator)
             return msg, "success" if ok else "error", None
+        if action == "mt_ok":  # 会议待办汇总卡：全部确认建单（卡片由 minutes.refresh 用接口更新）
+            ok, msg = await minutes.confirm_all(int(value.get("m") or 0), operator)
+            return msg, "success" if ok else "error", None
+        if action == "mt_skip":  # 会议待办汇总卡：这一项不用建 / 不关联
+            ok, msg = await minutes.skip_item(int(value.get("m") or 0), int(value.get("i") or 0), operator)
+            return msg, "success" if ok else "error", None
     except ValueError:
         return "按钮数据不对", "error", None
     try:
@@ -318,6 +325,11 @@ def _h_bot_added(data: P2ImChatMemberBotAddedV1) -> None:
     _submit(on_bot_added(ev))
 
 
+def _h_minute(data: P2MinutesMinuteGeneratedV1) -> None:
+    ev = _to_dict(data).get("event") or {}
+    _submit(minutes.on_generated(ev))
+
+
 def _h_user_added(data: P2ImChatMemberUserAddedV1) -> None:
     ev = _to_dict(data).get("event") or {}
     users = [{"open_id": (u.get("user_id") or {}).get("open_id", ""), "name": u.get("name", "")}
@@ -385,6 +397,7 @@ def start_ws(loop: asyncio.AbstractEventLoop, bot_open_id: str, on_dead) -> thre
                        .register_p2_im_message_receive_v1(_h_message)
                        .register_p2_im_chat_member_bot_added_v1(_h_bot_added)
                        .register_p2_im_chat_member_user_added_v1(_h_user_added)
+                       .register_p2_minutes_minute_generated_v1(_h_minute)  # 会开完、妙记生成：按群设置的会议关键字整理待办
                        .register_p2_card_action_trigger(_h_card)
                        .build())
             cli = lark.ws.Client(s.feishu_app_id, s.feishu_app_secret, event_handler=handler,

@@ -21,6 +21,7 @@ os.environ.setdefault("SIM_MODE", "1")  # 管理者看板不走飞书登录，�
 os.environ.setdefault("ADMIN_OPEN_IDS", "ou_sim_chen")  # 演示里陈静（生产计划）是全局管理员
 os.environ.setdefault("DATASOURCES_FILE", str(ROOT / "data" / "sim_datasources.json"))  # 模拟 MES 的只读查询
 os.environ.setdefault("BACKUP_TIME", "off")  # 演示数据不备份
+os.environ.setdefault("CALENDAR_SYNC", "1")  # 会议待办写日程：演示里显示成「私信（演示）」里的飞书日历邀请
 
 from .. import db, events, llm, preflight, roles, worker  # noqa: E402  环境变量要先于配置读取
 from ..config import get_settings  # noqa: E402

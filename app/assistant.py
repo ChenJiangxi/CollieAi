@@ -5,7 +5,7 @@ import logging
 import re
 
 from . import (bitable, datasources, db, decisions, digest, docs, entities, expertise, feishu, handover, knowledge, learning,
-               links, llm, mentoring, onboarding, people, prompts, report, roles, tickets, warroom)
+               links, llm, mentoring, minutes, onboarding, people, prompts, report, roles, tickets, warroom)
 from . import timeutil as tu
 from .cards import STATUS
 from .config import get_settings
@@ -97,7 +97,9 @@ TOOLS = [
         "knowledge_scope": {"type": "string", "enum": ["shared", "private"],
                             "description": "经验库范围：shared 和其他共享群互通；private 只用本群自己的经验"},
         "war_room": {"type": "string", "enum": ["off", "high", "all"],
-                     "description": "自动拉抢修群：off 不自动拉；high（默认）高优先级的设备单和停线单；all 设备单和停线单不论级别"}}),
+                     "description": "自动拉抢修群：off 不自动拉；high（默认）高优先级的设备单和停线单；all 设备单和停线单不论级别"},
+        "meetings": {"type": "array", "items": {"type": "string"},
+                     "description": "会议标题关键字的完整名单，比如 [\"班前会\"]：会开完妙记标题命中的，自动把会上的待办整理进本群；空数组表示不自动整理"}}),
     _fn("open_bitable", "开通或打开汇总所有工单、经验、标准做法和规矩的多维表，并给提问人开权限（只有全局管理员能用）", {}),
 ]
 
@@ -460,6 +462,11 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             if any(not re.fullmatch(r"\d{1,2}:\d{2}", x) for x in shifts):
                 return {"error": "交班时间要 HH:MM"}
             changes["shifts"] = shifts
+        if "meetings" in args:
+            kws = minutes.clean_keywords(args["meetings"] or [])
+            if kws is None:
+                return {"error": f"会议关键字最多 {minutes.MAX_KEYWORDS} 个，每个 2–{minutes.KEYWORD_LEN} 个字"}
+            changes["meetings"] = kws
         s = await people.update_settings(ctx.chat_id, changes)
         return {"ok": True, "现在的设置": s, "本群角色": await roles.describe(ctx.chat_id) or ["还没设"]}
 

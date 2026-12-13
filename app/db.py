@@ -292,6 +292,39 @@ CREATE TABLE IF NOT EXISTS minutes_seen (
   PRIMARY KEY (minute_token, chat_id)
 );
 
+-- 会议待办：一场会整理出来的一张汇总卡（妙记生成事件自动触发，或者群里发了妙记链接）
+CREATE TABLE IF NOT EXISTS meetings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  minute_token TEXT DEFAULT '',
+  title TEXT DEFAULT '',
+  started_at INTEGER,
+  source TEXT DEFAULT 'link',      -- link 群里发的妙记链接；event 妙记生成事件
+  message_id TEXT DEFAULT '',      -- 发链接的那条消息（事件触发的没有）
+  requester TEXT DEFAULT '',       -- 发链接的人或妙记所有者，记为工单提出人
+  card_message_id TEXT DEFAULT '',
+  decided_by TEXT DEFAULT '',      -- 谁点的「全部确认建单」
+  decided_at INTEGER,
+  calendar TEXT DEFAULT '',        -- 写日程的结果（几张写进去了、失败原因）
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS meetings_chat ON meetings(chat_id);
+
+-- 汇总卡上的每一项：kind=new 新建（先建成不单独发卡片的待确认单），kind=link 会上说的是本群在处理的单
+CREATE TABLE IF NOT EXISTS meeting_items (
+  meeting_id INTEGER NOT NULL,
+  idx INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  ticket_id INTEGER NOT NULL,
+  at TEXT DEFAULT '',              -- 会议里的时间点「03:41」
+  note TEXT DEFAULT '',            -- link：会上的说法，确认后记进那张单
+  state TEXT DEFAULT 'pending',    -- pending 待确认；done 建了或记了；skipped 不用建、不关联
+  decided_by TEXT DEFAULT '',
+  calendar_event_id TEXT DEFAULT '',
+  PRIMARY KEY (meeting_id, idx)
+);
+CREATE INDEX IF NOT EXISTS meeting_items_ticket ON meeting_items(ticket_id);
+
 -- 模型调用：每次一行，看板上看用量和估算费用，也用来管每天的 token 预算（明细留 120 天）
 CREATE TABLE IF NOT EXISTS llm_usage (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

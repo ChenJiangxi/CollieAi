@@ -183,6 +183,65 @@ async def download_resource(*_a, **_k) -> tuple[bytes, str]:
     return b"", ""
 
 
+# ---------- 妙记和日历（「模拟班前会结束」用） ----------
+
+MINUTES: dict[str, dict] = {}  # 演示里开完的会：妙记 token -> 标题、所有者、开始时间、总结、待办、逐字稿
+_events: dict[str, dict] = {}
+
+
+def new_minute(meeting: dict) -> str:
+    """登记一场刚开完的会，返回妙记 token（每点一次都是一条新妙记）。"""
+    token = f"obcnsim{uuid_mod.uuid4().hex[:12]}"
+    MINUTES[token] = {**meeting, "created": tu.now() - meeting.get("minutes_ago", 8) * 60}
+    return token
+
+
+def _minute(token: str) -> dict:
+    m = MINUTES.get(token)
+    if not m:
+        raise feishu.FeishuError(2091005, "妙记不存在或没有权限", "sim")
+    return m
+
+
+async def minute_info(token: str) -> dict:
+    m = _minute(token)
+    return {"token": token, "title": m["title"], "owner_id": m["owner"], "create_time": str(m["created"] * 1000),
+            "duration": str(m.get("duration_minutes", 6) * 60000), "url": f"https://sim.feishu.cn/minutes/{token}"}
+
+
+async def minute_artifacts(token: str) -> dict:
+    m = _minute(token)
+    return {"summary": m["summary"], "minute_todos": [{"content": c, "assignees": a, "is_done": False}
+                                                      for c, a in m.get("todos", [])]}
+
+
+async def minute_transcript(token: str) -> str:
+    return _minute(token)["transcript"]
+
+
+async def calendar_primary() -> str:
+    return "sim_calendar_collie"
+
+
+async def calendar_create_event(calendar_id: str, summary: str, description: str, start: int, end: int,
+                                idempotency_key: str = "") -> str:
+    for eid, ev in _events.items():  # 和飞书一样：同一个 idempotency_key 只建一次
+        if idempotency_key and ev["key"] == idempotency_key:
+            return eid
+    eid = f"sim_event_{uuid_mod.uuid4().hex[:10]}"
+    _events[eid] = {"summary": summary, "start": start, "end": end, "key": idempotency_key}
+    return eid
+
+
+async def calendar_add_attendees(calendar_id: str, event_id: str, open_ids: list[str], notify: bool = True) -> None:
+    """演示里没有日历：在「私信（演示）」里显示一条飞书日历的邀请通知。"""
+    ev = _events.get(event_id) or {}
+    when = f"{tu.fmt(ev.get('start'))}–{tu.local(ev['end']).strftime('%H:%M')}" if ev.get("end") else ""
+    for oid in open_ids:
+        await _insert(DM_CHAT, BOT_OPEN_ID, "text",
+                      {"text": f"→ {await _dm_name(oid)}：[飞书日历] {get_settings().bot_name} 邀请你参加日程「{ev.get('summary', '')}」{when}"})
+
+
 async def _unsupported(*_a, **_k):
     raise feishu.FeishuError(-1, "演示模式没有接这个飞书接口", "sim")
 
@@ -193,7 +252,9 @@ REPLACED = {
     "download_resource": download_resource, "send_text_to_user": send_text_to_user,
     "send_card_to_user": send_card_to_user, "create_chat": create_chat, "rename_chat": rename_chat,
     "add_chat_members": add_chat_members,
-    "minute_info": _unsupported, "minute_artifacts": _unsupported, "minute_transcript": _unsupported,
+    "minute_info": minute_info, "minute_artifacts": minute_artifacts, "minute_transcript": minute_transcript,
+    "calendar_primary": calendar_primary, "calendar_create_event": calendar_create_event,
+    "calendar_add_attendees": calendar_add_attendees,
     "wiki_node": _unsupported, "docx_meta": _unsupported, "docx_raw": _unsupported,  # 不然演示里贴文档链接会去连真飞书
     "bitable_create_app": _unsupported, "bitable_list_tables": _unsupported, "bitable_create_table": _unsupported,
     "bitable_delete_table": _unsupported, "bitable_create_record": _unsupported,

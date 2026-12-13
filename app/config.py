@@ -80,6 +80,8 @@ class Settings:
 
     # 多维表：每隔几分钟拉回一次人工改动（工单的状态、负责人、截止时间）并补推没推上去的；0 不拉也不补推
     bitable_pull_minutes: int = field(default_factory=lambda: _int("BITABLE_PULL_MINUTES", 5))
+    # 会议待办：「全部确认建单」后按截止时间写进责任人的飞书日程（1 开，要开通日历权限）
+    calendar_sync: bool = field(default_factory=lambda: _env("CALENDAR_SYNC") == "1")
 
     alarm_token: str = field(default_factory=lambda: _env("ALARM_TOKEN"))
     # 管理者看板：对外访问地址（飞书登录回调用，比如 https://collie.example.com），会话签名密钥（不填就由 App Secret 派生）

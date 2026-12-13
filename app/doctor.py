@@ -65,6 +65,16 @@ PROBES = [
 ]
 
 
+# 会议待办写日程（CALENDAR_SYNC=1）：读机器人主日历是真调用（只读）；建日程、加参与人用假日历号试
+_FAKE_CAL = "feishu.cn_colliedoctor@group.calendar.feishu.cn"
+CALENDAR_PROBES = [
+    ("读机器人主日历", "会议待办写日程", "POST", "/open-apis/calendar/v4/calendars/primary", None),
+    ("建日程", "会议待办写日程", "POST", f"/open-apis/calendar/v4/calendars/{_FAKE_CAL}/events", None),
+    ("加日程参与人", "会议待办写日程", "POST",
+     f"/open-apis/calendar/v4/calendars/{_FAKE_CAL}/events/colliedoctor_0/attendees", {"user_id_type": "open_id"}),
+]
+
+
 @dataclass
 class Item:
     status: str
@@ -171,6 +181,8 @@ def check_config(r: Report) -> None:
     if s.sim_mode:
         r.add(FAIL, "SIM_MODE", "开着：看板不走飞书登录，谁都能选人登录",
               "SIM_MODE 只给本地演示用（python -m app.sim 会自己打开），正式环境把它从 .env 和环境变量里去掉")
+    r.add(OK if s.calendar_sync else SKIP, "会议待办写日程",
+          "CALENDAR_SYNC=1，确认建单后写进责任人的飞书日程" if s.calendar_sync else "CALENDAR_SYNC 没开，会议待办只在群里提醒")
     if not s.alarm_token:
         r.add(SKIP, "设备告警接口", "ALARM_TOKEN 没设，接口关闭")
     elif len(s.alarm_token) < 16:
@@ -485,17 +497,13 @@ async def check_feishu(r: Report, chat_id: str = "", send: bool = False, dm: str
         else:
             r.add(FAIL, "所在的群", f"{e.code} {e.msg}", "机器人能力没启用时也会这样：先确认上面「机器人」一项正常")
 
-    for name, purpose, method, path, params, required in PROBES:
-        try:
-            await feishu.call(method, path, params)
-            r.add(OK, name, "权限正常")
-        except feishu.FeishuError as e:
-            if e.code in NO_SCOPE:
-                r.add(FAIL if required else WARN, name, f"缺权限：{e.msg}", _no_scope_fix(purpose))
-            elif e.code == -1:
-                r.add(WARN, name, f"没试成：{e.msg}")
-            else:
-                r.add(OK, name, f"没报缺权限（用假编号试的，接口回 {e.code}）")
+    for probe in PROBES:
+        await _probe(r, *probe)
+    if get_settings().calendar_sync:  # 开了会议待办写日程才查，查了就算必需
+        for probe in CALENDAR_PROBES:
+            await _probe(r, *probe, True)
+    else:
+        r.add(SKIP, "日历", "CALENDAR_SYNC 没开，不查日历权限")
 
     if chat_id:
         await _check_chat(r, chat_id, send)
@@ -506,6 +514,20 @@ async def check_feishu(r: Report, chat_id: str = "", send: bool = False, dm: str
         except feishu.FeishuError as e:
             r.add(FAIL, "私信", f"{e.code} {e.msg}",
                   "对方要在应用的「可用范围」里，open_id 要是这个应用下的（ou_ 开头，群里 @Collie「我的ID」可查）")
+
+
+async def _probe(r: Report, name: str, purpose: str, method: str, path: str, params: dict | None,
+                 required: bool) -> None:
+    try:
+        await feishu.call(method, path, params)
+        r.add(OK, name, "权限正常")
+    except feishu.FeishuError as e:
+        if e.code in NO_SCOPE:
+            r.add(FAIL if required else WARN, name, f"缺权限：{e.msg}", _no_scope_fix(purpose))
+        elif e.code == -1:
+            r.add(WARN, name, f"没试成：{e.msg}")
+        else:
+            r.add(OK, name, f"没报缺权限（用假编号试的，接口回 {e.code}）")
 
 
 async def _check_scopes(r: Report) -> None:
@@ -663,6 +685,8 @@ async def amain(args: argparse.Namespace) -> int:
     await check_service(r)
     print("\n体检查不到、要到飞书后台手动核对的：")
     print("  · 事件订阅选「长连接」，订阅 im.message.receive_v1、im.chat.member.bot.added_v1、im.chat.member.user.added_v1")
+    print("  · 要会开完自动整理待办：事件订阅再加 minutes.minute.generated_v1（妙记生成），群设置里写会议标题关键字；"
+          "妙记要对应用可见")
     print("  · 回调订阅选「长连接」，订阅 card.action.trigger")
     print("  · 「可用范围」包含要用 Collie 的人（私信、看板登录都要求在范围内）")
     print("  · 改过权限、事件之后，创建版本并发布，等企业管理员审批")

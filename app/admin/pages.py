@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from .. import db, people, roles, tickets, warroom
+from .. import db, minutes, people, roles, tickets, warroom
 from .. import timeutil as tu
 from ..cards import STATUS
 from ..config import get_settings
@@ -314,6 +314,7 @@ async def chat_settings(chat_id: str, user: dict = Depends(current)) -> dict:
         "owner": await people.name_of(c["owner_open_id"]) if c.get("owner_open_id") else "",
         "settings": {**{k: s[k] for k in ("role", "report_time", "auto_extract", "extract_level", "knowledge_scope", "shifts",
                                           "war_room")},
+                     "meetings": minutes.keywords(c),
                      "roles": chat_roles},
         "members": members,
         "global_roles": {r: [await people.name_of(x) for x in ids] for r, ids in (await roles.in_chat(roles.GLOBAL)).items()},
@@ -352,6 +353,7 @@ class ChatSettings(BaseModel):
     knowledge_scope: str | None = None
     shifts: list[str] | None = None
     war_room: str | None = None
+    meetings: list[str] | None = None  # 会议标题关键字的完整名单
 
 
 @router.put("/api/chats/{chat_id}")
@@ -399,6 +401,11 @@ async def save_chat_settings(chat_id: str, body: ChatSettings, user: dict = Depe
         if any(x is None for x in shifts):
             raise HTTPException(400, "交班时间要写成 HH:MM")
         changes["shifts"] = sorted(set(shifts))
+    if body.meetings is not None:
+        kws = minutes.clean_keywords(body.meetings)
+        if kws is None:
+            raise HTTPException(400, f"会议关键字最多 {minutes.MAX_KEYWORDS} 个，每个 2–{minutes.KEYWORD_LEN} 个字")
+        changes["meetings"] = kws
     changes = {k: v for k, v in changes.items() if v != old.get(k)}
     if changes:
         await people.update_settings(chat_id, changes)

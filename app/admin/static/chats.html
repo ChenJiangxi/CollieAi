@@ -163,6 +163,10 @@ function render() {
     <div class="hint">${scopeNow === "shared" ? "本群的经验、标准做法会给其他互通的群参考，也能用到它们的" : "只用本群自己的经验，本群的经验也不给别的群看"}</div></div></div>`);
   html.push(`<div class="field"><div class="label">抢修群</div><div>${seg("war", [["off", "不自动拉"], ["high", "高优先级设备单和停线单"], ["all", "设备单和停线单都拉"]], s.war_room || "high")}
     <div class="hint">${(s.war_room || "high") === "off" ? "不自动拉；工单卡片上的「拉抢修群」和 @Collie 仍然可以用" : "工单开始处理时自动建群，拉负责人、提出人和本群的班长、设备进去"}</div></div></div>`);
+  const mt = s.meetings || [];
+  html.push(`<div class="field"><div class="label">会议待办</div><div><div class="picks">${mt.map((x) => `<span class="pick">${esc(x)}<button data-mt="${esc(x)}" aria-label="去掉 ${esc(x)}">×</button></span>`).join("") || '<span class="none">不自动整理</span>'}
+      <input type="text" id="mt-new" maxlength="20" placeholder="会议标题关键字，比如 班前会" aria-label="新的会议标题关键字"><button type="button" class="btn" id="mt-add">添加</button></div>
+    <div class="hint">${mt.length ? "妙记标题含这些字的会，开完自动把待办整理进本群" : "群里发妙记链接照样整理；加了关键字，会开完就自动整理"}</div></div></div>`);
   html.push(`<div class="field"><div class="label">交班时间</div><div><div class="picks">${s.shifts.map((x) => `<span class="pick">${esc(x)}<button data-shift="${esc(x)}" aria-label="去掉 ${esc(x)}">×</button></span>`).join("") || '<span class="none">不倒班</span>'}
       <input type="time" id="shift-new" aria-label="新的交班时间"><button type="button" class="btn" id="shift-add">添加</button></div>
     ${s.shifts.length ? '<div class="hint">到点在群里发交接班摘要</div>' : ""}</div></div>`);
@@ -222,6 +226,15 @@ function bind() {
     if (!draft.shifts.includes(v)) draft.shifts = [...draft.shifts, v].sort();
     render(); $("#shift-new").focus();
   };
+  document.querySelectorAll("[data-mt]").forEach((b) => b.onclick = () => { draft.meetings = draft.meetings.filter((x) => x !== b.dataset.mt); render(); $("#mt-new").focus(); });
+  const addMt = () => {
+    const v = $("#mt-new").value.replace(/\s+/g, "");
+    if (v.length < 2) { $("#mt-new").focus(); return; }
+    if (!draft.meetings.includes(v)) draft.meetings = [...draft.meetings, v];
+    render(); $("#mt-new").focus();
+  };
+  $("#mt-add").onclick = addMt;
+  $("#mt-new").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); addMt(); } };
   bindSave();
 }
 

@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from .. import bg, db, events, people, worker
+from .. import bg, db, events, minutes, people, worker
 from .. import timeutil as tu
 from ..cards import STATUS
 from ..config import get_settings
@@ -134,6 +134,17 @@ async def forward(body: ForwardBody) -> dict:
     return {"now": tu.fmt_model(tu.now())}
 
 
+@router.post("/api/meeting")
+async def meeting() -> dict:
+    """「模拟班前会结束」：登记一条新妙记，走和飞书「妙记生成」事件一样的流程（按群设置的会议关键字找群）。"""
+    title = f"{tu.local().month}月{tu.local().day}日 {seed.MEETING['title']}"
+    token = backend.new_minute({**seed.MEETING, "title": title})
+    chats = await minutes.chats_for(title)
+    bg.spawn(minutes.on_generated({"minute_token": token, "minute_source": {"source_type": "meeting"}}),
+             f"sim_minute_{token}")
+    return {"title": title, "chat_id": chats[0] if chats else ""}
+
+
 @router.get("/api/tickets")
 async def tickets(chat_id: str) -> dict:
     rows = await db.fetchall("SELECT * FROM tickets WHERE chat_id=? AND status!='dropped' ORDER BY "
@@ -141,13 +152,16 @@ async def tickets(chat_id: str) -> dict:
                              (chat_id,))
     now = tu.now()
     out = []
+    meeting_cards = {r["ticket_id"]: r["card_message_id"] for r in await db.fetchall(  # 会议待办没确认前只在汇总卡上
+        "SELECT i.ticket_id, m.card_message_id FROM meeting_items i JOIN meetings m ON m.id=i.meeting_id "
+        "WHERE m.chat_id=? AND i.kind='new'", (chat_id,))}
     for t in rows[:30]:
         out.append({
             "id": t["id"], "title": t["title"], "status": t["status"], "status_label": STATUS[t["status"]][0],
             "assignee": await people.name_of(t["assignee_open_id"], chat_id) if t["assignee_open_id"] else "未定",
             "due": tu.fmt(t["due_at"]) if t["due_at"] else "",
             "overdue": bool(t["due_at"] and t["status"] == "open" and t["due_at"] < now),
-            "card_message_id": t["card_message_id"],
+            "card_message_id": t["card_message_id"] or meeting_cards.get(t["id"], ""),
         })
     exp = await db.fetchone("SELECT COUNT(*) AS n FROM experiences")
     return {"tickets": out, "experiences": (exp or {}).get("n", 0)}

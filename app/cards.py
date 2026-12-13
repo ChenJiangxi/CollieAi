@@ -160,6 +160,43 @@ def update_card(t: dict, before: dict, after: dict, quote: str, footer: str, eve
     return _card(title, "grey" if undone_by else "wathet", els)
 
 
+def meeting_card(m: dict, items: list[dict], footer: str) -> dict:
+    """会议待办汇总卡「{会议名} · 待办已提取」。m 是 meetings 的一行；items 每项：
+    idx、kind（new 新建 / link 本群在处理的单）、ticket（工单行）、state（pending / done / skipped，已按工单现状算好）、
+    at（会议里的时间点）、line（这一项下面的一句灰字，比如「已关联进行中工单 #5，验收结果自动回填」）。"""
+    pending = [x for x in items if x["state"] == "pending"]
+    links = sum(1 for x in items if x["kind"] == "link")
+    head = (f"{tu.fmt(m['started_at'])} 开的会，" if m.get("started_at") else "") + f"整理出 {len(items)} 项" \
+        + (f"，其中 {links} 项是本群在处理的单" if links else "")
+    els: list[dict] = [_md(f"<font color='grey'>{head}</font>")]
+    for i, x in enumerate(items, 1):
+        t = x["ticket"]
+        if x["state"] == "pending" and x["kind"] == "new":
+            tag = "待确认"
+        else:
+            tag = STATUS.get(t["status"], ("", ""))[0] if x["state"] != "skipped" else ("不关联" if x["kind"] == "link" else "不建")
+        title = f"~~{t['title']}~~" if x["state"] == "skipped" else t["title"]
+        src = f"会议 {x['at']}" if x.get("at") else "会议"
+        lines = [f"**{i}. {title}**　<font color='grey'>#{t['id']} {tag}</font>",
+                 f"责任人 {card_at(t.get('assignee_open_id') or '')}　·　节点 {_due_text(t)}　·　来源 {src}"]
+        if x.get("line"):
+            lines.append(f"<font color='grey'>{x['line']}</font>")
+        el = _md("\n".join(lines))
+        if x["state"] == "pending":
+            el["extra"] = _button("不关联" if x["kind"] == "link" else "不用建",
+                                  {"a": "mt_skip", "m": m["id"], "i": x["idx"]})
+        els.append({"tag": "hr"})
+        els.append(el)
+    if pending:
+        els.append({"tag": "hr"})
+        els.append({"tag": "action", "actions": [_button("全部确认建单", {"a": "mt_ok", "m": m["id"]}, "primary")]})
+        els.append(_note("责任人或节点不对，先在群里说（比如「#12 负责人改成 @某某」），再点全部确认"))
+    els.append(_note(footer))
+    name = m.get("title") or "会议"
+    template = "indigo" if pending else "green" if any(x["state"] == "done" for x in items) else "grey"
+    return _card(f"{name} · 待办已提取", template, els)
+
+
 def notice_card(text: str, ticket_id: int, event_id: int | None) -> dict:
     """一段说明，带撤销按钮。"""
     els = [_md(text)]

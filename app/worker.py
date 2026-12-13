@@ -75,8 +75,10 @@ async def reminders() -> None:
             await _remind_accept(r["id"])
         except Exception:
             log.exception("#%s 验收提醒出错", r["id"])
+    # 会议待办还没确认时只在汇总卡上，不补发单张卡片
     rows = await db.fetchall("SELECT id FROM tickets WHERE status IN ('draft','open','resolved') AND card_message_id='' "
-                             "AND card_attempts<5 AND created_at>?", (tu.now() - 86400,))
+                             "AND card_attempts<5 AND created_at>? "
+                             "AND NOT (status='draft' AND id IN (SELECT ticket_id FROM meeting_items))", (tu.now() - 86400,))
     for r in rows:
         t = await tickets.get(r["id"])
         if t and not t["card_message_id"]:
