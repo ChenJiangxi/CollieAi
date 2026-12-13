@@ -225,6 +225,11 @@ async def _quote(refs: list[dict], new_ids: set, chat_id: str) -> str:
     return "　".join(parts)
 
 
+def _future(due: int | None) -> int | None:
+    """模型给的截止时间已经过去了就不要，草稿卡片上留空，确认时再定。"""
+    return due if due and due > tu.now() - 300 else None
+
+
 def _tid(a: dict) -> int | None:
     try:
         return int(str(a.get("ticket", "")).lstrip("#"))
@@ -304,7 +309,7 @@ async def _apply(cx: dict, a: dict) -> None:
             category=str(a.get("category") or ""), equipment=str(a.get("equipment") or ""),
             part=str(a.get("part") or ""), process=str(a.get("process") or ""),
             assignee=oid_of.get(str(a.get("assignee") or ""), ""), reporter=reporter,
-            due_at=tu.parse(a.get("due")), status="draft", source="chat",
+            due_at=_future(tu.parse(a.get("due"))), status="draft", source="chat",
             source_message_ids=[m["message_id"] for m in refs],
             reply_to=refs[-1]["message_id"] if refs else "")
         active[t["id"]] = t
@@ -315,11 +320,17 @@ async def _apply(cx: dict, a: dict) -> None:
     if tid is None or tid not in active:
         return
     t = active[tid]
+    # 只依据旧消息的改动不执行：这些消息上一轮已经处理过，有人撤销了那次改动、退回了单子以后，
+    # 模型看到旧消息常会把同样的改动再做一遍（撤销了改派又被改回去）
+    stale = bool(refs) and not any(m["id"] in cx["new_ids"] for m in refs)
+    if stale and kind in ("update", "resolve", "drop", "accept", "reject"):
+        log.info("#%s 的 %s 只依据旧消息，不执行", tid, kind)
+        return
     if kind == "update":
         changes: dict = {}
         if a.get("assignee") and oid_of.get(str(a["assignee"])):
             changes["assignee_open_id"] = oid_of[str(a["assignee"])]
-        due = tu.parse(a.get("due"))
+        due = _future(tu.parse(a.get("due")))  # 已经过去的时间（说「今天下班前」时已经下班了）不填，免得一改就超时
         if due:
             changes["due_at"] = due
         if a.get("priority") in ("高", "中", "低"):
@@ -327,8 +338,8 @@ async def _apply(cx: dict, a: dict) -> None:
         if changes:
             await tickets.update(tid, changes, "bot", str(a.get("reason") or ""), notify=t["status"] != "draft",
                                  quote=await _quote(refs, cx["new_ids"], chat_id))
-        if a.get("note") and (not refs or any(m["id"] in cx["new_ids"] for m in refs)):
-            await tickets.add_note(tid, str(a["note"]))  # 只依据旧消息的进展已经记过，模型常会重复写
+        if a.get("note"):
+            await tickets.add_note(tid, str(a["note"]))
         await _notify(cx, tid, a)
     elif kind == "resolve":
         actor = oid_of.get(str(a.get("by") or "")) or (refs[-1]["sender_open_id"] if refs else "bot")

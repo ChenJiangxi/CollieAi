@@ -48,8 +48,9 @@ def _due_text(t: dict) -> str:
     return text
 
 
-def ticket_card(t: dict, footer: str = "", in_war_room: bool = False) -> dict:
-    """in_war_room：发在抢修群里的那份（按钮照常能点）；原群那份在拉了抢修群以后写一句「进展在抢修群同步」。"""
+def ticket_card(t: dict, footer: str = "", in_war_room: bool = False, war_room_button: bool = False) -> dict:
+    """in_war_room：发在抢修群里的那份（按钮照常能点）；原群那份在拉了抢修群以后写一句「进展在抢修群同步」。
+    war_room_button：放不放「拉抢修群」按钮，由调用方按 warroom.offer_button 判断（外部群、抢修群里的单不放）。"""
     label, template = STATUS.get(t["status"], ("", "blue"))
     tid = t["id"]
     els: list[dict] = []
@@ -88,7 +89,7 @@ def ticket_card(t: dict, footer: str = "", in_war_room: bool = False) -> dict:
         actions = [_button("处理完了", {"a": "resolve", "t": tid}, "primary"),
                    _button("延后 1 小时", {"a": "snooze1h", "t": tid}),
                    _button("延到明早 9 点", {"a": "snooze_morning", "t": tid})]
-        if not t.get("war_room"):
+        if war_room_button and not t.get("war_room"):
             actions.append(_button("拉抢修群", {"a": "war_room", "t": tid}))
     elif t["status"] == "resolved":
         actions = [_button("验收通过", {"a": "accept", "t": tid}, "primary"),

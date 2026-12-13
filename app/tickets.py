@@ -50,7 +50,8 @@ async def refresh(t: dict, footer: str = "") -> None:
     """把群里那张卡片改成最新状态，并同步多维表。"""
     if t.get("card_message_id"):
         try:
-            await feishu.patch_card(t["card_message_id"], cards.ticket_card(t, footer))
+            await feishu.patch_card(t["card_message_id"], cards.ticket_card(
+                t, footer, war_room_button=await warroom.offer_button(t)))
         except feishu.FeishuError as e:
             log.warning("更新 #%s 卡片失败：%s", t["id"], e)
     bg.spawn(bitable.sync_ticket(t), f"sync_ticket_{t['id']}")
@@ -115,7 +116,7 @@ async def _dm_stuck(t: dict, open_id: str, what: str, stuck: list[dict]) -> bool
         owner = await people.name_of(row["owner_open_id"], stuck[0]["chat_id"])
     role = "负责" if what == "负责人" else "一起协办"
     text = (f"#{t['id']}「{t['title']}」现在由你{role}，截止 {tu.fmt(t.get('due_at'))}。" +
-            (f"情况：{t['detail'][:120]}。" if t.get("detail") else "") +
+            (f"情况：{t['detail'][:120].rstrip('。.；; ')}。" if t.get("detail") else "") +
             f"这张单在群{groups}里跟进，我没能拉你进群（{stuck[0]['why']}），"
             f"请找{'群主 ' + owner if owner else '群主'}拉你进去。进群前想了解这张单，可以直接私聊问我。")
     try:
@@ -157,7 +158,7 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
 
 async def post_card(t: dict, reply_to: str = "") -> bool:
     """把工单卡片发到群里（优先回复在原消息下面）。失败记一次尝试，worker 会补发。"""
-    card = cards.ticket_card(t)
+    card = cards.ticket_card(t, war_room_button=await warroom.offer_button(t))
     mid = ""
     try:
         if reply_to:

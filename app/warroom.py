@@ -52,6 +52,14 @@ def is_war_room(chat: dict | None) -> bool:
     return bool(people.settings_of(chat).get("war_room_of"))
 
 
+async def offer_button(t: dict) -> bool:
+    """工单卡片上要不要放「拉抢修群」按钮：已经拉过的、外部群的、本身就在抢修群里的单不放（点了也拉不成）。"""
+    if t.get("war_room") or t.get("status") != "open":
+        return False
+    chat = await db.fetchone("SELECT external, settings FROM chats WHERE chat_id=?", (t["chat_id"],))
+    return not (chat and (chat.get("external") or is_war_room(chat)))
+
+
 async def link_of(t: dict) -> dict | None:
     if not t.get("war_room"):
         return None
@@ -113,8 +121,9 @@ async def maybe_auto(tid: int) -> None:
         log.warning("#%s 自动拉抢修群没成：%s", tid, msg)
 
 
-async def open_for(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:
-    """给一张处理中的单拉抢修群。返回（成没成, 说明）。"""
+async def open_for(tid: int, actor: str, reason: str = "", tell_origin: bool = True) -> tuple[bool, str]:
+    """给一张处理中的单拉抢修群。返回（成没成, 说明）。
+    tell_origin=False：@Collie 要求拉群时，Collie 的回答就在原群里，不再在原卡片下另说一遍。"""
     from . import tickets
 
     t = await tickets.get(tid)
@@ -175,16 +184,18 @@ async def open_for(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:
         await db.execute("UPDATE ticket_links SET card_message_id=? WHERE ticket_id=? AND chat_id=?", (mid, tid, chat_id))
     except feishu.FeishuError as e:
         log.warning("抢修群 %s 发工单卡片失败：%s", chat_id, e)
-    try:
-        text = f"已拉抢修群「{name}」，#{tid} 的进展在那边同步。"
-        if t.get("card_message_id"):
-            await feishu.reply_text(t["card_message_id"], text)
-        else:
-            await feishu.send_text(t["chat_id"], text)
-    except feishu.FeishuError as e:
-        log.warning("#%s 在原群说明抢修群失败：%s", tid, e)
+    if tell_origin:
+        try:
+            text = f"已拉抢修群「{name}」，#{tid} 的进展在那边同步。"
+            if t.get("card_message_id"):
+                await feishu.reply_text(t["card_message_id"], text)
+            else:
+                await feishu.send_text(t["chat_id"], text)
+        except feishu.FeishuError as e:
+            log.warning("#%s 在原群说明抢修群失败：%s", tid, e)
     await tickets.refresh(t)  # 原卡片去掉「拉抢修群」按钮，写上进展在抢修群同步
-    return True, f"已拉抢修群「{name}」"
+    names = [await people.name_of(x, t["chat_id"]) for x in members]
+    return True, f"已拉抢修群「{name}」，拉入 {'、'.join(names)}"
 
 
 async def wrap_up(t: dict, experience_id: int | None = None) -> None:
@@ -202,6 +213,14 @@ async def wrap_up(t: dict, experience_id: int | None = None) -> None:
         log.warning("抢修群 %s 发处理小结失败：%s", chat_id, e)
     row = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (chat_id,))
     name = (row or {}).get("name") or _name(t)
+    # 原群：卡片改了不会有提醒，回一句让原群的人知道结果（比如停线已恢复）
+    if t.get("card_message_id"):
+        done = (f"已在抢修群「{name}」结案：{(t.get('result') or '已处理').strip()[:120]}" if t["status"] == "closed"
+                else f"已撤单，抢修群「{name}」保留")
+        try:
+            await feishu.reply_text(t["card_message_id"], f"#{t['id']}「{t['title']}」{done}")
+        except feishu.FeishuError as e:
+            log.warning("#%s 在原群说结案失败：%s", t["id"], e)
     prefix = CLOSED_PREFIX[t["status"]]
     if any(name.startswith(p) for p in CLOSED_PREFIX.values()):
         return

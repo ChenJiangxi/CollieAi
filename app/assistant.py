@@ -140,6 +140,14 @@ class Ctx:
         return list(allowed)
 
 
+def _past_due(due: int | None) -> str:
+    """截止时间已经过了（「今天下班前」说的时候已经下班了）：不填，让模型问清楚，返回给模型的说明。"""
+    if due and due < tu.now() - 300:
+        return (f"截止 {tu.fmt_model(due)} 已经过了（现在 {tu.fmt_model(tu.now())}），没填截止；"
+                f"回复里问提问人要改到什么时候，别自己定")
+    return ""
+
+
 async def resolve_person(ctx: Ctx, name: str | None) -> str | None:
     if not name:
         return None
@@ -227,14 +235,17 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         if ctx.chat_type == "p2p":
             return {"error": "私聊里不能建单：卡片、提醒都要发在群里。请到对应的群里 @我 建单"}
         assignee = await resolve_person(ctx, args.get("assignee")) or ""
+        due = tu.parse(args.get("due"))
+        late = _past_due(due)
         t = await tickets.create(
             ctx.chat_id, title=str(args.get("title") or "")[:40], detail=str(args.get("detail") or ""),
             priority=str(args.get("priority") or "中"), equipment=str(args.get("equipment") or ""),
             part=str(args.get("part") or ""), process=str(args.get("process") or ""), assignee=assignee,
-            reporter=ctx.asker, due_at=tu.parse(args.get("due")), status="open", source="ask", actor=ctx.asker)
+            reporter=ctx.asker, due_at=None if late else due, status="open", source="ask", actor=ctx.asker)
         missing = [x for x, v in (("负责人", assignee), ("截止时间", t.get("due_at"))) if not v]
         return {"ok": True, "id": t["id"], "缺": missing,
-                "说明": "卡片已经发到群里" + ("" if not args.get("assignee") or assignee else f"；没找到「{args['assignee']}」")}
+                "说明": "卡片已经发到群里" + ("" if not args.get("assignee") or assignee else f"；没找到「{args['assignee']}」")
+                + (f"；{late}" if late else "")}
 
     if name == "update_ticket":
         tid = int(args["id"])
@@ -247,18 +258,24 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             if not oid:
                 return {"error": f"没找到「{args['assignee']}」"}
             changes["assignee_open_id"] = oid
+        late = ""
         if args.get("due"):
             due = tu.parse(args["due"])
             if not due:
                 return {"error": "时间格式不对，要 YYYY-MM-DD HH:MM"}
-            changes["due_at"] = due
+            late = _past_due(due)
+            if not late:
+                changes["due_at"] = due
         if args.get("priority"):
             changes["priority"] = args["priority"]
         quote = f"{await people.name_of(ctx.asker, ctx.chat_id)}：{ctx.text[:120]}" if ctx.text else ""
         eid = await tickets.update(tid, changes, ctx.asker, notify=True, quote=quote) if changes else None
         if args.get("note"):
             await tickets.add_note(tid, str(args["note"]), ctx.asker)
-        return {"ok": True, "改动": bool(eid) or bool(args.get("note"))}
+        out = {"ok": True, "改动": bool(eid) or bool(args.get("note"))}
+        if late:
+            out["说明"] = late
+        return out
 
     if name == "resolve_ticket":
         ok, msg = await tickets.resolve(int(args["id"]), ctx.asker, str(args.get("result") or ""),
@@ -395,8 +412,10 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         t = await tickets.get(tid)
         if not t or not await ctx.sees_ticket(t):
             return {"error": "没有这张单，或者它不在你所在的群里"}
-        ok, msg = await warroom.open_for(tid, ctx.asker, f"{await people.name_of(ctx.asker, ctx.chat_id)} 要求拉群")
-        return {"ok": ok, "说明": msg + ("。新群里已经发了说明和工单卡片，回复里简单说一句就好" if ok else "")}
+        ok, msg = await warroom.open_for(tid, ctx.asker, f"{await people.name_of(ctx.asker, ctx.chat_id)} 要求拉群",
+                                         tell_origin=False)
+        return {"ok": ok, "说明": msg + ("。新群里已经发了说明和工单卡片，回复里简单说一句就好，拉了谁照这里写的说，别添人"
+                                       if ok else "")}
 
     if name == "handover":
         if ctx.chat_type == "p2p":
@@ -514,7 +533,7 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
 
 def _clean(text: str) -> str:
     text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
-    text = re.sub(r"^#+\s*", "", text, flags=re.M)
+    text = re.sub(r"^#{1,6}(?!\d)\s*", "", text, flags=re.M)  # 去掉标题符号，但行首的工单号「#18」要留着
     return text.strip()
 
 
