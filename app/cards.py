@@ -50,22 +50,38 @@ def _due_text(t: dict) -> str:
 
 def ticket_card(t: dict, footer: str = "", in_war_room: bool = False, war_room_button: bool = False) -> dict:
     """in_war_room：发在抢修群里的那份（按钮照常能点）；原群那份在拉了抢修群以后写一句「进展在抢修群同步」。
-    war_room_button：放不放「拉抢修群」按钮，由调用方按 warroom.offer_button 判断（外部群、抢修群里的单不放）。"""
+    war_room_button：放不放「拉抢修群」按钮，由调用方按 warroom.offer_button 判断（外部群、抢修群里的单不放）。
+    设备告警自动派的单（有 instructions）画成维修工单：设备、优先级、处理人、要求完成、故障、处置要求，底部写明来源。"""
     label, template = STATUS.get(t["status"], ("", "blue"))
     tid = t["id"]
+    repair = bool(t.get("instructions"))
     els: list[dict] = []
-    els.append({"tag": "div", "fields": [
-        _field("负责人", card_at(t.get("assignee_open_id") or "")),
-        _field("截止", _due_text(t)),
-        _field("级别", t.get("priority") or "中"),
-        _field("提出", card_at(t.get("reporter_open_id") or "") if t.get("reporter_open_id") else "—"),
-    ]})
+    if repair:
+        els.append({"tag": "div", "fields": [
+            _field("设备", t.get("equipment") or "—"),
+            _field("优先级", t.get("priority") or "中"),
+            _field("处理人", card_at(t.get("assignee_open_id") or "")),
+            _field("要求完成", _due_text(t)),
+        ]})
+    else:
+        els.append({"tag": "div", "fields": [
+            _field("负责人", card_at(t.get("assignee_open_id") or "")),
+            _field("截止", _due_text(t)),
+            _field("级别", t.get("priority") or "中"),
+            _field("提出", card_at(t.get("reporter_open_id") or "") if t.get("reporter_open_id") else "—"),
+        ]})
     followers = json.loads(t.get("followers") or "[]")
     if followers:
         els.append(_md("**跟学**　" + " ".join(card_at(x) for x in followers)))
-    if t.get("detail"):
-        els.append(_md(t["detail"][:600]))
-    tags = "　".join(x for x in (t.get("equipment"), t.get("part"), t.get("process")) if x)
+    if repair:
+        if t.get("detail"):
+            els.append(_md(f"**故障**\n{t['detail'][:400]}"))
+        els.append(_md(f"**处置要求**\n{t['instructions']}"))
+        tags = "　".join(x for x in (t.get("part"), t.get("process")) if x)
+    else:
+        if t.get("detail"):
+            els.append(_md(t["detail"][:600]))
+        tags = "　".join(x for x in (t.get("equipment"), t.get("part"), t.get("process")) if x)
     if tags:
         els.append(_md(f"<font color='grey'>{tags}</font>"))
     notes = json.loads(t.get("notes") or "[]")
@@ -106,6 +122,9 @@ def ticket_card(t: dict, footer: str = "", in_war_room: bool = False, war_room_b
         els.append(_note("由提出人或本群验收人点验收；验收后处理过程存进经验库"))
     if footer:
         els.append(_note(footer))
+    if repair:
+        els.append(_note(f"{get_settings().bot_name} · 设备告警触发 · 自动派单"))
+        return _card(f"{label} · 维修工单 #{tid} {t['title']}", template, els)
     return _card(f"{label} · #{tid} {t['title']}", template, els)
 
 

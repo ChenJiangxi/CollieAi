@@ -163,6 +163,9 @@ function render() {
     <div class="hint">${scopeNow === "shared" ? "本群的经验、标准做法会给其他互通的群参考，也能用到它们的" : "只用本群自己的经验，本群的经验也不给别的群看"}</div></div></div>`);
   html.push(`<div class="field"><div class="label">抢修群</div><div>${seg("war", [["off", "不自动拉"], ["high", "高优先级设备单和停线单"], ["all", "设备单和停线单都拉"]], s.war_room || "high")}
     <div class="hint">${(s.war_room || "high") === "off" ? "不自动拉；工单卡片上的「拉抢修群」和 @Collie 仍然可以用" : "工单开始处理时自动建群，拉负责人、提出人和本群的班长、设备进去"}</div></div></div>`);
+  const ad = s.auto_dispatch || "high";
+  html.push(`<div class="field"><div class="label">设备告警</div><div>${seg("dispatch", [["off", "出待确认卡"], ["high", "高优先级直接派单"], ["all", "都直接派单"]], ad)}
+    <div class="hint">${ad === "off" ? "告警接口和监控来的告警等人确认；其他机器人发的告警当普通消息识别" : "直接派给本群设备（优先处理过这台设备的人），写好处置要求，本班次内完成"}</div></div></div>`);
   const mt = s.meetings || [];
   html.push(`<div class="field"><div class="label">会议待办</div><div><div class="picks">${mt.map((x) => `<span class="pick">${esc(x)}<button data-mt="${esc(x)}" aria-label="去掉 ${esc(x)}">×</button></span>`).join("") || '<span class="none">不自动整理</span>'}
       <input type="text" id="mt-new" maxlength="20" placeholder="会议标题关键字，比如 班前会" aria-label="新的会议标题关键字"><button type="button" class="btn" id="mt-add">添加</button></div>
@@ -214,6 +217,7 @@ function bind() {
     if (b.dataset.seg === "level") { draft.auto_extract = v !== "off"; if (v !== "off") draft.extract_level = v; }
     if (b.dataset.seg === "scope") draft.knowledge_scope = v;
     if (b.dataset.seg === "war") draft.war_room = v;
+    if (b.dataset.seg === "dispatch") draft.auto_dispatch = v;
     if (b.dataset.seg === "rt") draft.report_time = v === "off" ? "off" : v === "custom" ? (draft.report_time && draft.report_time !== "off" ? draft.report_time : cur.defaults.report_time) : "";
     render();
     document.querySelector(`[data-seg="${b.dataset.seg}"][data-v="${v}"]`)?.focus();

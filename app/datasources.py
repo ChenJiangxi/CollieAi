@@ -8,7 +8,8 @@
                "chats": "*"（所有内部群）或 ["oc_xxx"]（只给列出的群；外部群必须这样单独列出才能查）,
                "max_rows": 200}],
   "watches": [{"name": "本周交付风险", "source": "mes", "chat": "oc_xxx", "every_minutes": 60,
-               "sql": "SELECT ……", "hint": "这条监控在看什么"}]
+               "sql": "SELECT ……", "hint": "这条监控在看什么",
+               "alarm": false}]   # true：查出来的是设备告警（比如测点超阈值），不发风险预警卡，按群设置自动派单（alarms.py）
 }
 
 安全：
@@ -228,6 +229,13 @@ async def run_watches() -> None:
             await db.execute("UPDATE watch_state SET last_hash=? WHERE name=?", (digest, name))
             continue  # 没有风险，或者和上次一样：不重复报
         await db.execute("UPDATE watch_state SET last_hash=?, last_alert=? WHERE name=?", (digest, tu.now(), name))
+        if w.get("alarm"):  # 设备告警类的监控：每行交给 alarms 派单；解析不出来（或超了预算）照旧发预警卡
+            from . import alarms
+            try:
+                if await alarms.from_watch(w, rows):
+                    continue
+            except Exception:
+                log.exception("监控 %s 按设备告警派单出错", name)
         await db.kv_set(f"watch_rows:{name}", {"rows": rows[:30], "hint": w.get("hint", ""), "chat": w["chat"],
                                                "at": tu.now()})
         points: list[str] = []

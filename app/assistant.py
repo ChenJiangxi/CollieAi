@@ -4,8 +4,8 @@ import json
 import logging
 import re
 
-from . import (bitable, datasources, db, decisions, digest, docs, entities, expertise, feishu, handover, knowledge, learning,
-               links, llm, mentoring, minutes, onboarding, people, prompts, report, roles, tickets, warroom)
+from . import (alarms, bitable, datasources, db, decisions, digest, docs, entities, expertise, feishu, handover, knowledge,
+               learning, links, llm, mentoring, minutes, onboarding, people, prompts, report, roles, tickets, warroom)
 from . import timeutil as tu
 from .cards import STATUS
 from .config import get_settings
@@ -98,6 +98,9 @@ TOOLS = [
                             "description": "经验库范围：shared 和其他共享群互通；private 只用本群自己的经验"},
         "war_room": {"type": "string", "enum": ["off", "high", "all"],
                      "description": "自动拉抢修群：off 不自动拉；high（默认）高优先级的设备单和停线单；all 设备单和停线单不论级别"},
+        "auto_dispatch": {"type": "string", "enum": ["off", "high", "all"],
+                          "description": "设备告警自动派单（告警接口、监控、其他机器人发的告警）：off 不自动派，出待确认卡；"
+                                         "high（默认）高优先级的直接派给本群设备；all 不论级别都直接派"},
         "meetings": {"type": "array", "items": {"type": "string"},
                      "description": "会议标题关键字的完整名单，比如 [\"班前会\"]：会开完妙记标题命中的，自动把会上的待办整理进本群；空数组表示不自动整理"}}),
     _fn("open_bitable", "开通或打开汇总所有工单、经验、标准做法和规矩的多维表，并给提问人开权限（只有全局管理员能用）", {}),
@@ -457,6 +460,8 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             changes["extract_level"] = args["extract_level"]
         if args.get("war_room") in warroom.MODES:
             changes["war_room"] = args["war_room"]
+        if args.get("auto_dispatch") in alarms.MODES:
+            changes["auto_dispatch"] = args["auto_dispatch"]
         if "shifts" in args:
             shifts = [str(x).strip() for x in (args["shifts"] or [])]
             if any(not re.fullmatch(r"\d{1,2}:\d{2}", x) for x in shifts):

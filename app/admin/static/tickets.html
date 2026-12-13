@@ -153,7 +153,8 @@ async function open(id, from) {
     ${t.due ? `<dt>截止</dt><dd class="${t.overdue ? "bad" : ""}">${esc(t.due)}${t.overdue ? " 已超时" : ""}</dd>` : ""}${fact("类别", t.category)}
     ${fact("设备", t.equipment)}${fact("件号", t.part)}${fact("工序", t.process)}${fact("跟学", t.followers.join("、"))}
     ${fact("建单", t.created)}${fact("确认", t.confirmed)}${fact("处理完", t.resolved)}${fact("结案", t.closed)}</dl>`);
-  if (t.detail) html.push(`<div><h3>描述</h3><p class="text">${esc(t.detail)}</p></div>`);
+  if (t.detail) html.push(`<div><h3>${t.instructions ? "故障" : "描述"}</h3><p class="text">${esc(t.detail)}</p></div>`);
+  if (t.instructions) html.push(`<div><h3>处置要求</h3><p class="text">${esc(t.instructions)}</p></div>`);
   if (t.result || t.cause) html.push(`<div><h3>处理结果</h3><p class="text">${esc(t.result || "")}${t.cause ? `\n原因：${esc(t.cause)}` : ""}</p></div>`);
   if (d.messages.length) html.push(`<div><h3>起因</h3><div class="msgs">${d.messages.map((m) => `<div class="msg"><div class="meta">${esc(m.who)} · ${esc(m.at)}</div>${esc(m.text)}</div>`).join("")}</div></div>`);
   if (d.refs.length) html.push(`<div><h3>给过的参考</h3><div class="refs">${d.refs.map((r) => `<div>${esc(r.code)} ${esc(r.title)}${r.verdict ? `<span class="v">${esc(r.verdict)}</span>` : ""}</div>`).join("")}</div></div>`);

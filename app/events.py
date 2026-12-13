@@ -1,4 +1,4 @@
-"""飞书长连接：收消息、收卡片按钮回调、机器人进群、妙记生成。
+"""飞书长连接：收消息（含其他机器人发的设备告警）、收卡片按钮回调、机器人进群、妙记生成。
 
 SDK 的长连接跑在单独的线程里（它有自己的事件循环），这里的回调是同步函数：
 收到事件就转交给主线程的事件循环处理，自己马上返回。卡片按钮要在 3 秒内回应，
@@ -17,7 +17,7 @@ from lark_oapi.api.minutes.v1 import P2MinutesMinuteGeneratedV1
 from lark_oapi.event.callback.model.p2_card_action_trigger import (
     CallBackCard, CallBackToast, P2CardActionTrigger, P2CardActionTriggerResponse)
 
-from . import assistant, cards, db, extractor, feishu, llm, minutes, people, tickets, usage
+from . import alarms, assistant, cards, db, extractor, feishu, llm, minutes, people, tickets, usage
 from . import timeutil as tu
 from .config import get_settings
 
@@ -182,6 +182,10 @@ async def on_message(ev: dict) -> None:
             return
         from . import docs
         await docs.handle(chat_id, message_id, text, sender_open_id)  # 文档链接：读进来建索引（消息照常识别）
+        if sender_type in alarms.BOT_SENDERS and not mentions_bot and (not BOT_OPEN_ID or sender_open_id != BOT_OPEN_ID):
+            if await alarms.from_bot_message(chat_id, message_id, text):  # 其他机器人发的设备告警：按群设置直接派单
+                await db.execute("UPDATE messages SET processed=1 WHERE id=?", (rid,))
+                return
 
     if mentions_bot or chat_type == "p2p":
         row = await db.fetchone("SELECT * FROM messages WHERE id=?", (rid,))

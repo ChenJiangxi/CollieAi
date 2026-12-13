@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   suggested_assignee TEXT DEFAULT '',
   bitable_record_id TEXT DEFAULT '',
   war_room TEXT DEFAULT '',
+  instructions TEXT DEFAULT '',
   created_at INTEGER NOT NULL,
   confirmed_at INTEGER,
   resolved_at INTEGER,
@@ -392,6 +393,8 @@ MIGRATIONS = [
     # 抢修群：同步关系记在 ticket_links（kind='war_room'），tickets.war_room 记群号，卡片据此显示
     ("ticket_links", "kind", "TEXT DEFAULT 'link'"),
     ("tickets", "war_room", "TEXT DEFAULT ''"),
+    # 设备告警自动派单：处置要求（有它的单卡片按维修工单样式画）
+    ("tickets", "instructions", "TEXT DEFAULT ''"),
 ]
 
 

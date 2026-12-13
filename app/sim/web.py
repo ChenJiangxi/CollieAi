@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from .. import bg, db, events, minutes, people, worker
+from .. import alarms, bg, db, events, minutes, people, worker
 from .. import timeutil as tu
 from ..cards import STATUS
 from ..config import get_settings
@@ -28,10 +28,12 @@ async def bootstrap() -> dict:
     chats = await db.fetchall("SELECT * FROM sim_chats ORDER BY sort")
     members = await db.fetchall("SELECT * FROM sim_members")
     names = {oid: n for oid, (n, _t) in seed.PEOPLE.items()}
+    names.update(seed.APPS)
     names[backend.BOT_OPEN_ID] = get_settings().bot_name
     war = {r["chat_id"] for r in await db.fetchall("SELECT chat_id FROM ticket_links WHERE kind='war_room'")}
     return {
         "bot": {"open_id": backend.BOT_OPEN_ID, "name": get_settings().bot_name},
+        "apps": list(seed.APPS),
         "roster": backend.roster(),
         "chats": [{"chat_id": c["chat_id"], "name": c["name"], "external": bool(c["external"]),
                    "owner": c["owner_open_id"], "war_room": c["chat_id"] in war,
@@ -143,6 +145,22 @@ async def meeting() -> dict:
     bg.spawn(minutes.on_generated({"minute_token": token, "minute_source": {"source_type": "meeting"}}),
              f"sim_minute_{token}")
     return {"title": title, "chat_id": chats[0] if chats else ""}
+
+
+class AlarmBody(BaseModel):
+    via: str = "api"  # api：设备监控调告警接口；bot：监控平台的机器人在群里发
+
+
+@router.post("/api/alarm")
+async def alarm(body: AlarmBody) -> dict:
+    """「模拟设备告警」「监控机器人报警」：走和告警接口、其他机器人发消息一样的流程，按群设置 auto_dispatch 派单。"""
+    if body.via == "bot":
+        a = seed.ALARM_BOT
+        await backend.post_app_message(a["chat_id"], a["sender"], a["text"])
+        return {"chat_id": a["chat_id"], "title": a["text"].split("\n")[0]}
+    a = seed.ALARM
+    bg.spawn(alarms.receive(a["chat_id"], {k: v for k, v in a.items() if k != "chat_id"}, via="api"), "sim_alarm")
+    return {"chat_id": a["chat_id"], "title": a["title"]}
 
 
 @router.get("/api/tickets")

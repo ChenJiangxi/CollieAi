@@ -1,4 +1,4 @@
-"""HTTP 入口：健康检查，以及给设备、MES、巡检系统推告警用的接口（推进来变成待确认的工单）。
+"""HTTP 入口：健康检查，以及给设备、MES、巡检系统推告警用的接口（按群设置 auto_dispatch 直接派单或出待确认卡，见 alarms.py）。
 
 GET /healthz：飞书长连接在跑、数据库能读、提醒轮询最近 20 分钟内跑完过一轮，才回 200，否则 503 并写明哪项不对。
   Docker 的 HEALTHCHECK 用 python -m app.healthcheck 调它。
@@ -6,7 +6,11 @@ GET /healthz：飞书长连接在跑、数据库能读、提醒轮询最近 20 �
 POST /api/alarm
   请求头 X-Alarm-Token: <ALARM_TOKEN>
   {"chat_id": "oc_xxx", "title": "540T 滑块温度连续超阈值", "detail": "...", "equipment": "冲压 B 线 540T",
+   "summary": "540T 压力机滑块温度 63.2℃，连续 3 个周期超过阈值 60℃",
    "part": "", "process": "", "priority": "高", "assignee_open_id": "", "due_minutes": 30}
+  summary 是群里那句「⚠️ 设备数据异常：……」的内容，不填就用设备、标题和描述拼；
+  assignee_open_id、due_minutes 不填时，处理人按「设备」角色和谁懂这台设备选，要求完成取本班次结束或 4 小时后。
+  返回 {"ticket": 单号, "card_message_id": ..., "dispatched": 是否直接派单, "repeat": 是否记进了这台设备还没结的告警单}
 """
 
 import asyncio
@@ -16,7 +20,7 @@ import time
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
-from . import db, events, tickets, worker
+from . import alarms, db, events, worker
 from . import timeutil as tu
 from .config import get_settings
 
@@ -36,6 +40,7 @@ class Alarm(BaseModel):
     title: str
     detail: str = ""
     equipment: str = ""
+    summary: str = ""
     part: str = ""
     process: str = ""
     priority: str = "高"
@@ -71,9 +76,7 @@ async def alarm(body: Alarm, x_alarm_token: str = Header(default="")) -> dict:
         raise HTTPException(404, "没有配置 ALARM_TOKEN，告警接口未开启")
     if not hmac.compare_digest(x_alarm_token, token):
         raise HTTPException(401, "token 不对")
-    due = tu.now() + body.due_minutes * 60 if body.due_minutes else None
-    t = await tickets.create(
-        body.chat_id, title=body.title[:40], detail=body.detail, priority=body.priority, category="设备",
-        equipment=body.equipment, part=body.part, process=body.process, assignee=body.assignee_open_id,
-        due_at=due, status="draft", source="alarm")
-    return {"ticket": t["id"], "card_message_id": t.get("card_message_id", "")}
+    return await alarms.receive(
+        body.chat_id, {"title": body.title[:40], "detail": body.detail, "summary": body.summary, "priority": body.priority,
+                       "equipment": body.equipment, "part": body.part, "process": body.process},
+        via="api", assignee=body.assignee_open_id, due_minutes=body.due_minutes)

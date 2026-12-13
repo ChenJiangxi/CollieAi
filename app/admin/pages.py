@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from .. import db, minutes, people, roles, tickets, warroom
+from .. import alarms, db, minutes, people, roles, tickets, warroom
 from .. import timeutil as tu
 from ..cards import STATUS
 from ..config import get_settings
@@ -198,6 +198,14 @@ async def _describe(e: dict, names: dict, chat_names: dict) -> str:
     if kind == "war_room":
         who = "、".join(_who(names, x) or "?" for x in d.get("members") or [])
         return f"拉抢修群「{d.get('name') or ''}」" + (f"，拉入 {who}" if who else "") + (f"（{d['reason']}）" if d.get("reason") else "")
+    if kind == "dispatch":  # 设备告警自动派单
+        who = _who(names, d.get("handler") or "")
+        via = {"api": "告警接口", "watch": "风险监控", "bot": "群里其他机器人"}.get(d.get("via"), "设备告警")
+        if who:
+            text = f"{via}报警，自动派给 {who}" + (f"（{d['why']}）" if d.get("why") else "")
+        else:
+            text = f"{via}报警，没找到处理人，请班长指定"
+        return text + (f"；处置要求依据 {d['basis']}" if d.get("basis") else "")
     if kind == "pull_in":  # 派给不在群里的人：拉进群，或者拉不进私信通知
         who = _who(names, d.get("open_id") or "")
         out = []
@@ -260,7 +268,8 @@ async def ticket_detail(tid: int, user: dict = Depends(current)) -> dict:
             "id": t["id"], "title": t["title"], "detail": t["detail"], "status": t["status"],
             "status_label": STATUS[t["status"]][0], "priority": t["priority"], "category": t["category"],
             "equipment": t["equipment"], "part": t["part"], "process": t["process"],
-            "result": t["result"], "cause": t["cause"], "chat": chat["name"], "chat_id": t["chat_id"],
+            "result": t["result"], "cause": t["cause"], "instructions": t.get("instructions") or "",
+            "chat": chat["name"], "chat_id": t["chat_id"],
             "external": bool(chat.get("external")), "source": SOURCES.get(t["source"], t["source"] or "手动"),
             "assignee": _who(names, t["assignee_open_id"]) or "未定", "reporter": _who(names, t["reporter_open_id"]),
             "followers": [_who(names, x) for x in json.loads(t.get("followers") or "[]")],
@@ -313,7 +322,7 @@ async def chat_settings(chat_id: str, user: dict = Depends(current)) -> dict:
         "chat_id": chat_id, "name": c["name"], "external": external,
         "owner": await people.name_of(c["owner_open_id"]) if c.get("owner_open_id") else "",
         "settings": {**{k: s[k] for k in ("role", "report_time", "auto_extract", "extract_level", "knowledge_scope", "shifts",
-                                          "war_room")},
+                                          "war_room", "auto_dispatch")},
                      "meetings": minutes.keywords(c),
                      "roles": chat_roles},
         "members": members,
@@ -353,6 +362,7 @@ class ChatSettings(BaseModel):
     knowledge_scope: str | None = None
     shifts: list[str] | None = None
     war_room: str | None = None
+    auto_dispatch: str | None = None
     meetings: list[str] | None = None  # 会议标题关键字的完整名单
 
 
@@ -396,6 +406,10 @@ async def save_chat_settings(chat_id: str, body: ChatSettings, user: dict = Depe
         if body.war_room not in warroom.MODES:
             raise HTTPException(400, "自动拉抢修群只能是 off、high、all")
         changes["war_room"] = body.war_room
+    if body.auto_dispatch is not None:
+        if body.auto_dispatch not in alarms.MODES:
+            raise HTTPException(400, "设备告警派单只能是 off、high、all")
+        changes["auto_dispatch"] = body.auto_dispatch
     if body.shifts is not None:
         shifts = [_hhmm(x) for x in body.shifts]
         if any(x is None for x in shifts):

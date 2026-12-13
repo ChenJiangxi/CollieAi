@@ -4,6 +4,7 @@
 触发：
 - 自动：工单进入处理中（确认建单、直接建单）或级别、类别改了以后，按群设置 war_room 判断
   （off 不自动拉；high 默认，高优先级的设备单和停线单；all 设备单和停线单不论级别）；
+  设备告警自动派的单（alarms.py）只在停线时自动拉，其余的点卡片上的按钮手动拉；
 - 手动：@Collie「拉个抢修群」，或者点工单卡片上的「拉抢修群」。手动的不看 war_room 设置。
 
 新群由 Collie 当群主（建群时不指定群主，飞书默认建群的机器人是群主），所以结案后能改群名。
@@ -43,6 +44,8 @@ def wants(t: dict, mode: str) -> str:
         return ""
     if is_stop_line(t):
         return "停线"
+    if t.get("source") == "alarm" and t.get("instructions"):  # 设备告警自动派的单已经有处理人，不停线就不另拉群
+        return ""
     if t.get("category") == "设备" and (mode == "all" or t.get("priority") == "高"):
         return "高优先级设备故障" if t.get("priority") == "高" else "设备故障"
     return ""

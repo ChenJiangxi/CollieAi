@@ -270,6 +270,19 @@ def install() -> None:
 
 # ---------- 网页上「有人在群里说话」 ----------
 
+async def post_app_message(chat_id: str, sender: str, text: str) -> str:
+    """其他机器人（演示里的设备监控平台）在群里发一条文字：飞书事件里 sender_type 是 bot。"""
+    mid = await _insert(chat_id, sender, "text", {"text": text})
+    ev = {
+        "message": {"message_id": mid, "chat_id": chat_id, "chat_type": "group", "message_type": "text",
+                    "content": json.dumps({"text": text}, ensure_ascii=False), "mentions": [],
+                    "create_time": str(tu.now() * 1000), "parent_id": "", "root_id": ""},
+        "sender": {"sender_id": {"open_id": sender}, "sender_type": "bot"},
+    }
+    bg.spawn(events.on_message(ev), f"sim_message_{mid}")
+    return mid
+
+
 async def post_user_message(chat_id: str, sender: str, text: str, parent_id: str = "") -> str:
     """把网页上发的话存下来，并按飞书事件的格式交给 events.on_message。"""
     names = {r["name"]: r["open_id"] for r in

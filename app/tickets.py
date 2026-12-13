@@ -133,18 +133,20 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
                  equipment: str = "", part: str = "", process: str = "", assignee: str = "", reporter: str = "",
                  due_at: int | None = None, status: str = "draft", source: str = "chat",
                  source_message_ids: list[str] | None = None, actor: str = "bot", reply_to: str = "",
-                 post: bool = True) -> dict:
-    """post=False：先不发单张卡片（会议待办在汇总卡上确认，确认时 confirm 再发）。"""
+                 post: bool = True, instructions: str = "") -> dict:
+    """post=False：先不发单张卡片（会议待办在汇总卡上确认，确认时 confirm 再发）。
+    instructions：设备告警自动派单时的处置要求，有它的单卡片按维修工单的样式画（见 alarms.py）。"""
     now = tu.now()
     priority = priority if priority in ("高", "中", "低") else "中"
     equipment = await entities.canonical("设备", equipment)  # 同一台设备不同写法，统一成标准名
     part = await entities.canonical("件号", part)
     tid = await db.execute(
         "INSERT INTO tickets(chat_id, status, source, title, detail, priority, category, equipment, part, process,"
-        " assignee_open_id, reporter_open_id, due_at, source_message_ids, created_at, confirmed_at, updated_at)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " assignee_open_id, reporter_open_id, due_at, source_message_ids, instructions, created_at, confirmed_at,"
+        " updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (chat_id, status, source, title[:80], detail, priority, category, equipment, part, process, assignee,
-         reporter, due_at, json.dumps(source_message_ids or []), now, now if status == "open" else None, now))
+         reporter, due_at, json.dumps(source_message_ids or []), instructions, now, now if status == "open" else None,
+         now))
     await log_event(tid, actor, "create", {"status": status, "source": source, "msgs": source_message_ids or []})
     t = await get(tid)
     if post:

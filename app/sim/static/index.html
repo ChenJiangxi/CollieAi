@@ -159,6 +159,10 @@
       <div class="row" style="margin-top:6px">
         <button class="btn" id="sim-meeting">模拟班前会结束</button>
       </div>
+      <div class="row" style="margin-top:6px">
+        <button class="btn" data-alarm="api">模拟设备告警</button>
+        <button class="btn" data-alarm="bot">监控机器人报警</button>
+      </div>
     </div>
   </nav>
 
@@ -301,10 +305,12 @@ function renderMessage(m) {
   const row = document.createElement("div");
   row.className = "msg"; row.id = "m-" + m.message_id;
   const isBot = m.sender === state.boot.bot.open_id;
+  const isApp = (state.boot.apps || []).includes(m.sender);  // 其他机器人，比如设备监控平台
   const name = nameOf(m.sender);
   const member = currentChat().members.find((x) => x.open_id === m.sender);
-  row.innerHTML = `<div class="avatar ${isBot ? "bot" : ""}" style="${isBot ? "" : "background:" + colorOf(m.sender)}">${esc(name.slice(0, 1))}</div>
-    <div class="body"><div class="who"><span class="n">${esc(name)}</span>${member?.title ? `<span>${esc(member.title)}</span>` : ""}<span>${esc(m.time)}</span></div></div>`;
+  const title = isApp ? "机器人" : member?.title;
+  row.innerHTML = `<div class="avatar ${isBot || isApp ? "bot" : ""}" style="${isBot ? "" : "background:" + colorOf(m.sender)}">${esc(name.slice(0, 1))}</div>
+    <div class="body"><div class="who"><span class="n">${esc(name)}</span>${title ? `<span>${esc(title)}</span>` : ""}<span>${esc(m.time)}</span></div></div>`;
   const body = row.querySelector(".body");
   if (m.quote) {
     const q = document.createElement("div"); q.className = "quote";
@@ -591,6 +597,11 @@ $("#sim-meeting").onclick = async (e) => {  // 走和飞书「妙记生成」事
   try { const r = await api("meeting", {}); toast(`「${r.title}」开完了，妙记已生成，${state.boot.bot.name} 在整理待办`); if (r.chat_id && r.chat_id !== state.chat) openChat(r.chat_id); }
   catch (err) { toast(err.message, "error"); } finally { b.disabled = false; }
 };
+document.querySelectorAll("[data-alarm]").forEach((b) => b.onclick = async () => {  // 告警接口推来的 / 监控平台的机器人在群里发的
+  b.disabled = true;
+  try { const r = await api("alarm", { via: b.dataset.alarm }); toast(`设备告警：${r.title}`); if (r.chat_id !== state.chat) openChat(r.chat_id); poll(); }
+  catch (e) { toast(e.message, "error"); } finally { b.disabled = false; }
+});
 document.querySelectorAll(".tab").forEach((t) => t.onclick = () => {
   document.querySelectorAll(".tab").forEach((x) => x.setAttribute("aria-selected", x === t));
   $("#pane-scripts").hidden = t.dataset.tab !== "scripts";

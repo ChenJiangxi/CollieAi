@@ -50,6 +50,9 @@ EVENT_SCOPES = [
     ("建抢修群（停线、高优先级设备单）", ("im:chat", "im:chat:create"), False),
     ("抢修群结案后改群名", ("im:chat", "im:chat:update"), False),
     ("改派时把不在群里的人拉进群", ("im:chat", "im:chat.members:write_only"), False),
+    # 「获取群组中所有消息」不含机器人发的；要收设备监控等其他机器人发的告警，得另开这项（官方文档，未实测）
+    ("收其他机器人发的设备告警（告警自动派单）", ("im:message.group_msg.include_bot:read", "im:message.group_bot_msg:readonly"),
+     False),
 ]
 
 # 用假编号试探的接口：(名称, 用途, 方法, 路径, 参数, 缺了算不算「没配好」)
@@ -637,7 +640,8 @@ async def check_datasources(r: Report) -> None:
         elif not w.get("chat"):
             r.add(WARN, label, "没写 chat，查到风险不知道发到哪个群", "填上要发的群 ID")
         else:
-            r.add(OK, label, f"每 {w.get('every_minutes') or 60} 分钟一次，发到 {w['chat']}")
+            r.add(OK, label, f"每 {w.get('every_minutes') or 60} 分钟一次，发到 {w['chat']}"
+                  + ("，查到的数据按设备告警派单" if w.get("alarm") else ""))
 
 
 # ---------- 服务 ----------
@@ -687,6 +691,8 @@ async def amain(args: argparse.Namespace) -> int:
     print("  · 事件订阅选「长连接」，订阅 im.message.receive_v1、im.chat.member.bot.added_v1、im.chat.member.user.added_v1")
     print("  · 要会开完自动整理待办：事件订阅再加 minutes.minute.generated_v1（妙记生成），群设置里写会议标题关键字；"
           "妙记要对应用可见")
+    print("  · 设备监控等其他机器人发进群的告警要自动派单：开通「获取群组中用户和机器人消息」，并把那个机器人和 Collie "
+          "拉进同一个群；自定义机器人（Webhook）发的能不能收到没实测，收不到就改用 POST /api/alarm")
     print("  · 回调订阅选「长连接」，订阅 card.action.trigger")
     print("  · 「可用范围」包含要用 Collie 的人（私信、看板登录都要求在范围内）")
     print("  · 改过权限、事件之后，创建版本并发布，等企业管理员审批")

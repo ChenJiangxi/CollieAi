@@ -34,6 +34,21 @@ def boundaries(shifts: list[str], now: int) -> tuple[int, int] | None:
     return past[-1], past[-2]
 
 
+def upcoming(shifts: list[str], now: int, n: int = 2) -> list[int]:
+    """接下来的 n 次交班时间（设备告警派单的「本班次内」取第一个）。没设班次返回 []。"""
+    times = set()
+    base = tu.local(now)
+    for day in (0, 1, 2):
+        d = base + timedelta(days=day)
+        for hhmm in shifts:
+            try:
+                h, m = (int(x) for x in hhmm.split(":"))
+            except ValueError:
+                continue
+            times.add(int(d.replace(hour=h, minute=m, second=0, microsecond=0).timestamp()))
+    return sorted(t for t in times if t > now)[:n]
+
+
 async def _points(chat_id: str, since: int, until: int) -> list[str]:
     msgs = await db.fetchall("SELECT * FROM messages WHERE chat_id=? AND created_at>=? AND created_at<? "
                              "AND sender_type='user' ORDER BY id LIMIT 200", (chat_id, since, until))
