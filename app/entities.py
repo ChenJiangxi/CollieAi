@@ -5,6 +5,8 @@
 
 - 认得的写法（标准名或别名，去掉空格和符号后相同；或者文字里包含一个不少于 3 个字的别名，
   别名两头不能紧挨着字母数字，免得件号 B23125 被认成 B2312）换成标准名
+- 整条线、整个车间（名字以「线」「车间」「工段」结尾的设备档案）不靠包含来认：「冲压 B 线 拆垛机」是 B 线上的一台设备，
+  不能算成「冲压 B 线」，否则线上各台设备的告警、复发、谁懂什么都会混成一台
 - 不认得的设备、件号自动建档，以后群负责人可以说「540T 就是冲压 B 线 540T」把两个合并
 """
 
@@ -27,6 +29,7 @@ async def all_of(kind: str) -> list[dict]:
 
 
 SHORT_NAME_KINDS = ("客户", "项目", "供应商")  # 只有这几类允许用简称；设备、件号的简称容易认错
+AREA = re.compile(r"(线|车间|工段)$")  # 整条线、整个车间：文字比它多出一截时，说的是这条线上的某台设备
 
 
 def _names(e: dict) -> list[str]:
@@ -66,6 +69,8 @@ async def resolve(kind: str, text: str) -> dict | None:
         for n in _names(e):
             nn = norm(n)
             if len(nn) >= 3 and len(nn) > best_len and _contains(key, nn):
+                if kind == "设备" and AREA.search(nn) and len(key) - len(nn) >= 2:
+                    continue  # 「冲压 B 线 拆垛机」不是整条「冲压 B 线」
                 best, best_len = e, len(nn)
     if best:
         return best
