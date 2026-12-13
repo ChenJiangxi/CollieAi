@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from .. import db, people, roles, tickets
+from .. import db, people, roles, tickets, warroom
 from .. import timeutil as tu
 from ..cards import STATUS
 from ..config import get_settings
@@ -195,6 +195,9 @@ async def _describe(e: dict, names: dict, chat_names: dict) -> str:
         return f"同步到「{chat_names.get(d.get('chat_id'), '其他群')}」" + (f"：{d['reason']}" if d.get("reason") else "")
     if kind == "unlink":
         return f"不再同步到「{chat_names.get(d.get('chat_id'), '其他群')}」"
+    if kind == "war_room":
+        who = "、".join(_who(names, x) or "?" for x in d.get("members") or [])
+        return f"拉抢修群「{d.get('name') or ''}」" + (f"，拉入 {who}" if who else "") + (f"（{d['reason']}）" if d.get("reason") else "")
     return kind
 
 
@@ -253,7 +256,8 @@ async def ticket_detail(tid: int, user: dict = Depends(current)) -> dict:
         },
         "messages": messages, "events": events, "refs": refs,
         "experience": {"code": f"E-{exp['id']}", "title": exp["title"]} if exp else None,
-        "links": [chat_names.get(r["chat_id"], "其他群") for r in links],
+        "links": [chat_names.get(r["chat_id"], "其他群") + ("（抢修群）" if r.get("kind") == "war_room" else "")
+                  for r in links],
     }
 
 
@@ -294,7 +298,8 @@ async def chat_settings(chat_id: str, user: dict = Depends(current)) -> dict:
     return {
         "chat_id": chat_id, "name": c["name"], "external": external,
         "owner": await people.name_of(c["owner_open_id"]) if c.get("owner_open_id") else "",
-        "settings": {**{k: s[k] for k in ("role", "report_time", "auto_extract", "extract_level", "knowledge_scope", "shifts")},
+        "settings": {**{k: s[k] for k in ("role", "report_time", "auto_extract", "extract_level", "knowledge_scope", "shifts",
+                                          "war_room")},
                      "roles": chat_roles},
         "members": members,
         "global_roles": {r: [await people.name_of(x) for x in ids] for r, ids in (await roles.in_chat(roles.GLOBAL)).items()},
@@ -332,6 +337,7 @@ class ChatSettings(BaseModel):
     extract_level: str | None = None
     knowledge_scope: str | None = None
     shifts: list[str] | None = None
+    war_room: str | None = None
 
 
 @router.put("/api/chats/{chat_id}")
@@ -370,6 +376,10 @@ async def save_chat_settings(chat_id: str, body: ChatSettings, user: dict = Depe
                 and user["role"] != "admin":
             raise HTTPException(403, "外部群里有企业外的人，改成和内部群互通要全局管理员来改")
         changes["knowledge_scope"] = body.knowledge_scope
+    if body.war_room is not None:
+        if body.war_room not in warroom.MODES:
+            raise HTTPException(400, "自动拉抢修群只能是 off、high、all")
+        changes["war_room"] = body.war_room
     if body.shifts is not None:
         shifts = [_hhmm(x) for x in body.shifts]
         if any(x is None for x in shifts):

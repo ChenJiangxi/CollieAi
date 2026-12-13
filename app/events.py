@@ -266,6 +266,9 @@ async def on_card_action(value: dict, operator: str, chat_id: str = "") -> tuple
         ok, msg = await tickets.snooze(tid, base + 3600, operator)
     elif action == "snooze_morning":
         ok, msg = await tickets.snooze(tid, tu.next_morning(9), operator)
+    elif action == "war_room":
+        from . import warroom
+        ok, msg = await warroom.open_for(tid, operator, "卡片上点了「拉抢修群」")
     elif action == "accept":
         ok, msg = await tickets.accept(tid, operator)
     elif action == "reject":

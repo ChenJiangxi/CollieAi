@@ -42,11 +42,13 @@ ACTIVATE = {0: "租户待安装", 1: "租户停用", 2: "租户启用", 3: "安�
             5: "license 过期停用", 6: "套餐到期或降级停用"}
 
 
-# 只能靠事件收到、没法用接口试的权限，按名字在已开通列表里找（列了几个写法的，开通任一个就行）
+# 只能靠事件收到、或者一试就真的改了数据（建群）的权限，按名字在已开通列表里找（列了几个写法的，开通任一个就行）
 EVENT_SCOPES = [
     ("读群里所有消息（自动识别工单靠它）", ("im:message.group_msg",), True),
     ("收私聊消息（私聊问 Collie）", ("im:message.p2p_msg:readonly", "im:message.p2p_msg"), False),
     ("以应用身份发消息", ("im:message:send_as_bot", "im:message"), True),
+    ("建抢修群（停线、高优先级设备单）", ("im:chat", "im:chat:create"), False),
+    ("抢修群结案后改群名", ("im:chat", "im:chat:update"), False),
 ]
 
 # 用假编号试探的接口：(名称, 用途, 方法, 路径, 参数, 缺了算不算「没配好」)

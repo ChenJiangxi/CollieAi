@@ -29,10 +29,12 @@ async def bootstrap() -> dict:
     members = await db.fetchall("SELECT * FROM sim_members")
     names = {oid: n for oid, (n, _t) in seed.PEOPLE.items()}
     names[backend.BOT_OPEN_ID] = get_settings().bot_name
+    war = {r["chat_id"] for r in await db.fetchall("SELECT chat_id FROM ticket_links WHERE kind='war_room'")}
     return {
         "bot": {"open_id": backend.BOT_OPEN_ID, "name": get_settings().bot_name},
+        "roster": backend.roster(),
         "chats": [{"chat_id": c["chat_id"], "name": c["name"], "external": bool(c["external"]),
-                   "owner": c["owner_open_id"],
+                   "owner": c["owner_open_id"], "war_room": c["chat_id"] in war,
                    "members": [{"open_id": m["open_id"], "name": m["name"], "title": m["title"]}
                                for m in members if m["chat_id"] == c["chat_id"]]} for c in chats],
         "names": names,
@@ -62,7 +64,7 @@ async def messages(chat_id: str, since: int = 0) -> dict:
                      else ((pc.get("header") or {}).get("title") or {}).get("content", "卡片")}
         out.append({"id": r["id"], "message_id": r["message_id"], "sender": r["sender_open_id"], "kind": r["kind"],
                     "content": content, "quote": quote, "time": tu.local(r["created_at"]).strftime("%H:%M")})
-    return {"messages": out, "version": backend.version(), "now": tu.fmt_model(tu.now())}
+    return {"messages": out, "version": backend.version(), "roster": backend.roster(), "now": tu.fmt_model(tu.now())}
 
 
 # 不算「还在处理」的后台任务：模型出错后 60 秒再试、预算提醒、多维表补推

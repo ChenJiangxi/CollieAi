@@ -5,7 +5,7 @@
 
 import json
 import re
-import uuid
+import uuid as uuid_mod  # create_chat 的参数也叫 uuid，和飞书接口保持一致
 
 from .. import bg, db, events, feishu
 from .. import timeutil as tu
@@ -31,6 +31,7 @@ CREATE INDEX IF NOT EXISTS sim_messages_chat ON sim_messages(chat_id, version);
 """
 
 _version = 0
+_roster = 0  # 群和成员变了（Collie 建了抢修群、改了群名、拉了人）就加一，网页据此重新读左栏
 
 
 async def init() -> None:
@@ -51,8 +52,17 @@ def version() -> int:
     return _version
 
 
+def roster() -> int:
+    return _roster
+
+
+def _bump_roster() -> None:
+    global _roster
+    _roster += 1
+
+
 async def _insert(chat_id: str, sender: str, kind: str, content: dict, parent_id: str = "") -> str:
-    mid = f"om_sim_{uuid.uuid4().hex[:16]}"
+    mid = f"om_sim_{uuid_mod.uuid4().hex[:16]}"
     await db.execute("INSERT INTO sim_messages(message_id, chat_id, sender_open_id, kind, content, parent_id, "
                      "created_at, version) VALUES(?,?,?,?,?,?,?,?)",
                      (mid, chat_id, sender, kind, json.dumps(content, ensure_ascii=False), parent_id, tu.now(), _bump()))
@@ -125,6 +135,28 @@ async def chat_members(chat_id: str) -> list[dict]:
     return [{"member_id": r["open_id"], "name": r["name"]} for r in rows]
 
 
+async def create_chat(name: str, user_ids: list[str], description: str = "", uuid: str = "") -> dict:
+    """建群：Collie 当群主，左栏多一个群。"""
+    from .seed import PEOPLE
+
+    chat_id = f"oc_sim_{uuid_mod.uuid4().hex[:12]}"
+    row = await db.fetchone("SELECT MAX(sort) AS s FROM sim_chats")
+    await db.execute("INSERT INTO sim_chats(chat_id, name, owner_open_id, external, sort) VALUES(?,?,?,?,?)",
+                     (chat_id, name, BOT_OPEN_ID, 0, ((row or {}).get("s") or 0) + 1))
+    for oid in user_ids[:50]:
+        name_, title = PEOPLE.get(oid, (await _dm_name(oid), ""))
+        await db.execute("INSERT OR IGNORE INTO sim_members(chat_id, open_id, name, title) VALUES(?,?,?,?)",
+                         (chat_id, oid, name_, title))
+    _bump_roster()
+    return {"chat_id": chat_id, "name": name, "description": description, "owner_id": BOT_OPEN_ID}
+
+
+async def rename_chat(chat_id: str, name: str) -> None:
+    if not await db.update("UPDATE sim_chats SET name=? WHERE chat_id=?", (name, chat_id)):
+        raise feishu.FeishuError(232006, "群不存在", "sim")
+    _bump_roster()
+
+
 async def download_resource(*_a, **_k) -> tuple[bytes, str]:
     return b"", ""
 
@@ -137,7 +169,7 @@ REPLACED = {
     "bot_info": bot_info, "send_text": send_text, "reply_text": reply_text, "send_card": send_card,
     "reply_card": reply_card, "patch_card": patch_card, "chat_info": chat_info, "chat_members": chat_members,
     "download_resource": download_resource, "send_text_to_user": send_text_to_user,
-    "send_card_to_user": send_card_to_user,
+    "send_card_to_user": send_card_to_user, "create_chat": create_chat, "rename_chat": rename_chat,
     "minute_info": _unsupported, "minute_artifacts": _unsupported, "minute_transcript": _unsupported,
     "wiki_node": _unsupported, "docx_meta": _unsupported, "docx_raw": _unsupported,  # 不然演示里贴文档链接会去连真飞书
     "bitable_create_app": _unsupported, "bitable_list_tables": _unsupported, "bitable_create_table": _unsupported,

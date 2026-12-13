@@ -6,7 +6,7 @@ actor 是飞书 open_id，机器人按群聊自动做的记 "bot"，在多维表
 import json
 import logging
 
-from . import bg, bitable, cards, db, entities, feishu, knowledge, learning, links, people, roles
+from . import bg, bitable, cards, db, entities, feishu, knowledge, learning, links, people, roles, warroom
 from . import timeutil as tu
 from .config import get_settings
 
@@ -54,16 +54,18 @@ async def refresh(t: dict, footer: str = "") -> None:
         except feishu.FeishuError as e:
             log.warning("更新 #%s 卡片失败：%s", t["id"], e)
     bg.spawn(bitable.sync_ticket(t), f"sync_ticket_{t['id']}")
-    bg.spawn(links.refresh(t), f"links_{t['id']}")
+    bg.spawn(links.refresh(t, footer), f"links_{t['id']}")
 
 
-async def _say(t: dict, text: str) -> None:
-    """在工单卡片下面回一条文字（文字里的 @ 一定会通知到人）。"""
+async def _say(t: dict, text: str, origin: bool = False) -> None:
+    """在工单卡片下面回一条文字（文字里的 @ 一定会通知到人）。
+    拉了抢修群的单说在抢修群里；origin=True 时（比如超时找群负责人）仍说在原群。"""
+    mid, chat_id = (t.get("card_message_id") or "", t["chat_id"]) if origin else await warroom.target(t)
     try:
-        if t.get("card_message_id"):
-            await feishu.reply_text(t["card_message_id"], text)
+        if mid:
+            await feishu.reply_text(mid, text)
         else:
-            await feishu.send_text(t["chat_id"], text)
+            await feishu.send_text(chat_id, text)
     except feishu.FeishuError as e:
         log.warning("在 #%s 下发消息失败：%s", t["id"], e)
 
@@ -90,6 +92,8 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
         await _say(t, f"{feishu.at(assignee)} #{tid}「{t['title']}」交给你了，截止 {tu.fmt(due_at)}。")
     bg.spawn(_add_similar(tid), f"similar_{tid}")  # 找以前类似的要调模型，不挡着发卡片
     bg.spawn(bitable.sync_ticket(t), f"sync_ticket_{tid}")
+    if status == "open":
+        bg.spawn(warroom.maybe_auto(tid), f"war_room_{tid}")
     return t
 
 
@@ -182,11 +186,12 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
     await refresh(t)
     if notify and t["status"] != "draft":
         notice = cards.update_card(t, before, changes, quote or reason, await _update_footer(actor, t["chat_id"]), eid)
+        mid, chat_id = await warroom.target(t)  # 拉了抢修群就发在抢修群里
         try:
-            if t.get("card_message_id"):
-                await feishu.reply_card(t["card_message_id"], notice)
+            if mid:
+                await feishu.reply_card(mid, notice)
             else:
-                await feishu.send_card(t["chat_id"], notice)
+                await feishu.send_card(chat_id, notice)
         except feishu.FeishuError as e:
             log.warning("发改动说明失败：%s", e)
         if "assignee_open_id" in changes and changes["assignee_open_id"]:
@@ -195,6 +200,8 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
     if changes.get("assignee_open_id"):
         from . import mentoring
         bg.spawn(mentoring.attach(await get(tid)), f"mentor_{tid}")
+    if t["status"] == "open" and ("priority" in changes or "category" in changes):  # 升成高优先级：可能要拉抢修群
+        bg.spawn(warroom.maybe_auto(tid), f"war_room_{tid}")
     return eid
 
 
@@ -233,6 +240,7 @@ async def confirm(tid: int, actor: str) -> tuple[bool, str]:
         await _say(t, f"{feishu.at(t['assignee_open_id'])} #{tid}「{t['title']}」交给你了，截止 {tu.fmt(t.get('due_at'))}。{hint}")
     else:
         await _say(t, f"#{tid} 已建单，还没定负责人。谁接手在群里说一声，我来改。")
+    bg.spawn(warroom.maybe_auto(tid), f"war_room_{tid}")  # 停线、高优先级设备单：按群设置拉抢修群
     return True, "已建单"
 
 
@@ -251,7 +259,10 @@ async def drop(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:
         footer = reason  # 比如「没人确认，自动收起」
     else:
         footer = f"{await actor_name(actor, t['chat_id'])} 标记为不建单" + (f"：{reason}" if reason else "")
-    await refresh(await get(tid), footer)
+    t = await get(tid)
+    await refresh(t, footer)
+    if t.get("war_room"):
+        bg.spawn(warroom.wrap_up(t), f"war_room_done_{tid}")
     return True, "已标记不建单"
 
 
@@ -333,7 +344,13 @@ async def _archive(tid: int) -> None:
     except Exception:
         log.exception("#%s 存经验失败", tid)
     learning.after_archive(t, e)  # 采纳反馈、是否该起草标准做法
-    await refresh(await get(tid), footer)
+    t = await get(tid)
+    await refresh(t, footer)
+    if t.get("war_room"):  # 抢修群：发处理小结（带上经验编号），群名标「已结案」
+        try:
+            await warroom.wrap_up(t, e["id"] if e else None)
+        except Exception:
+            log.exception("#%s 抢修群收尾出错", tid)
 
 
 async def reject(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:

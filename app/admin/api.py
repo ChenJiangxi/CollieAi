@@ -184,9 +184,9 @@ async def overview(days: int = 30, user: dict = Depends(current)) -> dict:
                   "breaches": breaches.get(d["id"], 0),
                   "date": tu.local(d["created_at"]).strftime("%m-%d")} for d in decs]
 
-    # 跨团队协作：同步到别的群的单
+    # 跨团队协作：同步到别的群的单（抢修群不算跨团队）
     link_rows = await db.fetchall(f"SELECT l.chat_id AS to_chat, t.* FROM ticket_links l JOIN tickets t ON t.id=l.ticket_id "
-                                  f"WHERE t.{q} AND l.created_at>=?", [*ids, since])
+                                  f"WHERE t.{q} AND l.created_at>=? AND l.kind='link'", [*ids, since])
     pairs: dict[tuple, dict] = {}
     for r in link_rows:
         k = (names.get(r["chat_id"], "其他群"), names.get(r["to_chat"], "其他群"))

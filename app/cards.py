@@ -48,7 +48,8 @@ def _due_text(t: dict) -> str:
     return text
 
 
-def ticket_card(t: dict, footer: str = "") -> dict:
+def ticket_card(t: dict, footer: str = "", in_war_room: bool = False) -> dict:
+    """in_war_room：发在抢修群里的那份（按钮照常能点）；原群那份在拉了抢修群以后写一句「进展在抢修群同步」。"""
     label, template = STATUS.get(t["status"], ("", "blue"))
     tid = t["id"]
     els: list[dict] = []
@@ -87,9 +88,14 @@ def ticket_card(t: dict, footer: str = "") -> dict:
         actions = [_button("处理完了", {"a": "resolve", "t": tid}, "primary"),
                    _button("延后 1 小时", {"a": "snooze1h", "t": tid}),
                    _button("延到明早 9 点", {"a": "snooze_morning", "t": tid})]
+        if not t.get("war_room"):
+            actions.append(_button("拉抢修群", {"a": "war_room", "t": tid}))
     elif t["status"] == "resolved":
         actions = [_button("验收通过", {"a": "accept", "t": tid}, "primary"),
                    _button("退回重做", {"a": "reject", "t": tid}, "danger")]
+    if t.get("war_room") and t["status"] in ("open", "resolved"):
+        els.append(_md("<font color='grey'>本群是这张单的抢修群：进展、处理完、验收直接在这里说</font>" if in_war_room
+                       else "<font color='grey'>已拉抢修群，处理进展在抢修群里同步</font>"))
     if actions:
         els.append({"tag": "action", "actions": actions})
 
@@ -267,6 +273,28 @@ def linked_card(t: dict, origin_name: str, reason: str) -> dict:
         els.append({"tag": "action", "actions": [_button("和我们无关", {"a": "unlink", "t": t["id"]})]})
     els.append(_note("这张单在原群处理，进展会同步到这里；这里说的相关情况也会记到单子上"))
     return _card(f"同步 · #{t['id']} {t['title']}", "wathet" if t["status"] != "closed" else "green", els)
+
+
+def war_room_summary_card(t: dict, owner: str, experience_id: int | None = None) -> dict:
+    """抢修群的处理小结：结案（或撤单）后发在抢修群里。owner 是负责人的名字。"""
+    closed = t["status"] == "closed"
+    start = t.get("confirmed_at") or t["created_at"]
+    end = t.get("resolved_at") or t.get("closed_at") or t.get("updated_at") or start
+    fields = [_field("负责人", owner or "未定"), _field("用时", tu.duration(max(0, end - start)) if closed else "—"),
+              _field("级别", t.get("priority") or "中"), _field("结果", "已结案" if closed else "已撤单")]
+    els: list[dict] = [{"tag": "div", "fields": fields}]
+    if t.get("detail"):
+        els.append(_md(f"**现象**\n{t['detail'][:300]}"))
+    if t.get("result"):
+        els.append(_md(f"**处理**\n{t['result'][:300]}" + (f"\n原因：{t['cause'][:200]}" if t.get("cause") else "")))
+    notes = json.loads(t.get("notes") or "[]")
+    if notes:
+        els.append(_md("**经过**\n" + "\n".join(f"· {tu.fmt(n['at'])} {n['text']}" for n in notes[-8:])))
+    if experience_id:
+        els.append(_md(f"<font color='grey'>处理过程已存进经验库 E-{experience_id}，以后遇到类似问题会先推荐这次的做法</font>"))
+    els.append({"tag": "hr"})
+    els.append(_note("这个群保留不解散，记录随时可以回来看；新的问题请回原群说"))
+    return _card(f"处理小结 · #{t['id']} {t['title']}", "green" if closed else "grey", els)
 
 
 def rule_review_card(d: dict, age: str, breaches: int) -> dict:

@@ -161,6 +161,8 @@ function render() {
   html.push(`<div class="field"><div class="label">经验共享</div><div>${seg("scope", [["", `按群类型（${df.knowledge_scope === "shared" ? "互通" : "只用本群"}）`], ["shared", "和其他内部群互通"], ["private", "只用本群"]],
       s.knowledge_scope, cur.can_share ? {} : { shared: "外部群改成互通要全局管理员来改" })}
     <div class="hint">${scopeNow === "shared" ? "本群的经验、标准做法会给其他互通的群参考，也能用到它们的" : "只用本群自己的经验，本群的经验也不给别的群看"}</div></div></div>`);
+  html.push(`<div class="field"><div class="label">抢修群</div><div>${seg("war", [["off", "不自动拉"], ["high", "高优先级设备单和停线单"], ["all", "设备单和停线单都拉"]], s.war_room || "high")}
+    <div class="hint">${(s.war_room || "high") === "off" ? "不自动拉；工单卡片上的「拉抢修群」和 @Collie 仍然可以用" : "工单开始处理时自动建群，拉负责人、提出人和本群的班长、设备进去"}</div></div></div>`);
   html.push(`<div class="field"><div class="label">交班时间</div><div><div class="picks">${s.shifts.map((x) => `<span class="pick">${esc(x)}<button data-shift="${esc(x)}" aria-label="去掉 ${esc(x)}">×</button></span>`).join("") || '<span class="none">不倒班</span>'}
       <input type="time" id="shift-new" aria-label="新的交班时间"><button type="button" class="btn" id="shift-add">添加</button></div>
     ${s.shifts.length ? '<div class="hint">到点在群里发交接班摘要</div>' : ""}</div></div>`);
@@ -207,6 +209,7 @@ function bind() {
     const v = b.dataset.v;
     if (b.dataset.seg === "level") { draft.auto_extract = v !== "off"; if (v !== "off") draft.extract_level = v; }
     if (b.dataset.seg === "scope") draft.knowledge_scope = v;
+    if (b.dataset.seg === "war") draft.war_room = v;
     if (b.dataset.seg === "rt") draft.report_time = v === "off" ? "off" : v === "custom" ? (draft.report_time && draft.report_time !== "off" ? draft.report_time : cur.defaults.report_time) : "";
     render();
     document.querySelector(`[data-seg="${b.dataset.seg}"][data-v="${v}"]`)?.focus();

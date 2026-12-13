@@ -93,6 +93,11 @@ SCRIPTS = [
         ("ou_sim_liu", "B2312 那批料没抽检，先上了 20 件"),
         ("ou_sim_xiaowang", "@Collie 我是新来的，这个群要注意什么"),
     ]},
+    # 停线的单确认后自动拉抢修群（群设置 war_room 默认 high），左栏多出「…抢修组」
+    {"title": "冲压：540T 停线抢修", "chat_id": STAMPING, "lines": [
+        ("ou_sim_liu", "540T 主电机过载跳闸，B 线整线停了，滑块卡在下死点"),
+        ("ou_sim_zhang", "@赵磊 马上过来，一个小时内要恢复，停一个小时少三百件"),
+    ]},
     {"title": "冲压：分工和角色", "chat_id": STAMPING, "lines": [
         ("ou_sim_zhang", "@Collie 本群谁负责什么"),
         ("ou_sim_zhang", "@Collie 李明是本群的模具"),

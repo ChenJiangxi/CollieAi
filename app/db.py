@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   similar_ids TEXT DEFAULT '{}',
   suggested_assignee TEXT DEFAULT '',
   bitable_record_id TEXT DEFAULT '',
+  war_room TEXT DEFAULT '',
   created_at INTEGER NOT NULL,
   confirmed_at INTEGER,
   resolved_at INTEGER,
@@ -195,10 +196,11 @@ CREATE TABLE IF NOT EXISTS decisions (
 CREATE INDEX IF NOT EXISTS decisions_chat ON decisions(chat_id, status);
 CREATE VIRTUAL TABLE IF NOT EXISTS decisions_fts USING fts5(body, tokenize='trigram');
 
--- 一张单牵涉到别的群：在那个群也挂一张同步卡片
+-- 一张单牵涉到别的群：在那个群也挂一张同步卡片。kind：link 普通同步，war_room 为这张单临时建的抢修群
 CREATE TABLE IF NOT EXISTS ticket_links (
   ticket_id INTEGER NOT NULL,
   chat_id TEXT NOT NULL,
+  kind TEXT DEFAULT 'link',
   card_message_id TEXT DEFAULT '',
   reason TEXT DEFAULT '',
   created_by TEXT DEFAULT '',
@@ -354,6 +356,9 @@ MIGRATIONS = [
     ("standards", "retired_by", "TEXT DEFAULT ''"),
     ("standards", "retired_reason", "TEXT DEFAULT ''"),
     ("decisions", "end_reason", "TEXT DEFAULT ''"),
+    # 抢修群：同步关系记在 ticket_links（kind='war_room'），tickets.war_room 记群号，卡片据此显示
+    ("ticket_links", "kind", "TEXT DEFAULT 'link'"),
+    ("tickets", "war_room", "TEXT DEFAULT ''"),
 ]
 
 

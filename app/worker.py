@@ -8,7 +8,7 @@ import asyncio
 import logging
 import time
 
-from . import backup, cards, datasources, db, digest, feishu, handover, people, report, review, tickets, usage
+from . import backup, cards, datasources, db, digest, feishu, handover, people, report, review, tickets, usage, warroom
 from . import timeutil as tu
 from .config import get_settings
 
@@ -49,12 +49,14 @@ async def tick() -> None:
         await cleanup()
 
 
-async def _reply(t: dict, text: str) -> None:
+async def _reply(t: dict, text: str, origin: bool = False) -> None:
+    """提醒回在工单卡片下面；拉了抢修群的单提醒发在抢修群里，origin=True（超时找群负责人）仍发在原群。"""
+    mid, chat_id = (t.get("card_message_id") or "", t["chat_id"]) if origin else await warroom.target(t)
     try:
-        if t.get("card_message_id"):
-            await feishu.reply_text(t["card_message_id"], text)
+        if mid:
+            await feishu.reply_text(mid, text)
         else:
-            await feishu.send_text(t["chat_id"], text)
+            await feishu.send_text(chat_id, text)
     except feishu.FeishuError as e:
         log.warning("#%s 提醒发送失败：%s", t["id"], e)
 
@@ -112,7 +114,7 @@ async def _remind_one(tid: int) -> None:
         mention = " ".join(feishu.at(x) for x in targets) or "大家"
         owner = await people.name_of(t["assignee_open_id"], t["chat_id"]) if t["assignee_open_id"] else "未定"
         await _reply(t, f"{mention} #{tid}「{t['title']}」已超时 {tu.duration(now - due)}，"
-                        f"负责人 {owner}，截止 {tu.fmt(due)}。请看一下要不要换人或调整时间。")
+                        f"负责人 {owner}，截止 {tu.fmt(due)}。请看一下要不要换人或调整时间。", origin=True)
     elif new_state == 2:
         await _reply(t, f"{who} #{tid}「{t['title']}」到期了（{tu.fmt(due)}）。处理完在单子上点「处理完了」，"
                         f"要延后点「延后」或在群里说一声。")

@@ -5,7 +5,7 @@ import logging
 import re
 
 from . import (bitable, datasources, db, decisions, digest, docs, entities, expertise, feishu, handover, knowledge, learning,
-               links, llm, mentoring, onboarding, people, prompts, report, roles, tickets)
+               links, llm, mentoring, onboarding, people, prompts, report, roles, tickets, warroom)
 from . import timeutil as tu
 from .cards import STATUS
 from .config import get_settings
@@ -56,6 +56,9 @@ TOOLS = [
     _fn("link_ticket", "把一张单同步到另一个内部群（这件事会影响那个团队）", {
         "id": {"type": "integer"}, "chat": {"type": "string", "description": "目标群的名字"},
         "reason": {"type": "string", "description": "对那个团队的影响"}}, ["id", "chat"]),
+    _fn("war_room", "给一张处理中的单拉抢修群：新建一个飞书群，把负责人、提出人、协办人和本群的班长、设备拉进来，进展和验收在新群里同步"
+        "（「拉个抢修群」「#12 建个群一起处理」）", {
+        "id": {"type": "integer", "description": "工单号；没说而本群只有一张处理中的单时可以不填"}}),
     _fn("handover", "生成本班到现在的交接班摘要", {}),
     _fn("profile", "看一个设备、件号、客户或项目的档案：历次问题、处理人、标准做法、相关规矩、别名", {
         "name": {"type": "string"}, "kind": {"type": "string", "enum": ["设备", "件号", "客户", "项目", "供应商"]}},
@@ -92,7 +95,9 @@ TOOLS = [
         "extract_level": {"type": "string", "enum": ["strict", "normal", "loose"],
                           "description": "自动建单的松紧：strict 少打扰（只建明确要处理的），loose 多记"},
         "knowledge_scope": {"type": "string", "enum": ["shared", "private"],
-                            "description": "经验库范围：shared 和其他共享群互通；private 只用本群自己的经验"}}),
+                            "description": "经验库范围：shared 和其他共享群互通；private 只用本群自己的经验"},
+        "war_room": {"type": "string", "enum": ["off", "high", "all"],
+                     "description": "自动拉抢修群：off 不自动拉；high（默认）高优先级的设备单和停线单；all 设备单和停线单不论级别"}}),
     _fn("open_bitable", "开通或打开汇总所有工单、经验、标准做法和规矩的多维表，并给提问人开权限（只有全局管理员能用）", {}),
 ]
 
@@ -371,6 +376,22 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         ok, msg = await links.link(t["id"], target["chat_id"], str(args.get("reason") or ""), ctx.asker)
         return {"ok": ok, "说明": msg}
 
+    if name == "war_room":
+        if ctx.chat_type == "p2p":
+            return {"error": "要在工单所在的群里说"}
+        tid = int(args.get("id") or 0)
+        if not tid:
+            rows = await db.fetchall("SELECT id FROM tickets WHERE chat_id=? AND status='open' ORDER BY id DESC",
+                                     (ctx.chat_id,))
+            if len(rows) != 1:
+                return {"error": "要说是哪张单，比如「#12 拉个抢修群」" if rows else "本群没有处理中的单"}
+            tid = rows[0]["id"]
+        t = await tickets.get(tid)
+        if not t or not await ctx.sees_ticket(t):
+            return {"error": "没有这张单，或者它不在你所在的群里"}
+        ok, msg = await warroom.open_for(tid, ctx.asker, f"{await people.name_of(ctx.asker, ctx.chat_id)} 要求拉群")
+        return {"ok": ok, "说明": msg + ("。新群里已经发了说明和工单卡片，回复里简单说一句就好" if ok else "")}
+
     if name == "handover":
         if ctx.chat_type == "p2p":
             return {"error": "交接班摘要要在群里看"}
@@ -407,6 +428,8 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             changes["knowledge_scope"] = args["knowledge_scope"]
         if args.get("extract_level") in ("strict", "normal", "loose"):
             changes["extract_level"] = args["extract_level"]
+        if args.get("war_room") in warroom.MODES:
+            changes["war_room"] = args["war_room"]
         if "shifts" in args:
             shifts = [str(x).strip() for x in (args["shifts"] or [])]
             if any(not re.fullmatch(r"\d{1,2}:\d{2}", x) for x in shifts):
@@ -505,6 +528,9 @@ async def handle(message: dict, mentions: dict[str, str]) -> None:
         if role_lines:
             members += ("\n" if members else "") + "本群角色：" + "；".join(role_lines)
         active = await tickets.active_in_chat(chat_id)
+        # 从别的群同步过来的单（抢修群里就是拉它的那张单）也算本群在跟的
+        active += await db.fetchall("SELECT t.* FROM ticket_links l JOIN tickets t ON t.id=l.ticket_id WHERE l.chat_id=? "
+                                    "AND t.status IN ('draft','open','resolved') ORDER BY t.id", (chat_id,))
         if active:  # 让它知道本群已经有哪些单，免得重复建议建单
             lines = []
             for t in active[-15:]:

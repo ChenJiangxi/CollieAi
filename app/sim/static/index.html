@@ -34,6 +34,7 @@
   .chat-item .meta { min-width: 0; }
   .chat-item .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .chat-item .tag { font-size: 11px; color: #b26a00; }
+  .chat-item .name .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #f54a45; margin-left: 6px; vertical-align: middle; }
   .clock { border-top: 1px solid var(--line); padding: 14px 16px 16px; }
   .clock .label { font-size: 12px; color: var(--ink-3); }
   .clock .time { font-variant-numeric: tabular-nums; font-size: 15px; margin: 2px 0 10px; }
@@ -337,6 +338,7 @@ async function poll() {
   try {
     const r = await api(`messages?chat_id=${encodeURIComponent(chat)}&since=${state.versions[chat] || 0}`);
     $("#now").textContent = r.now;
+    if (r.roster !== state.boot.roster) await reloadRoster();
     if (chat !== state.chat || !r.messages.length) { state.versions[chat] = Math.max(state.versions[chat] || 0, 0); return; }
     const store = (state.messages[chat] ||= {});
     const s = $("#stream");
@@ -356,13 +358,29 @@ async function poll() {
 }
 
 /* ---------- 左栏、发言 ---------- */
+async function reloadRoster() {  // Collie 建了群、改了群名或拉了人：重新读群和成员，当前群不变
+  const boot = await api("bootstrap");
+  const before = currentChat();
+  const known = new Set(state.boot.chats.map((c) => c.chat_id));
+  state.boot = { ...boot, scripts: state.boot.scripts };
+  state.fresh = new Set([...(state.fresh || []), ...boot.chats.filter((c) => !known.has(c.chat_id)).map((c) => c.chat_id)]);
+  const now = currentChat();
+  if (!now) { openChat(state.boot.chats[0].chat_id); return; }
+  if (!before || before.name !== now.name || before.members.length !== now.members.length) {
+    const sender = $("#as").value;
+    openChat(now.chat_id, now.members.some((m) => m.open_id === sender) ? sender : undefined);
+  } else drawChats();
+}
+
 function drawChats() {
   const box = $("#chats"); box.innerHTML = "";
   for (const c of state.boot.chats) {
     const b = document.createElement("button");
     b.className = "chat-item"; b.setAttribute("aria-current", c.chat_id === state.chat);
-    b.innerHTML = `<span class="gavatar">${esc(c.name.slice(0, 2))}</span><span class="meta"><div class="name">${esc(c.name)}</div>${c.external ? '<div class="tag">外部群</div>' : ""}</span>`;
-    b.onclick = () => openChat(c.chat_id);
+    const tag = c.external ? "外部群" : c.war_room ? "抢修群" : "";
+    const fresh = state.fresh && state.fresh.has(c.chat_id) ? '<span class="dot" aria-label="新群"></span>' : "";
+    b.innerHTML = `<span class="gavatar">${esc(c.name.replace(/^\[[^\]]*\]\s*/, "").slice(0, 2))}</span><span class="meta"><div class="name">${esc(c.name)}${fresh}</div>${tag ? `<div class="tag">${tag}</div>` : ""}</span>`;
+    b.onclick = () => { state.fresh?.delete(c.chat_id); openChat(c.chat_id); };
     box.appendChild(b);
   }
 }
