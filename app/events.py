@@ -286,6 +286,12 @@ async def on_card_action(value: dict, operator: str, chat_id: str = "") -> tuple
                 ok, msg = await approvals.decide(aid, operator, action == "ap_ok", comment,
                                                  int(step) if step is not None else None)
             return msg, "success" if ok else "error", None
+        if action == "cs_pick":  # 会商卡：定这个做法（o 从 0 起），或者表单里自己写的（o=-1，内容在 _form.conclusion）
+            from . import consult
+            text = str((value.get("_form") or {}).get("conclusion") or "").strip()
+            ok, msg = await consult.decide(int(value.get("c") or 0), operator, int(value.get("o") if value.get("o") is not None else -1),
+                                           text)
+            return msg, "success" if ok else "error", None
         if action == "mt_ok":  # 会议待办汇总卡：全部确认建单（卡片由 minutes.refresh 用接口更新）
             ok, msg = await minutes.confirm_all(int(value.get("m") or 0), operator)
             return msg, "success" if ok else "error", None

@@ -228,6 +228,9 @@ function render() {
   const ad = s.auto_dispatch || "high";
   html.push(`<div class="field"><div class="label">设备告警</div><div>${seg("dispatch", [["off", "出待确认卡"], ["high", "高优先级直接派单"], ["all", "都直接派单"]], ad)}
     <div class="hint">${ad === "off" ? "告警接口和监控来的告警等人确认；其他机器人发的告警当普通消息识别" : "直接派给本群设备（优先处理过这台设备的人），写好处置要求，本班次内完成"}</div></div></div>`);
+  const cs = s.consult || "high";
+  if (!cur.external) html.push(`<div class="field"><div class="label">跨领域会商</div><div>${seg("consult", [["off", "不自动"], ["high", "高优先级的单"], ["all", "不论级别"]], cs)}
+    <div class="hint">${cs === "off" ? "不自动会商；@Collie「#12 会商」仍然可以" : "一张单牵涉两个以上岗位时，相关的岗位助手各给分析，汇总成会商卡片，负责人拍板"}</div></div></div>`);
   const mt = s.meetings || [];
   html.push(`<div class="field"><div class="label">会议待办</div><div><div class="picks">${mt.map((x) => `<span class="pick">${esc(x)}<button data-mt="${esc(x)}" aria-label="去掉 ${esc(x)}">×</button></span>`).join("") || '<span class="none">不自动整理</span>'}
       <input type="text" id="mt-new" maxlength="20" placeholder="会议标题关键字，比如 班前会" aria-label="新的会议标题关键字"><button type="button" class="btn" id="mt-add">添加</button></div>
@@ -308,6 +311,7 @@ function bind() {
     if (b.dataset.seg === "scope") draft.knowledge_scope = v;
     if (b.dataset.seg === "war") draft.war_room = v;
     if (b.dataset.seg === "dispatch") draft.auto_dispatch = v;
+    if (b.dataset.seg === "consult") draft.consult = v;
     if (b.dataset.seg === "ab") draft.agent_brief = v === "off" ? "off" : v === "custom" ? (draft.agent_brief && draft.agent_brief !== "off" ? draft.agent_brief : (cur.defaults.agent_brief !== "off" ? cur.defaults.agent_brief : "17:30")) : "";
     if (b.dataset.seg === "rt") draft.report_time = v === "off" ? "off" : v === "custom" ? (draft.report_time && draft.report_time !== "off" ? draft.report_time : cur.defaults.report_time) : "";
     render();

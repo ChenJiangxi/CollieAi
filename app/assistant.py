@@ -5,7 +5,8 @@ import logging
 import re
 
 from . import (agents, alarms, approvals, bitable, datasources, db, decisions, delegations, digest, docs, entities,
-               expertise, feishu, handover, knowledge, learning, links, llm, mentoring, minutes, onboarding, patrol, people,
+               consult, expertise, feishu, handover, knowledge, learning, links, llm, mentoring, minutes, onboarding, patrol,
+               people,
                prompts, report, roles, signoff, tickets, transfer, warroom)
 from . import timeutil as tu
 from .cards import STATUS, status_label
@@ -77,6 +78,17 @@ TOOLS = [
     _fn("war_room", "给一张处理中的单拉抢修群：新建一个飞书群，把负责人、提出人、协办人和本群的班长、设备拉进来，进展和验收在新群里同步"
         "（「拉个抢修群」「#12 建个群一起处理」）", {
         "id": {"type": "integer", "description": "工单号；没说而本群只有一张处理中的单时可以不填"}}),
+    _fn("consult_ticket", "跨领域会商：一张单牵涉好几个岗位（比如开裂既是质量问题，也和模具、交付有关），让相关的岗位助手各给一段本领域分析，"
+        "Collie 汇总成会商卡片，列出几个做法由负责人拍板（「#12 会商一下」「让质量和设备一起看看 #12」「#12 要不要停线，大家商量下」）", {
+        "id": {"type": "integer", "description": "工单号；没说而本群只有一张没结束的单时可以不填"},
+        "agents": {"type": "array", "items": {"type": "string"},
+                   "description": "点名要参加的助手，比如 [\"质量助手\", \"设备助手\"]；没点名就不填，按这张单的内容找相关的"},
+        "focus": {"type": "string", "description": "想重点商量什么，比如「要不要停线」；没说就不填"}}),
+    _fn("decide_consult", "定会商结论（负责人或群负责人）：选会商卡片上的第几个做法，或者直接说定的做法"
+        "（「#12 就按做法 2」「#12 会商结论：先换模再复检」）", {
+        "id": {"type": "integer", "description": "工单号；没说而本群只有一张没结束的单时可以不填"},
+        "option": {"type": "integer", "description": "选卡片上的第几个做法（从 1 起）；自己写结论时不填"},
+        "conclusion": {"type": "string", "description": "自己定的做法（不选卡片上的做法时填）"}}),
     _fn("handover", "生成本班到现在的交接班摘要", {}),
     _fn("profile", "看一个设备、件号、客户或项目的档案：历次问题、处理人、标准做法、相关规矩、别名", {
         "name": {"type": "string"}, "kind": {"type": "string", "enum": ["设备", "件号", "客户", "项目", "供应商"]}},
@@ -120,6 +132,8 @@ TOOLS = [
                             "description": "经验库范围：shared 和其他共享群互通；private 只用本群自己的经验"},
         "war_room": {"type": "string", "enum": ["off", "high", "all"],
                      "description": "自动拉抢修群：off 不自动拉；high（默认）高优先级的设备单和停线单；all 设备单和停线单不论级别"},
+        "consult": {"type": "string", "enum": ["off", "high", "all"],
+                    "description": "跨领域自动会商：off 不自动（@我 「#12 会商」照样可以）；high（默认）高优先级的单牵涉两个以上岗位时自动会商；all 不论级别"},
         "auto_dispatch": {"type": "string", "enum": ["off", "high", "all"],
                           "description": "设备告警自动派单（告警接口、监控、其他机器人发的告警）：off 不自动派，出待确认卡；"
                                          "high（默认）高优先级的直接派给本群设备；all 不论级别都直接派"},
@@ -348,6 +362,8 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
                   "提出人": await people.name_of(t["reporter_open_id"], t["chat_id"]) if t["reporter_open_id"] else "",
                   "处理结果": t["result"], "原因": t["cause"], "进展": json.loads(t["notes"] or "[]"),
                   "以前类似的": t["similar"], "记录": history[-30:]})
+        if (cs := await consult.brief(t["id"])):
+            d["会商"] = cs
         return d
 
     if name == "create_ticket":
@@ -588,6 +604,42 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         return {"ok": ok, "说明": msg + ("。新群里已经发了说明和工单卡片，回复里简单说一句就好，拉了谁照这里写的说，别添人"
                                        if ok else "")}
 
+    if name == "consult_ticket":
+        t, err = await _pick_ticket(ctx, args)
+        if not t:
+            return {"error": err}
+        if t["status"] not in tickets.ACTIVE:
+            return {"error": f"#{t['id']} 已经是「{status_label(t)}」了，不用再会商"}
+        if not agents.enabled():
+            return {"error": "岗位助手都停用了，没法会商"}
+        keys, unknown = consult.participants(t, [str(x) for x in args.get("agents") or []])
+        if len(keys) < 2:
+            names = "、".join(a["name"] for a in agents.enabled())
+            only = agents.name_of(keys[0]) if keys else ""
+            return {"error": (f"#{t['id']} 只沾{only}的领域" if only else f"#{t['id']} 和哪个助手都不沾边")
+                    + f"。要会商请点名拉哪几个助手（在用的有：{names}），比如「#{t['id']} 让质量助手和设备助手会商」"
+                    + (f"；不认识「{'、'.join(unknown)}」" if unknown else "")}
+        ok, msg, _ = await consult.start(t, keys, ctx.asker, "ask", str(args.get("focus") or "").strip())
+        if not ok:
+            return {"error": msg}
+        return {"ok": True, "说明": f"已发起会商：{msg}。各助手分析完，Collie 会在工单卡片下面发会商卡片（一般一分钟内），"
+                                   "负责人在卡片上定做法。回复里简单说一句就好，不要自己先分析"
+                                   + (f"；不认识「{'、'.join(unknown)}」，没拉进来" if unknown else "")}
+
+    if name == "decide_consult":
+        t, err = await _pick_ticket(ctx, args)
+        if not t:
+            return {"error": err}
+        c = await consult.latest_open(t["id"])
+        if not c:
+            last = await consult.brief(t["id"])
+            return {"error": f"#{t['id']} 没有等拍板的会商" + (f"（最近一次：{last['状态']}）" if last else "")}
+        opt = int(args.get("option") or 0)
+        ok, msg = await consult.decide(c["id"], ctx.asker, opt - 1 if opt > 0 else -1, str(args.get("conclusion") or ""))
+        if not ok:
+            return {"error": msg}
+        return {"ok": True, "说明": msg + "。卡片已改成「已定」，负责人和协办人已经 @ 过，回复里简单确认一句"}
+
     if name == "handover":
         if ctx.chat_type == "p2p":
             return {"error": "交接班摘要要在群里看"}
@@ -648,6 +700,8 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             changes["war_room"] = args["war_room"]
         if args.get("auto_dispatch") in alarms.MODES:
             changes["auto_dispatch"] = args["auto_dispatch"]
+        if args.get("consult") in consult.MODES:
+            changes["consult"] = args["consult"]
         if "shifts" in args:
             shifts = [str(x).strip() for x in (args["shifts"] or [])]
             if any(not re.fullmatch(r"\d{1,2}:\d{2}", x) for x in shifts):

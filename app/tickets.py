@@ -269,6 +269,8 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
     bg.spawn(bitable.sync_ticket(t), f"sync_ticket_{tid}")
     if status == "open":
         bg.spawn(warroom.maybe_auto(tid), f"war_room_{tid}")
+        from . import consult
+        bg.spawn(consult.maybe_auto(tid), f"consult_auto_{tid}")  # 跨领域的高优先级单：按群设置自动会商
     return t
 
 
@@ -407,8 +409,10 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
     if changes.get("assignee_open_id"):
         from . import mentoring
         bg.spawn(mentoring.attach(await get(tid)), f"mentor_{tid}")
-    if t["status"] == "open" and ("priority" in changes or "category" in changes):  # 升成高优先级：可能要拉抢修群
+    if t["status"] == "open" and ("priority" in changes or "category" in changes):  # 升成高优先级：可能要拉抢修群、会商
         bg.spawn(warroom.maybe_auto(tid), f"war_room_{tid}")
+        from . import consult
+        bg.spawn(consult.maybe_auto(tid), f"consult_auto_{tid}")
     return eid
 
 
@@ -463,6 +467,8 @@ async def confirm(tid: int, actor: str, announce: bool = True) -> tuple[bool, st
         collab = f"{at_collaborators(t)} 已在协办；" if collaborators_of(t) else ""
         await _say(t, f"#{tid} 已建单，{collab}还没定负责人。谁接手在群里说一声，我来改。" + (f"{pulled}。" if pulled else ""))
     bg.spawn(warroom.maybe_auto(tid), f"war_room_{tid}")  # 停线、高优先级设备单：按群设置拉抢修群
+    from . import consult
+    bg.spawn(consult.maybe_auto(tid), f"consult_auto_{tid}")  # 跨领域的高优先级单：按群设置自动会商
     return True, "已建单" if announce else pulled
 
 

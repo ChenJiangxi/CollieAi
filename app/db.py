@@ -433,7 +433,7 @@ CREATE TABLE IF NOT EXISTS agent_messages (
 
 -- 岗位助手巡检发现的事（见 patrol.py）：去重、每天的一句话小结、看板统计都读它。
 -- kind：breach 规矩提醒、recurrence 复发、key_person 关键人、delivery 可能赶不上截止、watch 风险监控、
--- safety_draft 安全单没人确认、safety_stale 安全单没进展
+-- safety_draft 安全单没人确认、safety_stale 安全单没进展、consult 主责助手发起的会商
 CREATE TABLE IF NOT EXISTS agent_findings (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   agent TEXT NOT NULL DEFAULT '',
@@ -457,6 +457,31 @@ CREATE TABLE IF NOT EXISTS agent_briefs (
   created_at INTEGER NOT NULL,
   PRIMARY KEY (agent, chat_id, day)
 );
+
+-- 会商（见 consult.py）：跨领域的单由主责助手（lead）发起，参加的助手（agents，主责在前）各给一段本领域分析
+-- （opinions：key -> {view, actions, risk, need} 或 {error}），Collie 汇总（summary：{consensus, conflicts, options, next}）
+-- 成会商卡片，结论由人定。trigger：auto 按群设置自动、ask 有人 @Collie 要求。
+-- status：running 各助手在写、open 等人定、decided 已定、failed 没做成。option 是选的第几个做法（从 0 起），-1 是自己写的
+CREATE TABLE IF NOT EXISTS consults (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticket_id INTEGER NOT NULL,
+  chat_id TEXT NOT NULL,
+  lead TEXT NOT NULL DEFAULT '',
+  agents TEXT NOT NULL DEFAULT '[]',
+  trigger TEXT NOT NULL DEFAULT 'auto',
+  requested_by TEXT DEFAULT '',
+  focus TEXT DEFAULT '',
+  opinions TEXT DEFAULT '{}',
+  summary TEXT DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'running',
+  conclusion TEXT DEFAULT '',
+  option INTEGER DEFAULT -1,
+  decided_by TEXT DEFAULT '',
+  decided_at INTEGER,
+  card_message_id TEXT DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS consults_ticket ON consults(ticket_id);
 
 -- 主机器人命名空间的 open_id 对应的 user_id、union_id（岗位助手自己的应用 @ 人、收按钮回调时换算用）
 CREATE TABLE IF NOT EXISTS user_ids (

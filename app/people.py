@@ -36,6 +36,9 @@ DEFAULT_SETTINGS = {
     "war_room": "high",
     # 设备告警自动派单：off 不自动派（出待确认卡）；high 高优先级的直接派给本群设备；all 不论级别都直接派
     "auto_dispatch": "high",
+    # 跨领域自动会商（见 consult.py）：off 不自动；high 高优先级的单牵涉两个以上岗位助手时自动会商；all 不论级别。
+    # @Collie「#12 会商」不受这个限制
+    "consult": "high",
     # 会议标题关键字，比如 ["班前会", "生产例会"]：妙记生成后标题命中的，自动把会上的待办整理进本群
     "meetings": [],
     # 会签规则，比如 [{"category": "质量", "priority": "高", "roles": ["质量", "班长"]}]：命中的单处理完后

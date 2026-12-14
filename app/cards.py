@@ -312,6 +312,65 @@ def approval_card(a: dict, steps: list[dict], payload: dict, ticket_id: int, act
     return _card(f"{label} · 审批 A-{aid} {a['kind']}：{a['title']}", template, els)
 
 
+CONSULT_LOOK = {"running": ("会商中", "purple"), "open": ("待拍板", "purple"), "decided": ("已定", "green"),
+                "failed": ("没做成", "grey")}
+
+
+def consult_card(c: dict, t: dict, opinions: list[tuple[str, dict]], summary: dict, head: str, deciders: str) -> dict:
+    """会商卡片（见 consult.py）。c 是 consults 的一行；opinions 按发言顺序 [(助手名, {view, actions, risk, need}
+    或 {error})]；summary 是 Collie 的汇总 {consensus, conflicts, options:[{title, plan, tradeoff}], next}；
+    head 是第一行灰字（谁发起、谁参加）；deciders 是「@孙浩」这样的拍板人（待拍板时写在卡上）。
+    待拍板：每个做法右边一个「定这个」，下面一个表单（输入框 + 「定了」）给自己写；已定：写结论，不放按钮。"""
+    label, template = CONSULT_LOOK.get(c["status"], ("", "purple"))
+    cid = c["id"]
+    els: list[dict] = [_md(f"<font color='grey'>{head}</font>")]
+    for name, o in opinions:
+        els.append({"tag": "hr"})
+        if o.get("error"):
+            els.append(_md(f"**{name}**\n<font color='grey'>这次没给出意见（{o['error']}）</font>"))
+            continue
+        lines = [f"**{name}**", o.get("view") or "<font color='grey'>本岗位这边没看到要紧的</font>"]
+        lines += [f"· {a}" for a in o.get("actions") or []]
+        tail = "；".join(x for x in (f"风险：{o['risk']}" if o.get("risk") else "",
+                                     f"还缺：{o['need']}" if o.get("need") else "") if x)
+        if tail:
+            lines.append(f"<font color='grey'>{tail}</font>")
+        els.append(_md("\n".join(lines)))
+    gist = [f"共识：{summary['consensus']}" if summary.get("consensus") else "",
+            f"分歧：{summary['conflicts']}" if summary.get("conflicts") else "",
+            f"不管选哪个，先做：{summary['next']}" if summary.get("next") else ""]
+    if any(gist):
+        els.append({"tag": "hr"})
+        els.append(_md("**Collie 汇总**\n" + "\n".join(x for x in gist if x)))
+    options = summary.get("options") or []
+    picked = c.get("option") if c["status"] == "decided" else None
+    for i, o in enumerate(options):
+        mark = "✅ " if picked == i else ""
+        body = f"{mark}**做法 {i + 1}：{o.get('title') or ''}**\n{o.get('plan') or ''}"
+        if o.get("tradeoff"):
+            body += f"\n<font color='grey'>代价：{o['tradeoff']}</font>"
+        el = _md(body)
+        if c["status"] == "open":
+            el["extra"] = _button("定这个", {"a": "cs_pick", "c": cid, "o": i}, "primary" if i == 0 else "default")
+        if i == 0:
+            els.append({"tag": "hr"})
+        els.append(el)
+    if c["status"] == "open":
+        b = _button("定了", {"a": "cs_pick", "c": cid, "o": -1}, "default")
+        b.update(action_type="form_submit", name=f"cs_pick_{cid}")
+        els.append({"tag": "form", "name": f"consult_{cid}", "elements": [
+            {"tag": "input", "name": "conclusion", "max_length": 200, "width": "fill",
+             "placeholder": {"tag": "plain_text", "content": "都不合适就写下定的做法" if options else "写下定的做法"}}, b]})
+        if deciders:
+            els.append(_md(f"<font color='grey'>请</font> {deciders} <font color='grey'>拍板（负责人或群负责人都能定）</font>"))
+    elif c["status"] == "decided":
+        els.append({"tag": "hr"})
+        els.append(_md(f"**结论**　{c.get('conclusion') or ''}\n<font color='grey'>{card_at(c.get('decided_by') or '')} 定 · "
+                       f"{tu.fmt(c.get('decided_at'))}</font>"))
+    els.append(_note("Collie · 跨领域会商 · 结论由人定"))
+    return _card(f"{label} · 会商 #{t['id']} {t['title']}", template, els)
+
+
 def meeting_card(m: dict, items: list[dict], footer: str) -> dict:
     """会议待办汇总卡「{会议名} · 待办已提取」。m 是 meetings 的一行；items 每项：
     idx、kind（new 新建 / link 本群在处理的单）、ticket（工单行）、state（pending / done / skipped，已按工单现状算好）、

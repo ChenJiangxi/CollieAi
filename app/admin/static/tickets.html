@@ -61,6 +61,9 @@
   .signs .c { color: var(--ink-3); margin-left: 8px; overflow-wrap: anywhere; }
   .handoffs .signs { margin-top: 6px; }
   .handoffs .signs li { border: 0; padding: 0; border-radius: 0; }
+  .consult dl { grid-template-columns: 64px 1fr; }
+  .consult .q, .consult .c { color: var(--ink-3); }
+  .consult .c { margin-left: 8px; font-size: 12px; }
   @media (max-width: 760px) {
     .tickets .hide-sm { display: none; }
     .facts { grid-template-columns: 64px 1fr; }
@@ -187,6 +190,14 @@ async function open(id, from) {
     <div class="who">${esc(a.code)} ${esc(a.kind)}：${esc(a.title)}</div>
     <ul class="signs">${a.steps.map((x) => `<li class="${x.state === "同意" ? "ok" : ""}"><span class="role">${esc(x.role)}</span>
       <span>${esc(x.state)}${x.by ? " · " + esc(x.by) : ""}${x.comment ? `<span class="c">${esc(x.comment)}</span>` : ""}</span></li>`).join("")}</ul></li>`).join("")}</ol></div>`);
+  if (d.consults?.length) html.push(`<div><h3>会商</h3><ol class="handoffs consult">${d.consults.map((c) => `<li>
+    <div class="meta">${esc(c.at)} · ${esc(c.trigger)}${c.requested_by ? `（${esc(c.requested_by)}）` : ""} · ${esc(c.lead)}主责<span class="tag">${esc(c.status)}</span></div>
+    ${c.focus ? `<div class="why">商量：${esc(c.focus)}</div>` : ""}
+    <dl>${c.opinions.map((o) => `<dt>${esc(o.agent)}</dt><dd>${o.error ? `<span class="q">没给出意见（${esc(o.error)}）</span>`
+      : esc(o.view || "本岗位这边没看到要紧的") + o.actions.map((a) => `<br>· ${esc(a)}`).join("")}</dd>`).join("")}
+    ${c.consensus ? `<dt>共识</dt><dd>${esc(c.consensus)}</dd>` : ""}${c.conflicts ? `<dt>分歧</dt><dd>${esc(c.conflicts)}</dd>` : ""}
+    ${c.conclusion ? `<dt>结论</dt><dd><b>${esc(c.conclusion)}</b><span class="c">${esc(c.decided_by)} · ${esc(c.decided_at)}</span></dd>`
+      : c.options.length ? `<dt>可选做法</dt><dd>${c.options.map((o, i) => `${i + 1}. ${esc(o.title)}：${esc(o.plan)}`).join("<br>")}</dd>` : ""}</dl></li>`).join("")}</ol></div>`);
   if (d.transfers.length) html.push(`<div><h3>转交记录</h3><ol class="handoffs">${d.transfers.map((x) => `<li class="${x.undone ? "undone" : ""}">
     <div class="meta">${esc(x.at)} · ${esc(x.by)}${x.undone ? '<span class="tag">已撤销</span>' : ""}</div>
     <div class="who">${esc(x.from)} → <b>${esc(x.to)}</b></div>${x.why ? `<div class="why">依据：${esc(x.why)}</div>` : ""}

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from .. import agents, alarms, approvals, db, minutes, people, roles, signoff, tickets, transfer, warroom
+from .. import agents, alarms, approvals, consult, db, minutes, people, roles, signoff, tickets, transfer, warroom
 from .. import timeutil as tu
 from ..cards import STATUS, status_label
 from ..config import get_settings
@@ -248,6 +248,21 @@ async def _describe(e: dict, names: dict, chat_names: dict) -> str:
         if act == "cancelled":
             return f"{head}已撤回" + (f"：{d['reason']}" if d.get("reason") else "")
         return head
+    if kind == "consult":  # 跨领域会商（见 consult.py）
+        act = d.get("action")
+        if act == "start":
+            names = [agents.name_of(k) or k for k in d.get("agents") or []]
+            how = "自动" if d.get("trigger") == "auto" else "按要求"
+            return (f"{how}发起会商：{names[0] if names else ''}主责，{'、'.join(names[1:])}参加"
+                    + (f"，商量「{d['focus']}」" if d.get("focus") else ""))
+        if act == "done":
+            opts = "、".join(d.get("options") or [])
+            return "会商意见出来了" + (f"：{d['consensus']}" if d.get("consensus") else "") + (f"（可选做法：{opts}）" if opts else "")
+        if act == "decide":
+            return f"定了会商结论：{d.get('conclusion') or ''}"
+        if act == "failed":
+            return f"会商没做成：{d.get('why') or ''}"
+        return "会商"
     if kind == "transfer":  # 换负责人时写的交接摘要
         head = f"交接摘要（{_who(names, d.get('from') or '') or '?'} → {_who(names, d.get('to') or '') or '?'}）"
         return head + "：" + "；".join(transfer.lines(d.get("summary") or {}))
@@ -343,6 +358,7 @@ async def ticket_detail(tid: int, user: dict = Depends(current)) -> dict:
             "resolved": _stamp(t["resolved_at"]), "closed": _stamp(t["closed_at"]),
         },
         "messages": messages, "events": events, "transfers": transfers, "refs": refs,
+        "consults": await consult.for_ticket(t["id"]),
         "approvals": [{
             "code": approvals.code(a["id"]), "kind": a["kind"], "title": a["title"],
             "status": approvals.STATUS.get(a["status"], a["status"]), "requester": _who(names, a.get("requester") or ""),
@@ -399,7 +415,7 @@ async def chat_settings(chat_id: str, user: dict = Depends(current)) -> dict:
         "chat_id": chat_id, "name": c["name"], "external": external,
         "owner": await people.name_of(c["owner_open_id"]) if c.get("owner_open_id") else "",
         "settings": {**{k: s[k] for k in ("role", "report_time", "agent_brief", "auto_extract", "extract_level",
-                                          "knowledge_scope", "shifts", "war_room", "auto_dispatch")},
+                                          "knowledge_scope", "shifts", "war_room", "auto_dispatch", "consult")},
                      "meetings": minutes.keywords(c),
                      "signoff_rules": signoff.rules_of(c),
                      "approval_chains": approvals.chains_of(c),
@@ -445,6 +461,7 @@ class ChatSettings(BaseModel):
     shifts: list[str] | None = None
     war_room: str | None = None
     auto_dispatch: str | None = None
+    consult: str | None = None  # 跨领域自动会商：off、high、all
     meetings: list[str] | None = None  # 会议标题关键字的完整名单
     signoff_rules: list[dict] | None = None  # 会签规则的完整名单
     approval_chains: dict[str, list[str]] | None = None  # 审批链的完整名单（类型 -> 逐级角色），没出现的类型算去掉
@@ -501,6 +518,10 @@ async def save_chat_settings(chat_id: str, body: ChatSettings, user: dict = Depe
         if body.auto_dispatch not in alarms.MODES:
             raise HTTPException(400, "设备告警派单只能是 off、high、all")
         changes["auto_dispatch"] = body.auto_dispatch
+    if body.consult is not None:
+        if body.consult not in consult.MODES:
+            raise HTTPException(400, "自动会商只能是 off、high、all")
+        changes["consult"] = body.consult
     if body.shifts is not None:
         shifts = [_hhmm(x) for x in body.shifts]
         if any(x is None for x in shifts):

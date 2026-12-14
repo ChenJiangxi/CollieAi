@@ -71,7 +71,7 @@ async def _recent(user: dict) -> dict[str, list[dict]]:
 
 
 KINDS = {"brief": "每天小结", "breach": "规矩", "recurrence": "复发", "key_person": "关键人", "delivery": "交付风险",
-         "watch": "风险监控", "safety_draft": "安全", "safety_stale": "安全"}
+         "watch": "风险监控", "safety_draft": "安全", "safety_stale": "安全", "consult": "会商"}
 
 
 def _view(a: dict, counts: dict[str, int], recent: dict[str, list[dict]] | None = None) -> dict:
