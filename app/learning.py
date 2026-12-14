@@ -107,7 +107,9 @@ async def record_uses(t: dict) -> None:
             lines.append(f"S-{sid}：{s['title']}；步骤：{'；'.join(json.loads(s['steps'] or '[]'))}")
     if not refs:
         return
-    rejected = await db.fetchone("SELECT COUNT(*) AS n FROM ticket_events WHERE ticket_id=? AND kind='reject'", (t["id"],))
+    # 退回返工和会签不同意都算「没管用」
+    rejected = await db.fetchone("SELECT COUNT(*) AS n FROM ticket_events WHERE ticket_id=? AND (kind='reject' OR "
+                                 "(kind='sign' AND json_extract(detail, '$.ok')=0))", (t["id"],))
     worked = 0 if (rejected or {}).get("n") else 1
     notes = "；".join(n["text"] for n in json.loads(t.get("notes") or "[]"))
     material = (f"工单 #{t['id']} {t['title']}\n描述：{t.get('detail') or '无'}\n处理结果：{t.get('result') or '无'}\n"

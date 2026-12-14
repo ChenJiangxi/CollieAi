@@ -27,7 +27,9 @@ CHATS = [
     (STAMPING, "冲压 B 线夜班群", "ou_sim_zhang", 0,
      ["ou_sim_zhang", "ou_sim_liu", "ou_sim_li", "ou_sim_wang", "ou_sim_zhao", "ou_sim_xiaowang", "ou_sim_he"],
      {"role": "冲压车间 B 线夜班协同：开裂、起皱等质量问题，模具和设备异常都在这里说", "shifts": ["08:00", "20:00"],
-      "meetings": ["班前会"]}),
+      "meetings": ["班前会"],
+      # 会签：高优先级的质量单处理完，要质量（全厂的王强）和班长（张建国）都签字才结案
+      "signoff_rules": [{"category": "质量", "priority": "高", "roles": ["质量", "班长"]}]}),
     (ASSEMBLY, "总装生产协同群", "ou_sim_chen", 0,
      ["ou_sim_chen", "ou_sim_zhou", "ou_sim_zhao", "ou_sim_sun", "ou_sim_wang", "ou_sim_he"],
      {"role": "总装车间生产协同：工位异常、备件、换型排产"}),

@@ -1,6 +1,6 @@
 """群日报：今天新建、结案、处理中（含超时）、待验收、待确认。用名字，不 @ 人。"""
 
-from . import db, people
+from . import cards, db, people
 from . import timeutil as tu
 
 
@@ -36,7 +36,9 @@ async def build(chat_id: str) -> tuple[str, bool]:
     if resolved:
         out.append("\n**待验收**")
         for t in resolved[:10]:
-            out.append(f"· #{t['id']} {t['title']}｜等 {await who(t['reporter_open_id'])} 验收")
+            left = cards.signoff_pending(t)
+            out.append(f"· #{t['id']} {t['title']}｜" + (f"会签还差 {'、'.join(left)}" if left else
+                                                         f"等 {await who(t['reporter_open_id'])} 验收"))
     if drafts:
         out.append("\n**待确认**（没人点确认就不会跟进）")
         for t in drafts[:10]:

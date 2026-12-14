@@ -282,6 +282,12 @@ async def on_card_action(value: dict, operator: str, chat_id: str = "") -> tuple
         ok, msg = await warroom.open_for(tid, operator, "卡片上点了「拉抢修群」")
     elif action == "accept":
         ok, msg = await tickets.accept(tid, operator)
+    elif action == "sign":  # 会签：签这一个角色（同一人担任几个角色就点几次）
+        from . import signoff
+        ok, msg = await signoff.sign(tid, operator, str(value.get("r") or ""))
+    elif action == "sign_no":  # 会签不同意：退回处理中
+        from . import signoff
+        ok, msg = await signoff.refuse(tid, operator)
     elif action == "reject":
         ok, msg = await tickets.reject(tid, operator)
     elif action == "undo":

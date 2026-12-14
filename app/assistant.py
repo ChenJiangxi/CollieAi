@@ -5,10 +5,10 @@ import logging
 import re
 
 from . import (alarms, bitable, datasources, db, decisions, digest, docs, entities, expertise, feishu, handover, knowledge,
-               learning, links, llm, mentoring, minutes, onboarding, people, prompts, report, roles, tickets, transfer,
-               warroom)
+               learning, links, llm, mentoring, minutes, onboarding, people, prompts, report, roles, signoff, tickets,
+               transfer, warroom)
 from . import timeutil as tu
-from .cards import STATUS
+from .cards import STATUS, status_label
 from .config import get_settings
 
 log = logging.getLogger(__name__)
@@ -52,11 +52,14 @@ TOOLS = [
         "id": {"type": "integer", "description": "工单号；没说而本群只有一张处理中的单时可以不填"},
         "add": {"type": "array", "items": {"type": "string"}, "description": "要加的人名；说「我」就填「我」"},
         "remove": {"type": "array", "items": {"type": "string"}, "description": "要去掉的人名"}}),
-    _fn("resolve_ticket", "标记工单处理完（会请提出人验收）", {
+    _fn("resolve_ticket", "标记工单处理完（会请提出人验收；命中本群会签规则的，请规则里的角色签字）", {
         "id": {"type": "integer"}, "result": {"type": "string"}, "cause": {"type": "string"}}, ["id"]),
     _fn("drop_ticket", "撤掉一张工单", {"id": {"type": "integer"}, "reason": {"type": "string"}}, ["id"]),
-    _fn("accept_ticket", "验收通过一张待验收的工单（提出人、验收人或群负责人才行）", {"id": {"type": "integer"}}, ["id"]),
-    _fn("reject_ticket", "把一张待验收的工单退回重做", {"id": {"type": "integer"}, "reason": {"type": "string"}}, ["id"]),
+    _fn("accept_ticket", "验收通过一张待验收的工单（提出人、验收人或群负责人才行）；待会签的单就是签字"
+        "（「质量这边签了」「#12 我同意结案」，按提问人担任的角色签）", {
+        "id": {"type": "integer"}, "comment": {"type": "string", "description": "签字意见（会签时有就填）"}}, ["id"]),
+    _fn("reject_ticket", "把一张待验收的工单退回重做；待会签的单就是不同意（会签里的角色才行），退回处理中",
+        {"id": {"type": "integer"}, "reason": {"type": "string"}}, ["id"]),
     _fn("search_experience", "查以前类似问题怎么处理的：已批准的标准做法、处理经验，以及采用情况", {"query": {"type": "string"}}, ["query"]),
     _fn("rules", "查规矩：本群在用的规矩，或按关键词查（比如某个批次、某台设备怎么规定的）", {
         "query": {"type": "string", "description": "关键词；不填就列出本群在用的规矩"}}),
@@ -116,7 +119,16 @@ TOOLS = [
                           "description": "设备告警自动派单（告警接口、监控、其他机器人发的告警）：off 不自动派，出待确认卡；"
                                          "high（默认）高优先级的直接派给本群设备；all 不论级别都直接派"},
         "meetings": {"type": "array", "items": {"type": "string"},
-                     "description": "会议标题关键字的完整名单，比如 [\"班前会\"]：会开完妙记标题命中的，自动把会上的待办整理进本群；空数组表示不自动整理"}}),
+                     "description": "会议标题关键字的完整名单，比如 [\"班前会\"]：会开完妙记标题命中的，自动把会上的待办整理进本群；空数组表示不自动整理"},
+        "signoff_rules": {"type": "array", "description": "会签规则的完整名单（改之前先看现在的设置，在它的基础上加减；空数组表示不会签）。"
+                          "命中的单处理完后不走普通验收，由 roles 里的角色逐个签字，全部签完才结案，任一人不同意退回处理中。"
+                          "例：「质量类高优先级的单要质量和班长会签」→ [{\"category\": \"质量\", \"priority\": \"高\", \"roles\": [\"质量\", \"班长\"]}]",
+                          "items": {"type": "object", "properties": {
+                              "category": {"type": "string", "description": "工单类别：质量、设备、物料、安全、工艺、其他；不填表示不限"},
+                              "priority": {"type": "string", "enum": ["高", "中", "低"], "description": "不填表示不限"},
+                              "roles": {"type": "array", "items": {"type": "string"},
+                                        "description": "要签字的角色，比如 质量、班长；「提出人」表示这张单的提出人"}},
+                              "required": ["roles"]}}}),
     _fn("open_bitable", "开通或打开汇总所有工单、经验、标准做法和规矩的多维表，并给提问人开权限（只有全局管理员能用）", {}),
 ]
 
@@ -229,7 +241,7 @@ async def _pick_ticket(ctx: Ctx, args: dict) -> tuple[dict | None, str]:
 
 
 async def _brief(t: dict) -> dict:
-    return {"id": t["id"], "状态": STATUS[t["status"]][0], "标题": t["title"],
+    return {"id": t["id"], "状态": signoff.model_hint(t) or STATUS[t["status"]][0], "标题": t["title"],
             "负责人": await people.name_of(t["assignee_open_id"], t["chat_id"]) if t["assignee_open_id"] else "未定",
             "协办": [await people.name_of(x, t["chat_id"]) for x in tickets.collaborators_of(t)],
             "截止": tu.fmt_model(t.get("due_at")),
@@ -380,7 +392,7 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         return {"ok": ok, "说明": msg}
 
     if name == "accept_ticket":
-        ok, msg = await tickets.accept(int(args["id"]), ctx.asker)
+        ok, msg = await tickets.accept(int(args["id"]), ctx.asker, str(args.get("comment") or ""))
         return {"ok": ok, "说明": msg}
 
     if name == "reject_ticket":
@@ -564,8 +576,20 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             if kws is None:
                 return {"error": f"会议关键字最多 {minutes.MAX_KEYWORDS} 个，每个 2–{minutes.KEYWORD_LEN} 个字"}
             changes["meetings"] = kws
+        if "signoff_rules" in args:
+            rules, err = signoff.clean_rules(args["signoff_rules"] or [])
+            if rules is None:
+                return {"error": err}
+            changes["signoff_rules"] = rules
         s = await people.update_settings(ctx.chat_id, changes)
-        return {"ok": True, "现在的设置": s, "本群角色": await roles.describe(ctx.chat_id) or ["还没设"]}
+        out = {"ok": True, "现在的设置": s, "本群角色": await roles.describe(ctx.chat_id) or ["还没设"]}
+        if s.get("signoff_rules"):
+            out["会签规则"] = [signoff.describe_rule(r) for r in s["signoff_rules"]]
+            have = {r for line in out["本群角色"] for r in [line.split("：")[0].replace("（全厂）", "")]}
+            unset = [r for rule in s["signoff_rules"] for r in rule["roles"] if r not in have and r != signoff.REPORTER]
+            if unset:
+                out["提醒"] = f"本群和全厂都没设 {'、'.join(dict.fromkeys(unset))}，这些角色的字由群负责人代签；要指定人用 set_role"
+        return out
 
     if name == "roles":
         if args.get("person"):
@@ -664,7 +688,7 @@ async def handle(message: dict, mentions: dict[str, str]) -> None:
             lines = []
             for t in active[-15:]:
                 who = await people.name_of(t["assignee_open_id"], chat_id) if t["assignee_open_id"] else "未定"
-                lines.append(f"#{t['id']} [{STATUS[t['status']][0]}] {t['title']}｜负责人 {who}｜截止 {tu.fmt(t.get('due_at'))}")
+                lines.append(f"#{t['id']} [{status_label(t)}] {t['title']}｜负责人 {who}｜截止 {tu.fmt(t.get('due_at'))}")
             members += "\n本群未结束的工单：\n" + "\n".join(lines)
     system = prompts.ASSISTANT_SYSTEM.format(
         bot=get_settings().bot_name, now=tu.now_for_model(),

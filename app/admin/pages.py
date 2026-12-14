@@ -12,9 +12,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from .. import alarms, db, minutes, people, roles, tickets, transfer, warroom
+from .. import alarms, db, minutes, people, roles, signoff, tickets, transfer, warroom
 from .. import timeutil as tu
-from ..cards import STATUS
+from ..cards import STATUS, status_label
 from ..config import get_settings
 from .api import _chats, _in
 from .auth import COOKIE, current, verify
@@ -26,7 +26,8 @@ ASSETS = {"base.css": "text/css; charset=utf-8"}
 PAGE_SIZE = 50
 
 SOURCES = {"chat": "群聊里识别", "meeting": "会议纪要", "alarm": "系统告警", "ask": "@机器人 建的"}
-REMINDS = {1: "快到期了，提醒负责人", 2: "到期了，提醒负责人", 3: "超时没处理完，找了群负责人", 4: "处理完一直没人验收，提醒提出人"}
+REMINDS = {1: "快到期了，提醒负责人", 2: "到期了，提醒负责人", 3: "超时没处理完，找了群负责人",
+           4: "处理完一直没人验收，提醒提出人（要会签的提醒没签字的人）"}
 SEARCH_FIELDS = ("title", "detail", "result", "cause", "equipment", "part", "process", "category")
 
 
@@ -131,7 +132,7 @@ async def list_tickets(chat: str = "", status: str = "", assignee: str = "", q: 
     names = await _names()
     items = [{
         "id": t["id"], "title": t["title"], "chat": chat_names.get(t["chat_id"], ""), "status": t["status"],
-        "priority": t["priority"], "category": t["category"], "equipment": t["equipment"], "part": t["part"],
+        "status_label": status_label(t), "priority": t["priority"], "category": t["category"], "equipment": t["equipment"], "part": t["part"],
         "assignee": _who(names, t["assignee_open_id"]), "due": tu.fmt(t["due_at"]) if t["due_at"] else "",
         "overdue": t["status"] == "open" and bool(t["due_at"]) and t["due_at"] < now,
         "created": tu.fmt(t["created_at"]),
@@ -214,6 +215,14 @@ async def _describe(e: dict, names: dict, chat_names: dict) -> str:
             bits.append("去掉协办人 " + "、".join(_who(names, x) or "?" for x in d["remove"]))
         text = "；".join(bits) or "协办人没变"
         return text + (f"。依据：{d['quote']}" if d.get("quote") else "")
+    if kind == "signoff":  # 处理完，按会签规则开始会签
+        rnd = f"第 {d['round']} 轮" if (d.get("round") or 1) > 1 else ""
+        return f"开始{rnd}会签：要 {'、'.join(d.get('roles') or [])} 签字"
+    if kind == "sign":  # 会签签字或不同意
+        roles_ = "、".join(d.get("roles") or [])
+        if d.get("ok"):
+            return f"会签签字（{roles_}）" + (f"：{d['comment']}" if d.get("comment") else "")
+        return f"会签不同意（{roles_}），退回处理中" + (f"：{d['comment']}" if d.get("comment") else "")
     if kind == "transfer":  # 换负责人时写的交接摘要
         head = f"交接摘要（{_who(names, d.get('from') or '') or '?'} → {_who(names, d.get('to') or '') or '?'}）"
         return head + "：" + "；".join(transfer.lines(d.get("summary") or {}))
@@ -291,7 +300,7 @@ async def ticket_detail(tid: int, user: dict = Depends(current)) -> dict:
     return {
         "ticket": {
             "id": t["id"], "title": t["title"], "detail": t["detail"], "status": t["status"],
-            "status_label": STATUS[t["status"]][0], "priority": t["priority"], "category": t["category"],
+            "status_label": status_label(t), "priority": t["priority"], "category": t["category"],
             "equipment": t["equipment"], "part": t["part"], "process": t["process"],
             "result": t["result"], "cause": t["cause"], "instructions": t.get("instructions") or "",
             "chat": chat["name"], "chat_id": t["chat_id"],
@@ -304,6 +313,9 @@ async def ticket_detail(tid: int, user: dict = Depends(current)) -> dict:
             "resolved": _stamp(t["resolved_at"]), "closed": _stamp(t["closed_at"]),
         },
         "messages": messages, "events": events, "transfers": transfers, "refs": refs,
+        "signoff": [{"role": x["role"], "signed": x.get("status") == "signed", "by": _who(names, x.get("by") or ""),
+                     "at": _stamp(x.get("at")), "comment": x.get("comment") or "",
+                     "who": [_who(names, o) for o in x.get("who") or []]} for x in signoff.steps_of(t)],
         "experience": {"code": f"E-{exp['id']}", "title": exp["title"]} if exp else None,
         "links": [chat_names.get(r["chat_id"], "其他群") + ("（抢修群）" if r.get("kind") == "war_room" else "")
                   for r in links],
@@ -350,6 +362,7 @@ async def chat_settings(chat_id: str, user: dict = Depends(current)) -> dict:
         "settings": {**{k: s[k] for k in ("role", "report_time", "auto_extract", "extract_level", "knowledge_scope", "shifts",
                                           "war_room", "auto_dispatch")},
                      "meetings": minutes.keywords(c),
+                     "signoff_rules": signoff.rules_of(c),
                      "roles": chat_roles},
         "members": members,
         "global_roles": {r: [await people.name_of(x) for x in ids] for r, ids in (await roles.in_chat(roles.GLOBAL)).items()},
@@ -390,6 +403,7 @@ class ChatSettings(BaseModel):
     war_room: str | None = None
     auto_dispatch: str | None = None
     meetings: list[str] | None = None  # 会议标题关键字的完整名单
+    signoff_rules: list[dict] | None = None  # 会签规则的完整名单
 
 
 @router.put("/api/chats/{chat_id}")
@@ -446,6 +460,11 @@ async def save_chat_settings(chat_id: str, body: ChatSettings, user: dict = Depe
         if kws is None:
             raise HTTPException(400, f"会议关键字最多 {minutes.MAX_KEYWORDS} 个，每个 2–{minutes.KEYWORD_LEN} 个字")
         changes["meetings"] = kws
+    if body.signoff_rules is not None:
+        rules, err = signoff.clean_rules(body.signoff_rules)
+        if rules is None:
+            raise HTTPException(400, err)
+        changes["signoff_rules"] = rules
     changes = {k: v for k, v in changes.items() if v != old.get(k)}
     if changes:
         await people.update_settings(chat_id, changes)

@@ -9,7 +9,7 @@ import json
 import logging
 from collections import defaultdict
 
-from . import cards, db, feishu, llm, people, roles, tickets
+from . import cards, db, feishu, llm, people, roles, signoff, tickets
 from . import timeutil as tu
 from .config import get_settings
 
@@ -50,7 +50,7 @@ async def personal_due() -> None:
                                   "ELSE 0 END, due_at")
     waiting = await db.fetchall("SELECT * FROM tickets WHERE status='resolved'")
     people_items: dict[str, dict[str, list[dict]]] = defaultdict(
-        lambda: {"mine": [], "collab": [], "accept": [], "follow": []})
+        lambda: {"mine": [], "collab": [], "accept": [], "sign": [], "follow": []})
     for t in open_rows:
         if t["assignee_open_id"]:
             people_items[t["assignee_open_id"]]["mine"].append(t)
@@ -59,7 +59,10 @@ async def personal_due() -> None:
         for f in json.loads(t.get("followers") or "[]"):
             people_items[f]["follow"].append(t)
     for t in waiting:
-        if t["reporter_open_id"]:
+        if signoff.pending(t):  # 要会签的单：等没签字的人，不等提出人
+            for oid, rs in (await signoff.waiting_on(t)).items():
+                people_items[oid]["sign"].append((t, rs))
+        elif t["reporter_open_id"]:
             people_items[t["reporter_open_id"]]["accept"].append(t)
     for oid, items in list(people_items.items())[:300]:
         sections = []
@@ -73,6 +76,9 @@ async def personal_due() -> None:
             sections.append("**你协办的**\n" + "\n".join(lines))
         if items["accept"]:
             sections.append("**等你验收的**\n" + "\n".join([await _line(t) for t in items["accept"][:10]]))
+        if items["sign"]:
+            sections.append("**等你会签的**\n" + "\n".join([f"{await _line(t)}｜签 {'、'.join(rs)}"
+                                                          for t, rs in items["sign"][:10]]))
         if items["follow"]:
             sections.append("**你在跟学的**\n" + "\n".join([await _line(t) for t in items["follow"][:5]]))
         if not sections:

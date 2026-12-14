@@ -156,11 +156,15 @@ async def _estimate_hint(t: dict, left: int) -> str:
 
 
 async def _remind_accept(tid: int) -> None:
-    """处理完了但一直没人验收：提醒提出人一次。"""
+    """处理完了但一直没人验收：提醒提出人一次（要会签的单提醒还没签字的人）。"""
     t = await tickets.get(tid)
     if not t or t["status"] != "resolved" or t["remind_state"] >= 4:
         return
     await db.execute("UPDATE tickets SET remind_state=4 WHERE id=? AND status='resolved'", (tid,))
+    from . import signoff
+    if signoff.pending(t):  # 要会签的单：提醒还没签的人
+        await _reply(t, await signoff.remind_text(t))
+        return
     target = feishu.at(t["reporter_open_id"]) if t["reporter_open_id"] else "提出人"
     await _reply(t, f"{target} #{tid}「{t['title']}」处理完 {tu.duration(tu.now() - (t['resolved_at'] or tu.now()))}了，"
                     f"还在等你验收。没问题就在单子上点「验收通过」，或者在群里说一声。")

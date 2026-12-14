@@ -30,6 +30,10 @@
   .role-row .hint { margin-top: 4px; }
   .role-add { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .role-add input { width: 9em; }
+  .rules { display: grid; gap: 8px; }
+  .rule { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px; }
+  .rule .w { font-size: 13px; color: var(--ink-3); }
+  .rule .grow { flex: 1; }
   .groups .sep { height: 1px; background: var(--line-2); margin: 6px 4px; }
   .inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .save { display: flex; gap: 12px; align-items: center; padding-top: 14px; border-top: 1px solid var(--line-2); }
@@ -61,6 +65,8 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const LEVELS = [["off", "关"], ["strict", "少打扰"], ["normal", "正常"], ["loose", "多记"]];
 const GLOBAL = "*";
 const BASE_ROLES = ["负责人", "验收人"];  // 群里总是列出来的两个角色
+const CATS = ["质量", "设备", "物料", "安全", "工艺", "其他"];  // 工单类别（和识别提示词一致）
+const REPORTER = "提出人";  // 会签规则里表示这张单的提出人
 let chats = [], cur = null, draft = null, saved = "", isAdmin = false;
 
 async function api(url, opts) {
@@ -133,6 +139,33 @@ function rolesBlock() {
       <input id="role-custom" maxlength="12" placeholder="自定义角色" aria-label="自定义角色名"><button type="button" class="btn" id="role-add">添加</button></div></div>`;
 }
 
+function opts(list, value, none) {
+  const all = value && !list.includes(value) ? [...list, value] : list;
+  return `<option value="">${esc(none)}</option>` + all.map((x) => `<option ${x === value ? "selected" : ""}>${esc(x)}</option>`).join("");
+}
+
+function signoffBlock() {
+  const rules = draft.signoff_rules || [];
+  const known = [...new Set([...cur.builtin_roles, ...Object.keys(draft.roles), ...Object.keys(cur.global_roles || {}), REPORTER])];
+  const rows = rules.map((r, i) => {
+    const pri = Array.isArray(r.priority) ? r.priority.join("、") : (r.priority || "");
+    const rest = known.filter((x) => !r.roles.includes(x));
+    return `<div class="rule">
+      <select data-sr-cat="${i}" aria-label="第 ${i + 1} 条规则的类别">${opts(CATS, r.category || "", "所有类别")}</select>
+      <select data-sr-pri="${i}" aria-label="第 ${i + 1} 条规则的级别">${opts(["高", "中", "低"], pri, "所有级别")}</select>
+      <span class="w">要</span>
+      ${r.roles.map((x) => `<span class="pick">${esc(x)}<button data-sr-rdel="${i}" data-role="${esc(x)}" aria-label="第 ${i + 1} 条规则去掉 ${esc(x)}">×</button></span>`).join("")}
+      <select data-sr-radd="${i}" aria-label="第 ${i + 1} 条规则添加签字角色"><option value="">添加角色…</option>${rest.map((x) => `<option>${esc(x)}</option>`).join("")}</select>
+      <span class="w">签字</span><span class="grow"></span>
+      <button type="button" class="btn" data-sr-del="${i}">删除</button></div>`;
+  }).join("");
+  const unset = [...new Set(rules.flatMap((r) => r.roles))].filter((x) => x !== REPORTER && !(draft.roles[x] || []).length && !((cur.global_roles || {})[x] || []).length);
+  return `<div class="rules">${rows || '<span class="none">不会签，处理完由提出人或验收人验收</span>'}
+    <div><button type="button" class="btn" id="sr-add">添加会签规则</button></div></div>
+    <div class="hint">${rules.length ? "命中的单处理完后由这些角色逐个签字，全部签完才结案；有人不同意就退回处理中" : "比如质量类的高优先级单，处理完要质量和班长都签字才结案"}
+    ${unset.length ? `；<b>${esc(unset.join("、"))}</b> 本群和全厂都没设，由群负责人代签` : ""}</div>`;
+}
+
 function renderGlobal() {
   $("#form").innerHTML = `<h2>全厂通用的角色</h2>
     <div class="owner">所有群都算。群里自己设了同一个角色时，找人先找本群的；${esc(cur.manager_roles.join("、"))}在所有群都有管理权限</div>
@@ -157,6 +190,7 @@ function render() {
     <div class="owner">群主 ${esc(cur.owner || "未知")}</div>`);
   html.push(`<div class="field"><label for="role">群是做什么的</label><div><textarea id="role" maxlength="300" placeholder="比如：冲压 B 线夜班，设备故障和质量问题在这里协同">${esc(s.role)}</textarea></div></div>`);
   html.push(`<div class="field"><div class="label">角色</div>${rolesBlock()}</div>`);
+  html.push(`<div class="field"><div class="label">会签</div><div>${signoffBlock()}</div></div>`);
   html.push(`<div class="field"><div class="label">自动建单</div><div>${seg("level", LEVELS, level)}</div></div>`);
   html.push(`<div class="field"><div class="label">经验共享</div><div>${seg("scope", [["", `按群类型（${df.knowledge_scope === "shared" ? "互通" : "只用本群"}）`], ["shared", "和其他内部群互通"], ["private", "只用本群"]],
       s.knowledge_scope, cur.can_share ? {} : { shared: "外部群改成互通要全局管理员来改" })}
@@ -238,6 +272,29 @@ function bind() {
     render(); $("#mt-new").focus();
   };
   $("#mt-add").onclick = addMt;
+  const rules = () => (draft.signoff_rules = draft.signoff_rules || []);
+  const focusSr = (sel) => document.querySelector(sel)?.focus();
+  $("#sr-add").onclick = () => { rules().push({ category: "", priority: "", roles: [] }); render(); focusSr(`[data-sr-cat="${rules().length - 1}"]`); };
+  document.querySelectorAll("[data-sr-del]").forEach((b) => b.onclick = () => { rules().splice(+b.dataset.srDel, 1); render(); focusSr("#sr-add"); });
+  document.querySelectorAll("[data-sr-cat]").forEach((sel) => sel.onchange = () => {
+    const r = rules()[+sel.dataset.srCat];
+    if (sel.value) r.category = sel.value; else delete r.category;
+    render(); focusSr(`[data-sr-cat="${sel.dataset.srCat}"]`);
+  });
+  document.querySelectorAll("[data-sr-pri]").forEach((sel) => sel.onchange = () => {
+    const r = rules()[+sel.dataset.srPri];
+    if (["高", "中", "低"].includes(sel.value)) r.priority = sel.value; else if (!sel.value) delete r.priority;
+    render(); focusSr(`[data-sr-pri="${sel.dataset.srPri}"]`);
+  });
+  document.querySelectorAll("[data-sr-radd]").forEach((sel) => sel.onchange = () => {
+    if (sel.value) rules()[+sel.dataset.srRadd].roles.push(sel.value);
+    render(); focusSr(`[data-sr-radd="${sel.dataset.srRadd}"]`);
+  });
+  document.querySelectorAll("[data-sr-rdel]").forEach((b) => b.onclick = () => {
+    const r = rules()[+b.dataset.srRdel];
+    r.roles = r.roles.filter((x) => x !== b.dataset.role);
+    render(); focusSr(`[data-sr-radd="${b.dataset.srRdel}"]`);
+  });
   $("#mt-new").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); addMt(); } };
   bindSave();
 }

@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   war_room TEXT DEFAULT '',
   instructions TEXT DEFAULT '',
   collaborators TEXT DEFAULT '[]',
+  signoff TEXT DEFAULT '',
   created_at INTEGER NOT NULL,
   confirmed_at INTEGER,
   resolved_at INTEGER,
@@ -398,6 +399,8 @@ MIGRATIONS = [
     ("tickets", "instructions", "TEXT DEFAULT ''"),
     # 协办人：open_id 列表，和跟学（followers）分开。能记进展、点「处理完了」，到期提醒一起 @，责任仍在负责人
     ("tickets", "collaborators", "TEXT DEFAULT '[]'"),
+    # 会签：处理完后本轮要哪些角色签字、谁签了（JSON 列表，见 signoff.py）；空串表示不用会签
+    ("tickets", "signoff", "TEXT DEFAULT ''"),
 ]
 
 

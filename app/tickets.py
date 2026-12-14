@@ -1,4 +1,4 @@
-"""工单：建单、确认、改派、记进展、处理完、验收、退回、撤销。每一步记一条 ticket_events，谁做的、依据什么都留着。
+"""工单：建单、确认、改派、记进展、处理完、验收（或会签）、退回、撤销。每一步记一条 ticket_events，谁做的、依据什么都留着。
 
 actor 是飞书 open_id，机器人按群聊自动做的记 "bot"，在多维表里改了、定时拉回来的记 "bitable"（事件里另记是谁改的）。
 """
@@ -6,7 +6,7 @@ actor 是飞书 open_id，机器人按群聊自动做的记 "bot"，在多维表
 import json
 import logging
 
-from . import bg, bitable, cards, db, entities, feishu, knowledge, learning, links, people, roles, transfer, warroom
+from . import bg, bitable, cards, db, entities, feishu, knowledge, learning, links, people, roles, signoff, transfer, warroom
 from . import timeutil as tu
 from .config import get_settings
 
@@ -460,8 +460,9 @@ async def drop(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:
 
 
 async def resolve(tid: int, actor: str, result: str = "", cause: str = "", close: bool = False) -> tuple[bool, str]:
-    """处理完了。提出人自己说的或没有提出人，直接结案；否则等提出人验收。
-    close=True：调用方有验收权限（多维表里直接改成已结案），处理完直接结案，不再请提出人验收。"""
+    """处理完了。命中本群会签规则的进入会签（signoff.py），谁说的都一样；
+    否则提出人自己说的或没有提出人，直接结案；再否则等提出人验收。
+    close=True：调用方有验收权限（多维表里直接改成已结案），处理完直接结案，不再请提出人验收（要会签的单除外）。"""
     t = await get(tid)
     if not t:
         return False, "找不到这张单"
@@ -485,6 +486,10 @@ async def resolve(tid: int, actor: str, result: str = "", cause: str = "", close
                      (now, now, result, result, cause, cause, person(actor), person(actor), now, tid))
     await log_event(tid, actor, "resolve", {"result": result, "cause": cause})
     t = await get(tid)
+    if await signoff.start(t, actor):  # 要会签：通知签字的人，不请提出人验收
+        if close:  # 多维表里直接改成已结案：会签绕不过去，同步备注里写明
+            return False, f"这张单要会签（{'、'.join(signoff.pending(await get(tid)))}），已改成待会签，签完才结案"
+        return True, "已标记处理完，等会签"
     reporter = t.get("reporter_open_id") or ""
     if not reporter or reporter == actor or close:
         return await _close(t, actor)
@@ -503,10 +508,15 @@ async def _can_accept(t: dict, actor: str) -> bool:
     return await people.is_manager(t["chat_id"], actor)
 
 
-async def accept(tid: int, actor: str) -> tuple[bool, str]:
+async def accept(tid: int, actor: str, comment: str = "") -> tuple[bool, str]:
+    """验收通过。待会签的单这里就是签字（签掉说话人能签的角色），comment 是签字意见。"""
     t = await get(tid)
     if not t or t["status"] != "resolved":
         return False, "这张单不在待验收"
+    if signoff.pending(t):
+        if actor in SYSTEM_ACTORS:
+            return False, f"这张单要会签（还差 {'、'.join(signoff.pending(t))}），请他们在群里签字"
+        return await signoff.sign(tid, actor, comment=comment)
     if not await _can_accept(t, actor):
         return False, "只有提出人、本群验收人或群负责人能验收"
     return await _close(t, actor)
@@ -547,13 +557,16 @@ async def _archive(tid: int) -> None:
 
 
 async def reject(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:
+    """退回重做。待会签的单这里就是「不同意」（会签里的角色才能点）；多维表按管理员算，直接退回，会签作废。"""
     t = await get(tid)
     if not t or t["status"] != "resolved":
         return False, "这张单不在待验收"
+    if signoff.pending(t) and actor != "bitable":
+        return await signoff.refuse(tid, actor, reason)
     if not await _can_accept(t, actor):
         return False, "只有提出人、本群验收人或群负责人能退回"
-    await db.execute("UPDATE tickets SET status='open', resolved_at=NULL, remind_state=0, updated_at=? WHERE id=?",
-                     (tu.now(), tid))
+    await db.execute("UPDATE tickets SET status='open', resolved_at=NULL, remind_state=0, signoff='', updated_at=? "
+                     "WHERE id=?", (tu.now(), tid))
     await log_event(tid, actor, "reject", {"reason": reason})
     name = await actor_name(actor, t["chat_id"])
     await add_note(tid, f"{name} 退回" + (f"：{reason}" if reason else ""), actor)

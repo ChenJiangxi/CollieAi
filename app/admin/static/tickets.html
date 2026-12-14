@@ -54,6 +54,11 @@
   .handoffs dt { color: var(--ink-3); }
   .handoffs dd { margin: 0; overflow-wrap: anywhere; }
   .handoffs .undone .who { text-decoration: line-through; color: var(--ink-3); }
+  .signs { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+  .signs li { display: grid; grid-template-columns: 64px 1fr; gap: 8px; color: var(--ink-3); }
+  .signs li.ok { color: var(--ink); }
+  .signs .role { color: var(--ink-2); }
+  .signs .c { color: var(--ink-3); margin-left: 8px; overflow-wrap: anywhere; }
   @media (max-width: 760px) {
     .tickets .hide-sm { display: none; }
     .facts { grid-template-columns: 64px 1fr; }
@@ -107,6 +112,8 @@ async function getJSON(url) {
   return data;
 }
 
+const tsClass = (t) => t.status_label === "待会签" ? "signing" : t.status;
+
 async function load() {
   document.querySelectorAll("#f-status button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === state.status));
   syncUrl();
@@ -127,7 +134,7 @@ async function load() {
     <td class="title"><a href="?id=${t.id}" data-open="${t.id}">${esc(t.title)}</a>${t.priority === "高" ? '<span class="tag hi">高</span>' : ""}
       ${t.equipment || t.part ? `<div class="s">${esc([t.equipment, t.part].filter(Boolean).join(" · "))}</div>` : ""}</td>
     <td class="hide-sm">${esc(t.chat)}</td>
-    <td class="nowrap"><span class="tag ts-${t.status}" style="margin-left:0">${esc(labels[t.status])}</span></td>
+    <td class="nowrap"><span class="tag ts-${tsClass(t)}" style="margin-left:0">${esc(t.status_label || labels[t.status])}</span></td>
     <td class="nowrap">${esc(t.assignee || "未定")}</td>
     <td class="nowrap ${t.overdue ? "bad" : ""}">${t.due ? esc(t.due) + (t.overdue ? " 已超时" : "") : '<span class="s">—</span>'}</td>
     <td class="nowrap hide-sm s">${esc(t.created)}</td></tr>`).join("");
@@ -170,13 +177,16 @@ async function open(id, from) {
   if (d.refs.length) html.push(`<div><h3>给过的参考</h3><div class="refs">${d.refs.map((r) => `<div>${esc(r.code)} ${esc(r.title)}${r.verdict ? `<span class="v">${esc(r.verdict)}</span>` : ""}</div>`).join("")}</div></div>`);
   if (d.experience) html.push(`<div><h3>沉淀成经验</h3><div class="refs"><div>${esc(d.experience.code)} ${esc(d.experience.title)}</div></div></div>`);
   if (d.links.length) html.push(`<div><h3>同步到</h3><div class="chips">${d.links.map((n) => `<span class="chip">${esc(n)}</span>`).join("")}</div></div>`);
+  if (d.signoff.length) html.push(`<div><h3>会签</h3><ul class="signs">${d.signoff.map((x) => `<li class="${x.signed ? "ok" : ""}">
+    <span class="role">${esc(x.role)}</span><span>${x.signed ? `✓ ${esc(x.by)} · ${esc(x.at)}${x.comment ? `<span class="c">${esc(x.comment)}</span>` : ""}`
+      : `待签${x.who.length ? "：" + esc(x.who.join("、")) : "（没人担任，群负责人代签）"}`}</span></li>`).join("")}</ul></div>`);
   if (d.transfers.length) html.push(`<div><h3>转交记录</h3><ol class="handoffs">${d.transfers.map((x) => `<li class="${x.undone ? "undone" : ""}">
     <div class="meta">${esc(x.at)} · ${esc(x.by)}${x.undone ? '<span class="tag">已撤销</span>' : ""}</div>
     <div class="who">${esc(x.from)} → <b>${esc(x.to)}</b></div>${x.why ? `<div class="why">依据：${esc(x.why)}</div>` : ""}
     ${x.brief.length ? `<dl>${x.brief.map((b) => `<dt>${esc(b.label)}</dt><dd>${esc(b.text)}</dd>`).join("")}</dl>` : ""}</li>`).join("")}</ol></div>`);
   html.push(`<div><h3>处理记录</h3>${d.events.length ? "" : '<div class="empty">没有记录（导入的历史单）</div>'}<ol class="timeline">${d.events.map((e) => `<li class="${e.undone ? "undone" : ""}"><time>${esc(e.at)}</time>
     <div><b>${esc(e.who)}</b><span class="what ${e.kind === "remind" ? "quiet" : ""}">${esc(e.text)}</span>${e.undone ? '<span class="tag">已撤销</span>' : ""}</div></li>`).join("")}</ol></div>`);
-  box.querySelector(".head h2").innerHTML = `#${t.id} ${esc(t.title)} <span class="tag ts-${t.status}">${esc(t.status_label)}</span>${t.priority === "高" ? '<span class="tag hi">高</span>' : ""}`;
+  box.querySelector(".head h2").innerHTML = `#${t.id} ${esc(t.title)} <span class="tag ts-${tsClass(t)}">${esc(t.status_label)}</span>${t.priority === "高" ? '<span class="tag hi">高</span>' : ""}`;
   box.querySelector(".body").innerHTML = html.join("");
 }
 

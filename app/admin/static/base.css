@@ -48,6 +48,7 @@ tr:last-child td { border-bottom: 0; }
 /* 工单状态 */
 .ts-draft { background: #fff3e0; color: #b25c00; } .ts-open { background: #e8f0fe; color: #1f5fcc; }
 .ts-resolved { background: #e0f5f3; color: #0b7a6e; } .ts-closed { background: #e8f5e9; color: var(--green); }
+.ts-signing { background: #f1eafe; color: #6a32c9; }
 .ts-dropped { background: var(--hover); color: var(--ink-3); }
 .bad { color: var(--red); }
 

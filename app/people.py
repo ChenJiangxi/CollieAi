@@ -37,6 +37,9 @@ DEFAULT_SETTINGS = {
     "auto_dispatch": "high",
     # 会议标题关键字，比如 ["班前会", "生产例会"]：妙记生成后标题命中的，自动把会上的待办整理进本群
     "meetings": [],
+    # 会签规则，比如 [{"category": "质量", "priority": "高", "roles": ["质量", "班长"]}]：命中的单处理完后
+    # 不走普通验收，由这些角色逐个签字，全部签完才结案（见 signoff.py）
+    "signoff_rules": [],
 }
 
 

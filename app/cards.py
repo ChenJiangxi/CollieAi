@@ -58,11 +58,51 @@ def collaborators(t: dict) -> list[str]:
     return [x for x in ids if isinstance(x, str) and x and x != owner]
 
 
+def signoff_steps(t: dict) -> list[dict]:
+    """本轮会签（见 signoff.py）：[{role, who, status pending|signed, by, at, comment}]；不用会签是空列表。"""
+    try:
+        steps = json.loads(t.get("signoff") or "[]")
+    except ValueError:
+        return []
+    return [s for s in steps if isinstance(s, dict) and s.get("role")] if isinstance(steps, list) else []
+
+
+def signoff_pending(t: dict) -> list[str]:
+    """还没签的角色；只有待验收（处理完）的单才算在会签中。"""
+    if t.get("status") != "resolved":
+        return []
+    return [s["role"] for s in signoff_steps(t) if s.get("status") != "signed"]
+
+
+def status_label(t: dict) -> str:
+    """状态的中文名；处理完了在等会签的单叫「待会签」。"""
+    return "待会签" if signoff_pending(t) else STATUS.get(t["status"], ("",))[0]
+
+
+def _signoff_lines(t: dict) -> str:
+    lines = []
+    for s in signoff_steps(t):
+        if s.get("status") == "signed":
+            line = f"{s['role']}　✅ {card_at(s.get('by') or '')} · {tu.fmt(s.get('at'))}"
+            if s.get("comment"):
+                line += f"　<font color='grey'>{s['comment'][:60]}</font>"
+        elif s.get("who"):
+            line = f"{s['role']}　⏳ 待签：" + " ".join(card_at(x) for x in s["who"])
+        else:
+            line = f"{s['role']}　⏳ 待签：本群没设{s['role']}，由群负责人代签"
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def ticket_card(t: dict, footer: str = "", in_war_room: bool = False, war_room_button: bool = False) -> dict:
     """in_war_room：发在抢修群里的那份（按钮照常能点）；原群那份在拉了抢修群以后写一句「进展在抢修群同步」。
     war_room_button：放不放「拉抢修群」按钮，由调用方按 warroom.offer_button 判断（外部群、抢修群里的单不放）。
-    设备告警自动派的单（有 instructions）画成维修工单：设备、优先级、处理人、要求完成、故障、处置要求，底部写明来源。"""
+    设备告警自动派的单（有 instructions）画成维修工单：设备、优先级、处理人、要求完成、故障、处置要求，底部写明来源。
+    命中会签规则的单处理完后是「待会签」：列出每个角色的签字情况，每个没签的角色一个「签字」按钮，外加「不同意」。"""
     label, template = STATUS.get(t["status"], ("", "blue"))
+    pending_sign = signoff_pending(t)
+    if pending_sign:
+        label, template = "待会签", "purple"
     tid = t["id"]
     repair = bool(t.get("instructions"))
     els: list[dict] = []
@@ -104,6 +144,8 @@ def ticket_card(t: dict, footer: str = "", in_war_room: bool = False, war_room_b
     if t.get("result") and t["status"] in ("resolved", "closed"):
         cause = f"\n原因：{t['cause']}" if t.get("cause") else ""
         els.append(_md(f"**处理结果**\n{t['result']}{cause}"))
+    if t["status"] in ("resolved", "closed") and signoff_steps(t):
+        els.append(_md(("**会签**（全部签完结案）\n" if pending_sign else "**会签**\n") + _signoff_lines(t)))
     if t.get("similar") and t["status"] in ("draft", "open"):
         els.append(_md(t["similar"]))  # 自带小标题：标准做法、以前类似的、相关规矩
     if t.get("suggested_assignee") and not t.get("assignee_open_id") and t["status"] in ("draft", "open"):
@@ -120,6 +162,9 @@ def ticket_card(t: dict, footer: str = "", in_war_room: bool = False, war_room_b
                    _button("延到明早 9 点", {"a": "snooze_morning", "t": tid})]
         if war_room_button and not t.get("war_room"):
             actions.append(_button("拉抢修群", {"a": "war_room", "t": tid}))
+    elif pending_sign:
+        actions = [_button(f"{r}签字", {"a": "sign", "t": tid, "r": r}, "primary") for r in pending_sign]
+        actions.append(_button("不同意", {"a": "sign_no", "t": tid}, "danger"))
     elif t["status"] == "resolved":
         actions = [_button("验收通过", {"a": "accept", "t": tid}, "primary"),
                    _button("退回重做", {"a": "reject", "t": tid}, "danger")]
@@ -131,6 +176,8 @@ def ticket_card(t: dict, footer: str = "", in_war_room: bool = False, war_room_b
 
     if t["status"] == "draft":
         els.append(_note("负责人或时间不对，直接在群里说，比如「负责人改成 @某某」「截止改到明早 9 点」"))
+    elif pending_sign:
+        els.append(_note("按本群会签规则逐个签字，全部签完自动结案；有人点「不同意」就退回处理中，处理好再重新会签"))
     elif t["status"] == "resolved":
         els.append(_note("由提出人或本群验收人点验收；验收后处理过程存进经验库"))
     if footer:

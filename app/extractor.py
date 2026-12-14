@@ -6,7 +6,7 @@ import logging
 import re
 import time
 
-from . import bg, db, decisions, links, llm, people, prompts, roles, tickets, usage
+from . import bg, db, decisions, links, llm, people, prompts, roles, signoff, tickets, usage
 from . import timeutil as tu
 from .cards import STATUS
 from .config import get_settings
@@ -57,7 +57,7 @@ def _ticket_line(t: dict, code_of: dict) -> str:
     def person(oid: str) -> str:
         return code_of.get(oid, "未定") if oid else "未定"
     collab = "、".join(code_of.get(x, "?") for x in tickets.collaborators_of(t))
-    return (f"#{t['id']} [{STATUS[t['status']][0]}] {t['title']}｜负责人 {person(t['assignee_open_id'])}"
+    return (f"#{t['id']} [{signoff.model_hint(t) or STATUS[t['status']][0]}] {t['title']}｜负责人 {person(t['assignee_open_id'])}"
             + (f"｜协办 {collab}" if collab else "") +
             f"｜截止 {tu.fmt_model(t.get('due_at'))}｜级别 {t.get('priority') or '中'}"
             f"｜提出 {person(t['reporter_open_id'])}"
