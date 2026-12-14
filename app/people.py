@@ -198,10 +198,14 @@ async def is_manager(chat_id: str, open_id: str) -> bool:
     return await roles.has(chat_id, open_id, *roles.MANAGER_ROLES)
 
 
-async def escalation_targets(chat_id: str) -> list[str]:
-    """超时找谁：本群负责人，本群没设找全厂负责人，再没有找群主。"""
+async def escalation_targets(chat_id: str, route: bool = True) -> list[str]:
+    """超时找谁：本群负责人，本群没设找全厂负责人，再没有找群主。
+    请假的换成代理人（delegations.py）；route=False 返回本人（要写「代 某某」的地方自己处理）。"""
     targets = await roles.holders(chat_id, "负责人")
-    if targets:
-        return targets
-    chat = await ensure_chat(chat_id)
-    return [chat["owner_open_id"]] if chat and chat.get("owner_open_id") else []
+    if not targets:
+        chat = await ensure_chat(chat_id)
+        targets = [chat["owner_open_id"]] if chat and chat.get("owner_open_id") else []
+    if route and targets:
+        from . import delegations
+        targets = await delegations.route(targets, chat_id)
+    return targets

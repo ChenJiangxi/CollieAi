@@ -96,8 +96,9 @@ def lines(summary: dict) -> list[str]:
     return [f"{label}：{summary[k]}" for k, label in KEYS if summary.get(k)]
 
 
-async def handover(tid: int, event_id: int, old: str, new: str, actor: str) -> None:
-    """后台任务：写交接摘要，记进进展（事件 transfer），在工单卡片下 @ 新负责人。"""
+async def handover(tid: int, event_id: int, old: str, new: str, actor: str, proxy: str = "") -> None:
+    """后台任务：写交接摘要，记进进展（事件 transfer），在工单卡片下 @ 新负责人。
+    proxy：新负责人在请假时 tickets.update 写好的「（孙浩请假到 12-19，@李明 代理）」，跟在「现在由你负责」后面。"""
     from . import tickets
     t = await tickets.get(tid)
     if not t:
@@ -110,7 +111,7 @@ async def handover(tid: int, event_id: int, old: str, new: str, actor: str) -> N
         return
     chat = t["chat_id"]
     old_name = await people.name_of(old, chat)
-    head = (f"{feishu.at(new)} #{tid}「{t['title']}」现在由你负责（原负责人 {old_name}），"
+    head = (f"{feishu.at(new)} #{tid}「{t['title']}」现在由你负责（原负责人 {old_name}）{proxy}，"
             f"截止 {tu.fmt(t.get('due_at'))}。")
     if not summary:
         await tickets._say(t, head)

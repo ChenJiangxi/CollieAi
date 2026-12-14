@@ -87,16 +87,25 @@ def _signoff_lines(t: dict) -> str:
             if s.get("comment"):
                 line += f"　<font color='grey'>{s['comment'][:60]}</font>"
         elif s.get("who"):
-            line = f"{s['role']}　⏳ 待签：" + " ".join(card_at(x) for x in s["who"])
+            proxy = s.get("proxy") or {}  # 开始会签时请假的人 -> 代理人
+            line = f"{s['role']}　⏳ 待签：" + " ".join(card_at(x) + (f"（{card_at(proxy[x])} 代理）" if proxy.get(x) else "")
+                                                     for x in s["who"])
         else:
             line = f"{s['role']}　⏳ 待签：本群没设{s['role']}，由群负责人代签"
         lines.append(line)
     return "\n".join(lines)
 
 
-def ticket_card(t: dict, footer: str = "", in_war_room: bool = False, war_room_button: bool = False) -> dict:
+def _who(oid: str, proxy: dict) -> str:
+    """负责人、协办人：请假的后面标「（@李明 代理）」。"""
+    return card_at(oid) + (f"（{card_at(proxy[oid])} 代理）" if oid and proxy.get(oid) else "")
+
+
+def ticket_card(t: dict, footer: str = "", in_war_room: bool = False, war_room_button: bool = False,
+                proxy: dict | None = None) -> dict:
     """in_war_room：发在抢修群里的那份（按钮照常能点）；原群那份在拉了抢修群以后写一句「进展在抢修群同步」。
     war_room_button：放不放「拉抢修群」按钮，由调用方按 warroom.offer_button 判断（外部群、抢修群里的单不放）。
+    proxy：负责人、协办人里请假的 -> 代理人（delegations.for_ticket），卡片上标「（李明代理）」。
     设备告警自动派的单（有 instructions）画成维修工单：设备、优先级、处理人、要求完成、故障、处置要求，底部写明来源。
     命中会签规则的单处理完后是「待会签」：列出每个角色的签字情况，每个没签的角色一个「签字」按钮，外加「不同意」。"""
     label, template = STATUS.get(t["status"], ("", "blue"))
@@ -105,24 +114,25 @@ def ticket_card(t: dict, footer: str = "", in_war_room: bool = False, war_room_b
         label, template = "待会签", "purple"
     tid = t["id"]
     repair = bool(t.get("instructions"))
+    proxy = proxy or {}
     els: list[dict] = []
     if repair:
         els.append({"tag": "div", "fields": [
             _field("设备", t.get("equipment") or "—"),
             _field("优先级", t.get("priority") or "中"),
-            _field("处理人", card_at(t.get("assignee_open_id") or "")),
+            _field("处理人", _who(t.get("assignee_open_id") or "", proxy)),
             _field("要求完成", _due_text(t)),
         ]})
     else:
         els.append({"tag": "div", "fields": [
-            _field("负责人", card_at(t.get("assignee_open_id") or "")),
+            _field("负责人", _who(t.get("assignee_open_id") or "", proxy)),
             _field("截止", _due_text(t)),
             _field("级别", t.get("priority") or "中"),
             _field("提出", card_at(t.get("reporter_open_id") or "") if t.get("reporter_open_id") else "—"),
         ]})
     collab = collaborators(t)
     if collab:
-        els.append(_md("**协办**　" + " ".join(card_at(x) for x in collab)))
+        els.append(_md("**协办**　" + " ".join(_who(x, proxy) for x in collab)))
     followers = json.loads(t.get("followers") or "[]")
     if followers:
         els.append(_md("**跟学**　" + " ".join(card_at(x) for x in followers)))
@@ -272,7 +282,10 @@ def approval_card(a: dict, steps: list[dict], payload: dict, ticket_id: int, act
         elif s.get("status") == "rejected":
             line = head + f"❌ 驳回 · {card_at(s.get('by') or '')} · {tu.fmt(s.get('at'))}"
         elif i == cur:
-            line = head + "⏳ 待审批：" + (" ".join(card_at(x) for x in s.get("who") or []) or "群主或主管代批")
+            proxy = s.get("proxy") or {}  # 代理人 -> [请假的审批人]
+            line = head + "⏳ 待审批：" + (" ".join(card_at(x) + (f"（代 {'、'.join(card_at(o) for o in proxy[x])}）"
+                                                               if proxy.get(x) else "") for x in s.get("who") or [])
+                                         or "群主或主管代批")
         elif a["status"] == "pending":
             line = head + "<font color='grey'>等上一级</font>"
         else:

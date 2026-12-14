@@ -17,13 +17,15 @@
 表 approvals：steps 是有序列表 [{"role", "who"（轮到这一级时担任的人，卡片显示用）, "status" pending|approved|rejected,
 "by", "at", "comment", "since"（轮到这一级的时刻）, "reminded"}]；status pending|approved|rejected|cancelled；
 payload 存延期的新旧截止。关联工单的每一步记 ticket_events kind=approval。
+代理（delegations.py）：某一级的审批人请假时，@ 改找代理人（steps 里 proxy 记 代理人 -> [请假的人]，卡片标「代 某某」），
+代理人在代理期内能替他批；代理人自己发起的审批不能替别人批，这时还是找请假的本人。
 """
 
 import json
 import logging
 import re
 
-from . import cards, db, feishu, people, roles
+from . import cards, db, delegations, feishu, people, roles
 from . import timeutil as tu
 from .config import get_settings
 
@@ -154,22 +156,41 @@ async def who_for(chat_id: str, role: str, t: dict | None = None) -> list[str]:
 
 
 async def can_approve(a: dict, actor: str, role: str, t: dict | None = None) -> bool:
-    """第 17 项（代理）要接在这里：请假的人的审批转给代理人。"""
+    """担任这一级角色的人；没人担任时群主、负责人、主管代批。请假的人由代理人替批，但发起人不能借代理批自己的申请。"""
     if not actor or actor in ("bot", "bitable"):
         return False
     who = await who_for(a["chat_id"], role, t)
     if actor in who:
         return True
-    return not who and await people.is_manager(a["chat_id"], actor)  # 没人担任这一级：群主、负责人、主管代批
+    by_proxy = actor != a.get("requester")
+    if who:
+        return by_proxy and await delegations.acts_for(actor, who, a["chat_id"])
+    if await people.is_manager(a["chat_id"], actor):  # 没人担任这一级：群主、负责人、主管代批
+        return True
+    return by_proxy and any([await people.is_manager(a["chat_id"], p)
+                             for p in await delegations.principals(actor, a["chat_id"])])
 
 
-async def notify_targets(a: dict, role: str, t: dict | None = None) -> list[str]:
-    """轮到这一级时 @ 谁：担任这个角色的人；没人担任就找群负责人，再没有找群主（和超时上报同一套）。"""
-    return await who_for(a["chat_id"], role, t) or await people.escalation_targets(a["chat_id"])
+async def _raw_targets(a: dict, role: str, t: dict | None = None) -> list[str]:
+    """这一级该找的人（不看请假）：担任这个角色的人；没人担任就找群负责人，再没有找群主（和超时上报同一套）。"""
+    return await who_for(a["chat_id"], role, t) or await people.escalation_targets(a["chat_id"], route=False)
 
 
-def _ats(ids: list[str]) -> str:
-    return " ".join(feishu.at(x) for x in ids)
+async def notify_targets(a: dict, role: str, t: dict | None = None) -> tuple[list[str], dict[str, list[str]]]:
+    """轮到这一级时 @ 谁：（要 @ 的人, 代理人 -> [请假的人]）。请假的换成代理人，代理人是发起人时还是找本人。"""
+    raw = await _raw_targets(a, role, t)
+    skip = {a["requester"]} if a.get("requester") else set()
+    targets = await delegations.route(raw, a["chat_id"], exclude=skip)
+    proxy: dict[str, list[str]] = {}
+    for x, d in (await delegations.cover(raw, a["chat_id"])).items():
+        if d in targets and d not in skip:
+            proxy.setdefault(d, []).append(x)
+    return targets, proxy
+
+
+async def _mention(a: dict, ids: list[str]) -> str:
+    """@ 审批人；请假的改 @ 代理人（「@李明（代 何振华）」），代理人是发起人时还是 @ 本人。"""
+    return await delegations.mentions(ids, a["chat_id"], exclude={a["requester"]} if a.get("requester") else ())
 
 
 async def _log(a: dict, actor: str, action: str, extra: dict | None = None) -> None:
@@ -262,7 +283,7 @@ async def advance(aid: int, first: bool = False) -> None:
             s.update(status="approved", by=a["requester"], at=now, comment="发起人本人")
             auto.append(s["role"])
             continue
-        s["who"] = await notify_targets(a, s["role"], t)
+        s["who"], s["proxy"] = await notify_targets(a, s["role"], t)
         s["since"] = now
         break
     await db.execute("UPDATE approvals SET steps=? WHERE id=?", (json.dumps(steps, ensure_ascii=False), aid))
@@ -287,10 +308,10 @@ async def advance(aid: int, first: bool = False) -> None:
         log.warning("发审批卡 %s 失败：%s", code(aid), e)
     if new_card:
         await db.execute("UPDATE approvals SET card_message_id=? WHERE id=?", (new_card, aid))
-    targets = s.get("who") or []
+    raw = await _raw_targets(a, s["role"], t)
     direct = await who_for(a["chat_id"], s["role"], t)
-    who = _ats(targets) if direct else (f"本群没设{s['role']}，请 {_ats(targets)} 代批" if targets else
-                                        f"本群没设{s['role']}，请群主或主管代批")
+    ats = await _mention(a, raw)
+    who = ats if direct else (f"本群没设{s['role']}，请 {ats} 代批" if raw else f"本群没设{s['role']}，请群主或主管代批")
     req = await people.name_of(a["requester"], a["chat_id"]) if a.get("requester") else "群里"
     head = f"{req} 申请{a['kind']}：{a['title']}" if first else f"{code(aid)}「{a['title']}」上一级已同意"
     step_no = f"（第 {i + 1}/{len(steps_of(a))} 级）" if len(steps_of(a)) > 1 else ""
@@ -445,7 +466,7 @@ async def gate_due(t: dict, new_due: int, actor: str, requester: str = "", reaso
     if EXTEND not in chains:
         return ""
     requester = requester or (actor if actor not in ("bot", "bitable") else "")
-    probe = {"chat_id": t["chat_id"]}
+    probe = {"chat_id": t["chat_id"], "requester": requester}  # 发起人借代理批自己的延期不算
     if requester and all([await can_approve(probe, requester, r, t) for r in chains[EXTEND]]):
         return ""  # 发起人自己就是延期的审批人：直接改
     for old in await db.fetchall("SELECT * FROM approvals WHERE ticket_id=? AND kind=? AND status='pending'",
@@ -480,7 +501,7 @@ async def remind_due() -> None:
                             (json.dumps(steps, ensure_ascii=False), a["id"], a["steps"]))
         if not n:
             continue
-        who = _ats(s.get("who") or []) or "群主或主管"
+        who = await _mention(a, s.get("who") or []) or "群主或主管"  # 这一级开始后才请假的，也改找代理人
         text = (f"{who} {code(a['id'])}「{a['title']}」等 {s['role']} 审批 {tu.duration(tu.now() - s['since'])}了，"
                 f"请在审批卡上点「同意」或「驳回」。")
         try:
@@ -493,13 +514,15 @@ async def remind_due() -> None:
 
 
 async def waiting_on() -> dict[str, list[tuple[dict, str]]]:
-    """所有审批中的单在等谁：open_id -> [(审批, 角色)]（早间私信用）。"""
+    """所有审批中的单在等谁：open_id -> [(审批, 角色)]（早间私信、「等我批的」用）。
+    这一级开始后才请假的人，算到代理人头上（代理人是发起人时还算本人）。"""
     out: dict[str, list[tuple[dict, str]]] = {}
     for a in await db.fetchall("SELECT * FROM approvals WHERE status='pending' ORDER BY id"):
         _, s = current(a)
         if s is None:
             continue
-        for oid in s.get("who") or []:
+        skip = {a["requester"]} if a.get("requester") else set()
+        for oid in await delegations.route(s.get("who") or [], a["chat_id"], exclude=skip):
             out.setdefault(oid, []).append((a, s["role"]))
     return out
 

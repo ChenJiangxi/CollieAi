@@ -8,13 +8,14 @@
 tickets.signoff 存本轮会签：[{"role", "who"（开始会签时谁担任这个角色，卡片上显示）, "status" pending|signed,
 "by", "at", "comment"}]，空串表示不用会签。能不能签按签字时的角色现查：后来换了质量的人，新的人能签。
 某个角色本群和全厂都没人担任时，由群负责人（有管理权限的人）代签。
-留痕：开始会签记 ticket_events kind=signoff，签字、不同意记 kind=sign（detail.ok 为 true / false）。"""
+留痕：开始会签记 ticket_events kind=signoff，签字、不同意记 kind=sign（detail.ok 为 true / false）。
+代理（delegations.py）：签字的人请假时，@ 改找代理人，代理人在代理期内能替他签；步骤里的 proxy 记开始会签时谁在代理（卡片显示用）。"""
 
 import json
 import logging
 import re
 
-from . import cards, db, feishu, people, roles
+from . import cards, db, delegations, feishu, people, roles
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -113,7 +114,11 @@ async def _can_sign(t: dict, actor: str, role: str) -> bool:
     who = await who_for(t, role)
     if actor in who:
         return True
-    return not who and await people.is_manager(t["chat_id"], actor)  # 没人担任这个角色：群负责人代签
+    if who:  # 担任这个角色的人请假了：代理人替他签
+        return await delegations.acts_for(actor, who, t["chat_id"])
+    if await people.is_manager(t["chat_id"], actor):  # 没人担任这个角色：群负责人代签（群负责人请假，他的代理人也行）
+        return True
+    return any([await people.is_manager(t["chat_id"], p) for p in await delegations.principals(actor, t["chat_id"])])
 
 
 async def _rounds(tid: int) -> int:
@@ -121,8 +126,9 @@ async def _rounds(tid: int) -> int:
     return (row or {}).get("n") or 0
 
 
-def _ats(ids: list[str]) -> str:
-    return " ".join(feishu.at(x) for x in ids)
+async def _ats(t: dict, ids: list[str]) -> str:
+    """@ 要签字的人；请假的改 @ 代理人（「@李明（代 王强）」）。"""
+    return await delegations.mentions(ids, t["chat_id"])
 
 
 async def start(t: dict, actor: str) -> bool:
@@ -133,7 +139,14 @@ async def start(t: dict, actor: str) -> bool:
     names = await roles_for(t)
     if not names:
         return False
-    steps = [{"role": r, "who": await who_for(t, r), "status": "pending", "by": "", "at": 0, "comment": ""} for r in names]
+    steps = []
+    for r in names:
+        who = await who_for(t, r)
+        step = {"role": r, "who": who, "status": "pending", "by": "", "at": 0, "comment": ""}
+        proxy = await delegations.cover(who, t["chat_id"])
+        if proxy:
+            step["proxy"] = proxy  # 开始会签时谁在请假、谁代理（卡片上标）
+        steps.append(step)
     await db.execute("UPDATE tickets SET signoff=?, updated_at=? WHERE id=?",
                      (json.dumps(steps, ensure_ascii=False), tu.now(), t["id"]))
     await tickets.log_event(t["id"], actor, "signoff",
@@ -142,7 +155,7 @@ async def start(t: dict, actor: str) -> bool:
     await tickets.refresh(t)
     lines = []
     for s in steps:
-        lines.append(f"{s['role']} {_ats(s['who'])}" if s["who"] else f"{s['role']}（本群没设，请群负责人代签）")
+        lines.append(f"{s['role']} {await _ats(t, s['who'])}" if s["who"] else f"{s['role']}（本群没设，请群负责人代签）")
     ask_result = "" if t.get("result") else "\n处理人顺手在这条下面说一句怎么处理的、原因是什么，我记进经验库。"
     await tickets._say(t, f"#{t['id']}「{t['title']}」说已处理完" + (f"：{t['result']}" if t.get("result") else "") +
                        f"。按本群会签规则，要 {'、'.join(names)} 都签字才结案：{'；'.join(lines)}。"
@@ -187,7 +200,7 @@ async def sign(tid: int, actor: str, role: str = "", comment: str = "") -> tuple
     waiting = []
     for s in left:
         who = await who_for(t, s["role"])
-        waiting.append(f"{s['role']} {_ats(who)}" if who else f"{s['role']}（请群负责人代签）")
+        waiting.append(f"{s['role']} {await _ats(t, who)}" if who else f"{s['role']}（请群负责人代签）")
     await tickets._say(t, f"{name} 已签字（{'、'.join(done_roles)}）" + (f"：{comment[:60]}" if comment else "") +
                        f"。#{tid} 还差 {'；'.join(waiting)}。")
     return True, f"已签字（{'、'.join(done_roles)}），还差 {'、'.join(s['role'] for s in left)}"
@@ -213,21 +226,24 @@ async def refuse(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:
     name = await people.name_of(actor, t["chat_id"])
     await tickets.add_note(tid, f"{name}（{'、'.join(mine)}）会签不同意" + (f"：{reason}" if reason else ""), actor)
     t = await tickets.get(tid)
-    who = _ats([x for x in [t.get("assignee_open_id") or ""] + tickets.collaborators_of(t) if x])
+    who = await _ats(t, [x for x in [t.get("assignee_open_id") or ""] + tickets.collaborators_of(t) if x])
     await tickets._say(t, (f"{who} " if who else "") + f"#{tid}「{t['title']}」会签没通过：{name}（{'、'.join(mine)}）不同意" +
                        (f"：{reason}" if reason else "，原因请在群里补一句") +
                        "。已退回处理中，处理好再点「处理完了」，会重新会签。")
     return True, "已退回处理中"
 
 
-async def waiting_on(t: dict) -> dict[str, list[str]]:
-    """待会签的单在等谁：open_id -> [角色]。没人担任的角色算在群负责人头上（早间私信、提醒用）。"""
+async def waiting_on(t: dict, route_proxy: bool = True) -> dict[str, list[str]]:
+    """待会签的单在等谁：open_id -> [角色]。没人担任的角色算在群负责人头上（早间私信、提醒用）。
+    请假的人算到代理人头上；route_proxy=False 时不换（交接时列「等他会签的」用）。"""
     out: dict[str, list[str]] = {}
     for role in pending(t):
         who = await who_for(t, role) or await roles.holders(t["chat_id"], "负责人")
         if not who:
             chat = await db.fetchone("SELECT owner_open_id FROM chats WHERE chat_id=?", (t["chat_id"],))
             who = [chat["owner_open_id"]] if chat and chat.get("owner_open_id") else []
+        if route_proxy:
+            who = await delegations.route(who, t["chat_id"])
         for oid in who:
             out.setdefault(oid, []).append(role)
     return out
@@ -238,7 +254,7 @@ async def remind_text(t: dict) -> str:
     waiting = []
     for role in pending(t):
         who = await who_for(t, role)
-        waiting.append(f"{role} {_ats(who)}" if who else f"{role}（本群没设，请群负责人代签）")
+        waiting.append(f"{role} {await _ats(t, who)}" if who else f"{role}（本群没设，请群负责人代签）")
     return (f"#{t['id']}「{t['title']}」处理完 {tu.duration(tu.now() - (t['resolved_at'] or tu.now()))}了，"
             f"会签还差 {'；'.join(waiting)}。没问题就在单子上点「签字」，有问题点「不同意」。")
 

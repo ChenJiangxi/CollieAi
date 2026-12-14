@@ -7,7 +7,7 @@
 
 import logging
 
-from . import cards, db, feishu, people
+from . import cards, db, delegations, feishu, people
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -86,7 +86,7 @@ async def refresh(t: dict, footer: str = "") -> None:
         if not r.get("card_message_id"):
             continue
         if r.get("kind") == "war_room":
-            card = cards.ticket_card(t, footer, in_war_room=True)
+            card = cards.ticket_card(t, footer, in_war_room=True, proxy=await delegations.for_ticket(t))
         else:
             card = cards.linked_card(t, (origin or {}).get("name") or "", r["reason"])
         if t["status"] == "dropped" and r.get("kind") != "war_room":  # 原群标记不建单：同步卡片收成一行

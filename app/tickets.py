@@ -1,12 +1,14 @@
 """工单：建单、确认、改派、记进展、处理完、验收（或会签）、退回、撤销。每一步记一条 ticket_events，谁做的、依据什么都留着。
 
 actor 是飞书 open_id，机器人按群聊自动做的记 "bot"，在多维表里改了、定时拉回来的记 "bitable"（事件里另记是谁改的）。
+派给请假的人照常派，同时 @ 代理人（delegations.on_assign）；提醒、验收找请假的人时改找代理人，代理人能替他验收。
 """
 
 import json
 import logging
 
-from . import bg, bitable, cards, db, entities, feishu, knowledge, learning, links, people, roles, signoff, transfer, warroom
+from . import (bg, bitable, cards, db, delegations, entities, feishu, knowledge, learning, links, people, roles, signoff,
+               transfer, warroom)
 from . import timeutil as tu
 from .config import get_settings
 
@@ -59,7 +61,7 @@ async def refresh(t: dict, footer: str = "") -> None:
     if t.get("card_message_id"):
         try:
             await feishu.patch_card(t["card_message_id"], cards.ticket_card(
-                t, footer, war_room_button=await warroom.offer_button(t)))
+                t, footer, war_room_button=await warroom.offer_button(t), proxy=await delegations.for_ticket(t)))
         except feishu.FeishuError as e:
             log.warning("更新 #%s 卡片失败：%s", t["id"], e)
     bg.spawn(bitable.sync_ticket(t), f"sync_ticket_{t['id']}")
@@ -124,7 +126,7 @@ async def _dm_stuck(t: dict, open_id: str, what: str, stuck: list[dict]) -> bool
     row = await db.fetchone("SELECT owner_open_id FROM chats WHERE chat_id=?", (stuck[0]["chat_id"],))
     if row and row.get("owner_open_id"):
         owner = await people.name_of(row["owner_open_id"], stuck[0]["chat_id"])
-    role = "负责" if what == "负责人" else "一起协办"
+    role = {"负责人": "负责", "代理人": "代理（原来的人请假）"}.get(what, "一起协办")
     text = (f"#{t['id']}「{t['title']}」现在由你{role}，截止 {tu.fmt(t.get('due_at'))}。" +
             (f"情况：{t['detail'][:120].rstrip('。.；; ')}。" if t.get("detail") else "") +
             f"这张单在群{groups}里跟进，我没能拉你进群（{stuck[0]['why']}），"
@@ -141,6 +143,12 @@ def _collab_clause(t: dict) -> str:
     """「交给你了，@赵磊 协办」里的后半句；没有协办人是空串。"""
     ats = at_collaborators(t)
     return f"，{ats} 协办" if ats else ""
+
+
+async def _proxy_clause(t: dict, ids: list[str], actor: str, what: str = "负责人") -> str:
+    """派给的人里有请假的：「（孙浩请假到 12-19，@李明 代理）」，代理人不在群里会拉进来；都没请假是空串。"""
+    parts = [x for x in [await delegations.on_assign(t, oid, what, actor) for oid in ids if oid] if x]
+    return f"（{'；'.join(parts)}）" if parts else ""
 
 
 async def _bring_team(t: dict, actor: str) -> str:
@@ -201,8 +209,9 @@ async def set_collaborators(tid: int, add: list[str] | None = None, remove: list
     await refresh(t)
     if notify and added and t["status"] != "draft":
         lead = f"负责人 {await people.name_of(owner, t['chat_id'])}，" if owner else "还没定负责人，"
+        proxy = await _proxy_clause(t, added, actor, "协办人")  # 加的协办人在请假：同时 @ 代理人
         await _say(t, " ".join(feishu.at(x) for x in added) + f" #{tid}「{t['title']}」请你一起协办（{lead}"
-                      f"截止 {tu.fmt(t.get('due_at'))}）。有进展直接在群里说，处理完也可以点「处理完了」。" +
+                      f"截止 {tu.fmt(t.get('due_at'))}）{proxy}。有进展直接在群里说，处理完也可以点「处理完了」。" +
                    (f"{'；'.join(pulls)}。" if pulls else ""))
     out = []
     if added:
@@ -244,8 +253,9 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
     if status == "open" and (assignee or collabs):
         pulled = await _bring_team(t, actor)
         if assignee:
-            await _say(t, f"{feishu.at(assignee)} #{tid}「{t['title']}」交给你了{_collab_clause(t)}，截止 {tu.fmt(due_at)}。" +
-                       (f"{pulled}。" if pulled else ""))
+            proxy = await _proxy_clause(t, [assignee], actor)
+            await _say(t, f"{feishu.at(assignee)} #{tid}「{t['title']}」交给你了{proxy}{_collab_clause(t)}，"
+                          f"截止 {tu.fmt(due_at)}。" + (f"{pulled}。" if pulled else ""))
         else:
             await _say(t, f"{at_collaborators(t)} #{tid}「{t['title']}」请你们一起协办，还没定负责人，"
                           f"截止 {tu.fmt(due_at)}。" + (f"{pulled}。" if pulled else ""))
@@ -258,7 +268,7 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
 
 async def post_card(t: dict, reply_to: str = "") -> bool:
     """把工单卡片发到群里（优先回复在原消息下面）。失败记一次尝试，worker 会补发。"""
-    card = cards.ticket_card(t, war_room_button=await warroom.offer_button(t))
+    card = cards.ticket_card(t, war_room_button=await warroom.offer_button(t), proxy=await delegations.for_ticket(t))
     mid = ""
     try:
         if reply_to:
@@ -378,11 +388,12 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
         except feishu.FeishuError as e:
             log.warning("发改动说明失败：%s", e)
         new_owner = changes.get("assignee_open_id") or ""
+        proxy = await _proxy_clause(t, [new_owner], actor) if new_owner else ""  # 新负责人请假：同时 @ 代理人
         if new_owner and transfer.wants(t, old_owner, new_owner):
             # 转交：后台写交接摘要（现象、已做、卡在哪、下一步），写好了连同「现在由你负责」一起 @ 新负责人
-            bg.spawn(transfer.handover(tid, eid, old_owner, new_owner, actor), f"transfer_{tid}_{eid}")
+            bg.spawn(transfer.handover(tid, eid, old_owner, new_owner, actor, proxy), f"transfer_{tid}_{eid}")
         elif new_owner:
-            await _say(t, f"{feishu.at(new_owner)} #{tid}「{t['title']}」现在由你负责，"
+            await _say(t, f"{feishu.at(new_owner)} #{tid}「{t['title']}」现在由你负责{proxy}，"
                           f"截止 {tu.fmt(t.get('due_at'))}。")
     if changes.get("assignee_open_id"):
         from . import mentoring
@@ -432,9 +443,12 @@ async def confirm(tid: int, actor: str, announce: bool = True) -> tuple[bool, st
         from .worker import _estimate_hint  # 按以往同类问题的用时，看会不会来不及
         hint = await _estimate_hint(t, t["due_at"] - tu.now())
     pulled = await _bring_team(t, actor)  # 待确认时定的负责人、协办人可能不在群里
+    proxy = await _proxy_clause(t, [t.get("assignee_open_id") or ""], actor)  # 负责人请假：同时 @ 代理人
+    if not announce and proxy:
+        pulled = "；".join(x for x in (pulled, proxy.strip("（）")) if x)
     if t.get("assignee_open_id"):
         if announce:
-            await _say(t, f"{feishu.at(t['assignee_open_id'])} #{tid}「{t['title']}」交给你了{_collab_clause(t)}，"
+            await _say(t, f"{feishu.at(t['assignee_open_id'])} #{tid}「{t['title']}」交给你了{proxy}{_collab_clause(t)}，"
                           f"截止 {tu.fmt(t.get('due_at'))}。{hint}" + (f"{pulled}。" if pulled else ""))
     elif announce:
         collab = f"{at_collaborators(t)} 已在协办；" if collaborators_of(t) else ""
@@ -501,17 +515,20 @@ async def resolve(tid: int, actor: str, result: str = "", cause: str = "", close
         return await _close(t, actor)
     await refresh(t)
     ask_result = "" if t.get("result") else "\n处理人顺手在这条下面说一句怎么处理的、原因是什么，我记进经验库。"
-    await _say(t, f"{feishu.at(reporter)} #{tid}「{t['title']}」说已处理完" +
+    await _say(t, f"{await delegations.mentions([reporter], t['chat_id'])} #{tid}「{t['title']}」说已处理完" +
                (f"：{t['result']}" if t.get("result") else "") + "。请在单子上点「验收通过」或「退回重做」。" + ask_result)
     return True, "已标记处理完，等验收"
 
 
 async def _can_accept(t: dict, actor: str) -> bool:
+    """提出人、本群验收人、群负责人；他们请假时，代理人在代理期内也能验收。"""
     if actor == "bitable" or actor == t.get("reporter_open_id"):  # 多维表只给管理员开权限
         return True
-    if await roles.has(t["chat_id"], actor, "验收人"):
-        return True
-    return await people.is_manager(t["chat_id"], actor)
+    for who in [actor, *await delegations.principals(actor, t["chat_id"])]:
+        if who == t.get("reporter_open_id") or await roles.has(t["chat_id"], who, "验收人") \
+                or await people.is_manager(t["chat_id"], who):
+            return True
+    return False
 
 
 async def accept(tid: int, actor: str, comment: str = "") -> tuple[bool, str]:
@@ -577,8 +594,8 @@ async def reject(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:
     name = await actor_name(actor, t["chat_id"])
     await add_note(tid, f"{name} 退回" + (f"：{reason}" if reason else ""), actor)
     t = await get(tid)
-    if t.get("assignee_open_id") or collaborators_of(t):
-        await _say(t, f"{feishu.at(t.get('assignee_open_id') or '')} {at_collaborators(t)}".strip() +
+    if t.get("assignee_open_id") or collaborators_of(t):  # 请假的改 @ 代理人
+        await _say(t, await delegations.mentions([t.get("assignee_open_id") or "", *collaborators_of(t)], t["chat_id"]) +
                    f" #{tid} 验收没通过，请继续处理。")
     return True, "已退回"
 

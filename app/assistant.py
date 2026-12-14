@@ -4,9 +4,9 @@ import json
 import logging
 import re
 
-from . import (alarms, approvals, bitable, datasources, db, decisions, digest, docs, entities, expertise, feishu, handover, knowledge,
-               learning, links, llm, mentoring, minutes, onboarding, people, prompts, report, roles, signoff, tickets,
-               transfer, warroom)
+from . import (alarms, approvals, bitable, datasources, db, decisions, delegations, digest, docs, entities, expertise, feishu,
+               handover, knowledge, learning, links, llm, mentoring, minutes, onboarding, people, prompts, report, roles,
+               signoff, tickets, transfer, warroom)
 from . import timeutil as tu
 from .cards import STATUS, status_label
 from .config import get_settings
@@ -41,8 +41,9 @@ TOOLS = [
     _fn("update_ticket", "改工单的截止时间、级别，或记一条进展（换负责人用 transfer_ticket）", {
         "id": {"type": "integer"}, "due": {"type": "string", "description": "YYYY-MM-DD HH:MM"},
         "priority": {"type": "string", "enum": ["高", "中", "低"]}, "note": {"type": "string"}}, ["id"]),
-    _fn("transfer_ticket", "把工单转给另一个人负责（换负责人）：「#12 转给李明」「这单交给赵磊负责」「我明天休假，#5 交给孙浩」。"
-        "原来有负责人的，会把这张单到现在的情况写成交接摘要 @ 新负责人。只是加人一起处理用 collaborators", {
+    _fn("transfer_ticket", "把一张工单转给另一个人负责（换负责人）：「#12 转给李明」「这单交给赵磊负责」「#5 以后交给孙浩」。"
+        "原来有负责人的，会把这张单到现在的情况写成交接摘要 @ 新负责人。只是加人一起处理用 collaborators；"
+        "请假、出差期间让别人临时代管（「我明天到周五请假，单子交给李明」）用 set_delegation，不换负责人", {
         "id": {"type": "integer", "description": "工单号；没说而本群只有一张没结束的单时可以不填"},
         "to": {"type": "string", "description": "新负责人的名字；说「我」就填「我」"},
         "keep_old": {"type": "boolean", "description": "原负责人留下来协办（原话里说了「我继续配合」「我也还跟着」才填 true）"}},
@@ -147,8 +148,36 @@ TOOLS = [
         "scope": {"type": "string", "enum": ["this_chat", "waiting_me", "mine"],
                   "description": "this_chat 本群的；waiting_me 等提问人审批的；mine 提问人发起的"},
         "status": {"type": "string", "enum": ["pending", "all"], "description": "pending 审批中（默认）"}}),
+    _fn("set_delegation", "设代理：请假、出差期间把一个人的事临时交给代理人（「我明天到周五请假，单子交给李明」「孙浩下周出差，"
+        "本群的事李明代一下」）。代理期内新派给他的单照常派、同时 @ 代理人；他的提醒、验收、会签、审批改找代理人，代理人能替他点；"
+        "到期自动交回。不换负责人。本人或群负责人能设", {
+        "person": {"type": "string", "description": "请假的人；说「我」就填「我」，不说就是提问人"},
+        "to": {"type": "string", "description": "代理人的名字"},
+        "start": {"type": "string", "description": "开始：YYYY-MM-DD HH:MM，或只写 YYYY-MM-DD 表示那天 0 点；不填就是现在"},
+        "end": {"type": "string", "description": "结束：YYYY-MM-DD HH:MM，或只写 YYYY-MM-DD 表示那天结束（到那天 24 点）。"
+                                                "「明天到周五」的结束填周五的日期；原话没说到哪天就先问，别自己定"},
+        "scope": {"type": "string", "enum": ["all", "chat"],
+                  "description": "all 所有群的事（本人请假默认这个）；chat 只管本群（群负责人给别人设时只能这个）"},
+        "reason": {"type": "string", "description": "请假、出差、培训等，没说就空"}}, ["to", "end"]),
+    _fn("cancel_delegation", "取消代理（「我提前回来了」「取消孙浩的代理」）。本人、设的人或群负责人能取消", {
+        "person": {"type": "string", "description": "请假的人；说「我」就填「我」，不说就是提问人"}}),
+    _fn("list_delegations", "查代理：谁在请假、谁替谁跟（本群的，或提问人自己相关的）", {
+        "scope": {"type": "string", "enum": ["this_chat", "mine"],
+                  "description": "this_chat 本群相关的（默认）；mine 提问人请假的或在替别人代理的"}}),
     _fn("open_bitable", "开通或打开汇总所有工单、经验、标准做法和规矩的多维表，并给提问人开权限（只有全局管理员能用）", {}),
 ]
+
+
+def _leave_time(text: str | None, end: bool = False) -> int | None:
+    """代理的起止时间：只写日期的，开始是那天 0 点，结束是那天 24 点（第二天 0 点）。"""
+    text = str(text or "").strip()
+    if re.fullmatch(r"\d{4}-\d{1,2}-\d{1,2}", text):
+        day = tu.parse(text)  # 只给日期时 tu.parse 是当天 18:00
+        if not day:
+            return None
+        start = tu.day_start(day)
+        return start + 86400 if end else start
+    return tu.parse(text)
 
 
 class Ctx:
@@ -260,8 +289,12 @@ async def _pick_ticket(ctx: Ctx, args: dict) -> tuple[dict | None, str]:
 
 
 async def _brief(t: dict) -> dict:
+    owner = await people.name_of(t["assignee_open_id"], t["chat_id"]) if t["assignee_open_id"] else "未定"
+    stand_in = await delegations.delegate_of(t["assignee_open_id"], t["chat_id"]) if t["assignee_open_id"] else ""
+    if stand_in and t["status"] in tickets.ACTIVE:
+        owner += f"（请假，{await people.name_of(stand_in, t['chat_id'])}代理）"
     return {"id": t["id"], "状态": signoff.model_hint(t) or STATUS[t["status"]][0], "标题": t["title"],
-            "负责人": await people.name_of(t["assignee_open_id"], t["chat_id"]) if t["assignee_open_id"] else "未定",
+            "负责人": owner,
             "协办": [await people.name_of(x, t["chat_id"]) for x in tickets.collaborators_of(t)],
             "截止": tu.fmt_model(t.get("due_at")),
             "超时": bool(t.get("due_at") and t["status"] == "open" and t["due_at"] < tu.now()),
@@ -724,6 +757,65 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         note = "" if role in roles.BUILTIN else f"（「{role}」是自定义角色）"
         return {"ok": True, "说明": (f"{who}现在是{'全厂' if glob else '本群'}的{role}" if ok else f"{who}已经是{role}了") + note}
 
+    if name == "set_delegation":
+        who = await resolve_person(ctx, args.get("person") or "我")
+        if not who:
+            return {"error": f"没找到「{args.get('person')}」"}
+        to = await resolve_person(ctx, args.get("to"))
+        if not to:
+            return {"error": f"没找到代理人「{args.get('to')}」，可以 @ 他"}
+        start = _leave_time(args.get("start")) if args.get("start") else tu.now()
+        end = _leave_time(args.get("end"), end=True)
+        if not start or not end:
+            return {"error": "起止时间没说清：要 YYYY-MM-DD 或 YYYY-MM-DD HH:MM；没说到哪天就问提问人"}
+        scope = args.get("scope") or ("all" if who == ctx.asker else "chat")
+        if ctx.chat_type == "p2p":
+            scope = "all"  # 私聊里只能设所有群的
+        where = delegations.GLOBAL if scope == "all" else ctx.chat_id
+        err = await delegations.check_permission(ctx.asker, who, where)
+        if err and scope == "all" and who != ctx.asker and ctx.chat_type != "p2p" \
+                and not await delegations.check_permission(ctx.asker, who, ctx.chat_id):
+            where, err = ctx.chat_id, ""  # 群负责人给别人设：只管本群
+        if err:
+            return {"error": err}
+        d, msg = await delegations.create(who, to, start, end, where, ctx.asker,
+                                          created_in="" if ctx.chat_type == "p2p" else ctx.chat_id,
+                                          reason=str(args.get("reason") or ""))
+        if not d:
+            return {"error": msg}
+        told = "已私信代理人说明交接了哪些事" if ctx.chat_type == "p2p" else "已在群里 @ 代理人说明交接了哪些事"
+        return {"ok": True, "说明": f"{msg}。{told}，回复里简单确认就好，不用再列单子"}
+
+    if name == "cancel_delegation":
+        who = await resolve_person(ctx, args.get("person") or "我")
+        if not who:
+            return {"error": f"没找到「{args.get('person')}」"}
+        rows = await delegations.in_effect(None if ctx.chat_type == "p2p" else ctx.chat_id)
+        rows = [d for d in rows if d["open_id"] == who]
+        if not rows:
+            return {"error": f"{await people.name_of(who, ctx.chat_id)}现在没有代理"}
+        done, refused = [], []
+        for d in rows:
+            if await delegations.can_cancel(ctx.asker, d):
+                if await delegations.cancel(d, ctx.asker):
+                    done.append(await delegations.describe(d, ctx.chat_id))
+            else:
+                refused.append(await delegations.describe(d, ctx.chat_id))
+        out = {"ok": bool(done), "已取消": done}
+        if refused:
+            out["没权限取消"] = refused
+            out["说明"] = "本人、设的人或群负责人才能取消"
+        return out
+
+    if name == "list_delegations":
+        if (args.get("scope") or "this_chat") == "mine" or ctx.chat_type == "p2p":
+            rows = await delegations.in_effect(open_id=ctx.asker)
+        else:
+            rows = await delegations.in_effect(ctx.chat_id)
+            here = {r["open_id"] for r in await people.members(ctx.chat_id)}
+            rows = [d for d in rows if d["chat_id"] == ctx.chat_id or d["open_id"] in here or d["delegate"] in here]
+        return {"代理": [await delegations.describe(d, ctx.chat_id) for d in rows[:20]] or ["没有人请假"]}
+
     if name == "open_bitable":
         if not get_settings().admin_open_ids:
             return {"error": "还没配置全局管理员。先用「我的ID」查到 open_id，写进 ADMIN_OPEN_IDS 后重启"}
@@ -772,6 +864,10 @@ async def handle(message: dict, mentions: dict[str, str]) -> None:
         role_lines = await roles.describe(chat_id)
         if role_lines:
             members += ("\n" if members else "") + "本群角色：" + "；".join(role_lines)
+        here = {r["open_id"] for r in rows}
+        away = [d for d in await delegations.in_effect(chat_id) if d["open_id"] in here or d["chat_id"] == chat_id]
+        if away:  # 谁在请假、谁代理：问「孙浩呢」「这单谁在跟」时用得上
+            members += "\n请假和代理：" + "；".join([await delegations.describe(d, chat_id) for d in away[:10]])
         active = await tickets.active_in_chat(chat_id)
         # 从别的群同步过来的单（抢修群里就是拉它的那张单）也算本群在跟的
         active += await db.fetchall("SELECT t.* FROM ticket_links l JOIN tickets t ON t.id=l.ticket_id WHERE l.chat_id=? "

@@ -243,6 +243,10 @@ async def _describe(e: dict, names: dict, chat_names: dict) -> str:
     if kind == "transfer":  # 换负责人时写的交接摘要
         head = f"交接摘要（{_who(names, d.get('from') or '') or '?'} → {_who(names, d.get('to') or '') or '?'}）"
         return head + "：" + "；".join(transfer.lines(d.get("summary") or {}))
+    if kind == "proxy":  # 负责人或协办人在请假：同时 @ 代理人（见 delegations.py）
+        until = f"，到 {tu.fmt(d['until'])}" if d.get("until") else ""
+        return (f"{d.get('as') or '负责人'} {_who(names, d.get('for') or '') or '?'} 在请假，"
+                f"由 {_who(names, d.get('delegate') or '') or '?'} 代理{until}")
     if kind == "pull_in":  # 派给不在群里的人：拉进群，或者拉不进私信通知
         who = _who(names, d.get("open_id") or "")
         out = []

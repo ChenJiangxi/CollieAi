@@ -1,4 +1,5 @@
-"""每 30 秒一轮：到期前提醒、到期提醒、超时找群负责人；到点发群日报；每天备份数据库。
+"""每 30 秒一轮：到期前提醒、到期提醒、超时找群负责人；到点发群日报；每天备份数据库；代理到点开始、到期结束。
+提醒要 @ 的人在请假时改 @ 代理人（「@李明（代 孙浩）」，见 delegations.py）。
 
 remind_state：0 还没提醒；1 发过到期前提醒；2 发过到期提醒；3 已找群负责人；4 已提醒提出人验收。
 改截止时间、退回重做会清零。
@@ -8,8 +9,8 @@ import asyncio
 import logging
 import time
 
-from . import (approvals, backup, cards, datasources, db, digest, feishu, handover, people, report, review, tickets, usage,
-               warroom)
+from . import (approvals, backup, cards, datasources, db, delegations, digest, feishu, handover, people, report, review,
+               tickets, usage, warroom)
 from . import timeutil as tu
 from .config import get_settings
 
@@ -38,6 +39,7 @@ _tick_lock = asyncio.Lock()
 async def tick() -> None:
     async with _tick_lock:  # 定时轮询和演示模式的「快进」可能同时触发，排队跑，免得重复提醒
         await backup.due()  # 放最前面：后面哪一步一直出错，也不耽误备份（它自己接住异常）
+        await delegations.due()  # 代理到点开始、到期结束，放在提醒前面：提醒按最新的代理找人
         await reminders()
         await approvals.remind_due()
         await expire_drafts()
@@ -112,14 +114,17 @@ async def _remind_one(tid: int) -> None:
     t = await tickets.get(tid)
     if not t or t["remind_state"] != new_state or t["due_at"] != due or t["status"] != "open":
         return
-    # 到期前、到期提醒负责人和协办人一起 @；责任仍在负责人，超时找人时写的还是负责人
-    who = feishu.at(t["assignee_open_id"]) if t["assignee_open_id"] else "（还没定负责人）"
-    if tickets.collaborators_of(t):
-        who += " " + tickets.at_collaborators(t)
+    # 到期前、到期提醒负责人和协办人一起 @（请假的改 @ 代理人）；责任仍在负责人，超时找人时写的还是负责人
+    who = await delegations.mentions([t["assignee_open_id"], *tickets.collaborators_of(t)], t["chat_id"])
+    if not t["assignee_open_id"]:
+        who = "（还没定负责人）" + (f" {who}" if who else "")
     if new_state == 3:
-        targets = await people.escalation_targets(t["chat_id"])
-        mention = " ".join(feishu.at(x) for x in targets) or "大家"
+        targets = await people.escalation_targets(t["chat_id"], route=False)
+        mention = await delegations.mentions(targets, t["chat_id"]) or "大家"
         owner = await people.name_of(t["assignee_open_id"], t["chat_id"]) if t["assignee_open_id"] else "未定"
+        stand_in = await delegations.delegate_of(t["assignee_open_id"], t["chat_id"]) if t["assignee_open_id"] else ""
+        if stand_in:
+            owner += f"（请假，{await people.name_of(stand_in, t['chat_id'])}代理）"
         collab = "、".join([await people.name_of(x, t["chat_id"]) for x in tickets.collaborators_of(t)])
         await _reply(t, f"{mention} #{tid}「{t['title']}」已超时 {tu.duration(now - due)}，"
                         f"负责人 {owner}{f'（协办 {collab}）' if collab else ''}，截止 {tu.fmt(due)}。"
@@ -167,7 +172,7 @@ async def _remind_accept(tid: int) -> None:
     if signoff.pending(t):  # 要会签的单：提醒还没签的人
         await _reply(t, await signoff.remind_text(t))
         return
-    target = feishu.at(t["reporter_open_id"]) if t["reporter_open_id"] else "提出人"
+    target = await delegations.mentions([t["reporter_open_id"]], t["chat_id"]) if t["reporter_open_id"] else "提出人"
     await _reply(t, f"{target} #{tid}「{t['title']}」处理完 {tu.duration(tu.now() - (t['resolved_at'] or tu.now()))}了，"
                     f"还在等你验收。没问题就在单子上点「验收通过」，或者在群里说一声。")
 

@@ -20,7 +20,7 @@ import json
 import logging
 import re
 
-from . import db, entities, expertise, feishu, handover, knowledge, learning, llm, people, roles, tickets, usage
+from . import db, delegations, entities, expertise, feishu, handover, knowledge, learning, llm, people, roles, tickets, usage
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -91,19 +91,27 @@ async def _members(chat_id: str) -> set[str] | None:
 
 
 async def pick_handler(chat_id: str, equipment: str, part: str = "", process: str = "") -> tuple[str, str]:
-    """选处理人：本群的「设备」角色（懂这台设备的排前面），没有再找本群处理过这台设备的人。
-    返回（open_id, 为什么选他）；找不到返回 ("", "")。请假、代理等第 17 项做好再加进来。"""
+    """选处理人：本群的「设备」角色（懂这台设备的排前面），没有再找本群处理过这台设备的人；在请假的往后放。
+    返回（open_id, 为什么选他）；找不到返回 ("", "")。
+    合适的人都在请假时仍派给第一个（派单时会同时 @ 他的代理人，见 delegations.on_assign）。"""
     here = await _members(chat_id)
     scope = await people.knowledge_chats(chat_id)
     experts = await expertise.experts_for(equipment, part, process, "设备", scope) if (equipment or part) else []
     count = {p["open_id"]: p["count"] for p in experts}
     order = {p["open_id"]: i for i, p in enumerate(experts)}
+    picks: list[tuple[str, str]] = []
     for oid in sorted(await roles.holders(chat_id, "设备"), key=lambda o: order.get(o, len(experts))):
         if here is None or oid in here:
-            return oid, "本群设备" + (f"，处理过 {count[oid]} 次这台设备的问题" if count.get(oid) else "")
+            picks.append((oid, "本群设备" + (f"，处理过 {count[oid]} 次这台设备的问题" if count.get(oid) else "")))
     for p in experts:
-        if here is None or p["open_id"] in here:
-            return p["open_id"], f"处理过 {p['count']} 次这台设备的问题"
+        if (here is None or p["open_id"] in here) and p["open_id"] not in [x for x, _ in picks]:
+            picks.append((p["open_id"], f"处理过 {p['count']} 次这台设备的问题"))
+    for oid, why in picks:
+        if not await delegations.away(oid, chat_id):
+            return oid, why
+    if picks:
+        oid, why = picks[0]
+        return oid, why + "（合适的人都在请假，由代理人跟）"
     return "", ""
 
 
@@ -163,7 +171,7 @@ async def _repeat(t: dict, summary: str, reply_to: str) -> None:
     await db.kv_set(key, {"n": n, "said": tu.now() if say else int(st.get("said") or 0)})
     if not say:
         return
-    who = feishu.at(t.get("assignee_open_id") or "")
+    who = await delegations.mentions([t.get("assignee_open_id") or ""], t["chat_id"])  # 处理人请假：@ 代理人
     text = (f"{who} {t.get('equipment') or t['title']} 又报警（这张单第 {n} 次）：{summary}，已记进 #{t['id']}。".lstrip()
             + ("这张单已标处理完，验收前请再确认现场。" if t["status"] == "resolved" else ""))
     try:

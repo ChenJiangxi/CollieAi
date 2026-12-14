@@ -16,7 +16,7 @@ import json
 import logging
 import re
 
-from . import cards, db, feishu, people, roles
+from . import cards, db, delegations, feishu, people, roles
 from . import timeutil as tu
 from .config import get_settings
 
@@ -90,6 +90,7 @@ async def _members(t: dict, actor: str) -> list[str]:
     ids += tickets.collaborators_of(t)  # 协办人
     for role in PULL_ROLES:
         ids += await roles.holders(t["chat_id"], role)
+    ids += list((await delegations.cover(ids, t["chat_id"])).values())  # 请假的人的代理人也拉进来
     ids.append(tickets.person(actor))  # 点按钮或 @Collie 要求拉群的人
     out: list[str] = []
     for x in ids:
@@ -183,7 +184,7 @@ async def open_for(tid: int, actor: str, reason: str = "", tell_origin: bool = T
     except feishu.FeishuError as e:
         log.warning("抢修群 %s 发说明失败：%s", chat_id, e)
     try:
-        mid = await feishu.send_card(chat_id, cards.ticket_card(t, in_war_room=True))
+        mid = await feishu.send_card(chat_id, cards.ticket_card(t, in_war_room=True, proxy=await delegations.for_ticket(t)))
         await db.execute("UPDATE ticket_links SET card_message_id=? WHERE ticket_id=? AND chat_id=?", (mid, tid, chat_id))
     except feishu.FeishuError as e:
         log.warning("抢修群 %s 发工单卡片失败：%s", chat_id, e)

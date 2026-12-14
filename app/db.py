@@ -381,6 +381,28 @@ CREATE TABLE IF NOT EXISTS approvals (
 CREATE INDEX IF NOT EXISTS approvals_chat ON approvals(chat_id, status);
 CREATE INDEX IF NOT EXISTS approvals_ticket ON approvals(ticket_id);
 
+-- 代理（见 delegations.py）：open_id 请假、出差期间，chat_id 这个群（* 表示所有群）的事交给 delegate 跟。
+-- end_at 不含（到点自动失效）；created_in 是在哪个群设的（私聊设的为空）；
+-- started / ended 是 worker 到点做过没有（开始时把代理人拉进群、刷新卡片、@ 代理人交接，结束时私信本人）
+CREATE TABLE IF NOT EXISTS delegations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  open_id TEXT NOT NULL,
+  delegate TEXT NOT NULL,
+  chat_id TEXT NOT NULL DEFAULT '*',
+  start_at INTEGER NOT NULL,
+  end_at INTEGER NOT NULL,
+  reason TEXT DEFAULT '',
+  created_by TEXT DEFAULT '',
+  created_in TEXT DEFAULT '',
+  created_at INTEGER NOT NULL,
+  cancelled_at INTEGER DEFAULT 0,
+  cancelled_by TEXT DEFAULT '',
+  started INTEGER DEFAULT 0,
+  ended INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS delegations_open_id ON delegations(open_id, end_at);
+CREATE INDEX IF NOT EXISTS delegations_delegate ON delegations(delegate, end_at);
+
 CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
