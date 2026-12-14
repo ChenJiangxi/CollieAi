@@ -988,6 +988,8 @@ async def handle(message: dict, mentions: dict[str, str], named: str = "") -> No
     ctx.message_id = message.get("message_id") or ""
     agent = await _who_answers(ctx, named)
     ctx.agent = agent["key"] if agent else ""
+    if ctx.agent and message.get("id"):  # 记下由哪个助手答，看板岗位助手页数「被问了几次」
+        await db.execute("UPDATE messages SET agent=? WHERE id=?", (ctx.agent, message["id"]))
     persona = agents.persona_prompt(agent)
     if agent:  # 它这个领域整理过哪些知识（看得到的群范围内）
         own = knowledge.domain_prompt(await knowledge.domain(agent["key"], await ctx.knowledge_chats()))

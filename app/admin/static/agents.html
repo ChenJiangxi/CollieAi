@@ -62,6 +62,24 @@
   .try input { border: 1px solid #d0d3d6; border-radius: 6px; padding: 4px 8px; font-size: 13px; flex: 1; min-width: 14em; }
   .try-out { font-size: 13px; margin-top: 8px; color: var(--ink-2); }
   .try-out b { color: var(--ink); }
+  .scroll { overflow-x: auto; }
+  .stats td, .stats th { white-space: nowrap; }
+  .stats td:first-child button { border: 0; background: none; padding: 0; font-size: 13px; text-align: left; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+  .stats td:first-child button:hover { text-decoration-color: var(--ink-3); }
+  .stats tr.cur td { background: var(--hover); }
+  .stats tr.cur td:first-child { box-shadow: inset 3px 0 0 var(--ink); padding-left: 8px; }
+  .stats td:first-child { padding-left: 8px; }
+  .stats th:first-child { padding-left: 8px; }
+  .stats tr.base td { color: var(--ink-3); }
+  .stats .zero { color: var(--ink-3); }
+  .stats small { color: var(--ink-3); font-size: 12px; margin-left: 4px; }
+  .foot { font-size: 12px; color: var(--ink-3); margin-top: 10px; }
+  .stat { display: grid; gap: 10px; font-size: 13px; }
+  .stat .meta { font-size: 12px; color: var(--ink-3); }
+  .stat ul { margin: 0; padding: 0; display: grid; gap: 4px; }
+  .stat li { list-style: none; display: grid; grid-template-columns: 9em 1fr; gap: 8px; }
+  .stat li span:first-child { color: var(--ink-2); }
+  .stat b { font-weight: 600; }
   .readonly .field input, .readonly .field textarea, .readonly .cats input, .readonly .duties input { pointer-events: none; }
   @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } .field { grid-template-columns: 1fr; gap: 6px; } }
 </style>
@@ -76,6 +94,11 @@
   </div>
 </header>
 <main>
+  <section id="stats" aria-labelledby="h-stats">
+    <h2 id="h-stats">工作量和采纳
+      <span class="seg" role="group" aria-label="统计周期"><button data-days="7">7 天</button><button data-days="30">30 天</button><button data-days="90">90 天</button></span></h2>
+    <div id="stats-body"><div class="empty">加载中……</div></div>
+  </section>
   <div class="layout">
     <section class="groups" id="list" aria-label="岗位助手"><div class="empty">加载中……</div></section>
     <div style="display:grid; gap:16px; min-width:0">
@@ -97,7 +120,7 @@
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const NEW = "__new__";
-let data = null, cur = "", canEdit = false;
+let data = null, cur = "", canEdit = false, stats = null, days = 30;
 
 async function api(url, opts) {
   const r = await fetch(url, opts);
@@ -121,6 +144,7 @@ async function load(keep) {
   cur = data.agents.some((a) => a.key === want) || want === NEW ? want : (data.agents[0] || {}).key || "";
   renderList();
   renderForm();
+  renderStats();
 }
 
 function renderList() {
@@ -133,7 +157,7 @@ function renderList() {
   $("#list").querySelectorAll("button[data-key]").forEach((b) => b.onclick = () => {
     cur = b.dataset.key;
     history.replaceState(null, "", "/admin/agents" + (cur && cur !== NEW ? "?key=" + encodeURIComponent(cur) : ""));
-    renderList(); renderForm();
+    renderList(); renderForm(); renderStats();
   });
 }
 
@@ -204,6 +228,7 @@ function renderForm() {
           <div><span>App Secret 变量</span><input id="f-secenv" class="env" type="text" value="${esc(a.app_secret_env)}" placeholder="AGENT_QUALITY_APP_SECRET"></div>
         </div>
         <div class="hint">想让它用自己的头像和名字在群里说话：单独建一个飞书应用，把凭据放进这两个环境变量，重启后生效；看板只显示变量名。不配就由 ${esc(data.bot)} 替它说话。</div></div></div>
+    ${isNew ? "" : `<div class="field"><span class="label" id="f-stats-label">最近 ${days} 天</span><div class="stat" id="f-stats"></div></div>`}
     ${isNew ? "" : `<div class="field"><span class="label">整理的知识</span><div class="know">${known}</div></div>`}
     ${isNew ? "" : `<div class="field"><span class="label">最近说过的</span><div class="said">${said}</div></div>`}
     ${canEdit ? `<div class="save">
@@ -211,6 +236,7 @@ function renderForm() {
       ${a.builtin && a.modified ? '<button class="btn" id="reset">恢复默认</button>' : ""}
       ${!isNew && !a.builtin ? '<button class="btn" id="del">删除</button>' : ""}
       <span class="msg" id="msg" role="status"></span></div>` : ""}`;
+  fillStats();
   if (!canEdit) {
     $("#form").querySelectorAll("input, textarea").forEach((x) => x.disabled = true);
     return;
@@ -260,6 +286,63 @@ async function act(url, method, question) {
   } catch (e) { say(e.message, "bad"); }
 }
 
+async function loadStats() {
+  document.querySelectorAll("#stats .seg button").forEach((b) => b.setAttribute("aria-pressed", +b.dataset.days === days));
+  try { stats = await api(`/admin/api/agents/stats?days=${days}`); }
+  catch (e) { $("#stats-body").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  renderStats();
+  fillStats();
+}
+
+const n0 = (n, bad) => !n ? '<span class="zero">0</span>' : bad ? `<span class="bad">${n}</span>` : n;
+const rate = (ad) => ad.rate === null ? '<span class="zero">—</span>' : `${ad.rate}%<small>${ad.adopted}/${ad.judged}</small>`;
+const consultText = (c) => c.lead || c.joined ? [c.lead ? `主持 ${c.lead}` : "", c.joined ? `参加 ${c.joined}` : ""].filter(Boolean).join(" · ") : '<span class="zero">—</span>';
+
+function renderStats() {
+  if (!stats) return;
+  const rows = stats.rows.map((r) => {
+    const base = !r.key;
+    const name = base ? `${esc(r.name)} 自己跟的` : `<button data-key="${esc(r.key)}">${esc(r.name)}</button>${r.enabled ? "" : '<span class="tag">已停用</span>'}`;
+    return `<tr class="${base ? "base" : ""}${r.key && r.key === cur ? " cur" : ""}">
+      <td>${name}</td><td class="n">${n0(r.open)}</td><td class="n">${n0(r.overdue, true)}</td><td class="n">${n0(r.new)}</td>
+      <td class="n">${n0(r.closed)}</td><td class="n">${esc(r.median)}</td><td class="n">${n0(r.asked)}</td>
+      <td class="n">${base ? '<span class="zero">—</span>' : n0(r.reminders)}</td><td class="n">${base ? '<span class="zero">—</span>' : consultText(r.consult)}</td>
+      <td class="n">${rate(r.adopt)}</td></tr>`;
+  }).join("");
+  $("#stats-body").innerHTML = `<div class="scroll"><table class="stats">
+    <tr><th>助手</th><th class="n">在跟</th><th class="n">超时</th><th class="n">新接</th><th class="n">结案</th><th class="n">处理用时</th>
+      <th class="n">群里被问</th><th class="n">巡检提醒</th><th class="n">会商</th><th class="n">建议采纳</th></tr>${rows}</table></div>
+    <div class="foot">在跟、超时是现在的数，其余是最近 ${stats.days} 天；工单按现在归谁算。建议采纳只数有了结果的建议，分项在下面各助手里。</div>`;
+  $("#stats-body").querySelectorAll("button[data-key]").forEach((b) => b.onclick = () => {
+    cur = b.dataset.key;
+    history.replaceState(null, "", "/admin/agents?key=" + encodeURIComponent(cur));
+    renderList(); renderForm(); renderStats();
+    ($("#f-stats") || $("#form")).scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+}
+
+function fillStats() {
+  const box = $("#f-stats");
+  if (!box || !stats) return;
+  $("#f-stats-label").textContent = `最近 ${stats.days} 天`;
+  const r = stats.rows.find((x) => x.key === cur);
+  if (!r) { box.innerHTML = ""; return; }
+  const work = [`新接 ${r.new} 张${r.handoff ? `（其中改类别或点名接手 ${r.handoff} 张）` : ""}`,
+                `结案 ${r.closed} 张${r.closed ? `，用时中位 ${esc(r.median)}${r.on_time !== "—" ? `，按时 ${r.on_time}` : ""}` : ""}`,
+                `在跟 ${r.open} 张${r.overdue ? `，<span class="bad">超时 ${r.overdue} 张</span>` : ""}`];
+  const talk = [`群里被问 ${r.asked} 次`, `巡检提醒 ${r.reminders} 条`, `每天小结发了 ${r.briefs} 次`];
+  const parts = r.adopt.parts.filter((p) => p.judged);
+  const adopt = parts.length ? `<div><div class="meta">建议采纳 <b>${r.adopt.rate}%</b>（${r.adopt.adopted}/${r.adopt.judged}）</div>
+      <ul>${parts.map((p) => `<li><span>${esc(p.label)}</span><span>${esc(p.yes)} ${p.adopted}，${esc(p.no)} ${p.judged - p.adopted}</span></li>`).join("")}</ul></div>`
+    : `<div class="meta">还没有有了结果的建议：它提出的单被确认或否掉、推荐的做法和负责人被用上与否、起草的标准做法被批准与否、会商定了以后才算</div>`;
+  const c = r.consult;
+  const consult = c.lead || c.joined
+    ? `<div class="meta">会商：主持 ${c.lead} 次，参加 ${c.joined} 次${c.decided ? `；已定 ${c.decided} 次` : ""}${c.waiting ? `，${c.waiting} 次还在等人定` : ""}</div>` : "";
+  box.innerHTML = `<div>${work.join(" · ")}</div><div class="meta">${talk.join(" · ")}</div>${adopt}${consult}`;
+}
+
+document.querySelectorAll("#stats .seg button").forEach((b) => b.onclick = () => { days = +b.dataset.days; loadStats(); });
+
 async function tryRoute() {
   const text = $("#try-text").value.trim(), cat = $("#try-cat").value;
   if (!text && !cat) { $("#try-out").textContent = ""; return; }
@@ -274,6 +357,7 @@ $("#try-go").onclick = tryRoute;
 $("#try-text").addEventListener("keydown", (e) => { if (e.key === "Enter") tryRoute(); });
 
 load();
+loadStats();
 </script>
 </body>
 </html>

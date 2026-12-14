@@ -1,10 +1,12 @@
 """看板的岗位助手页：每个助手管哪些事（类别、关键字、设备、件号）、管哪几项巡检、岗位说明、用哪个飞书应用发言，
 能改、能停用；还能看到它最近说过的话（巡检提醒和每天小结）和它整理的知识（经验、标准做法），都只算看板范围里的群。
+页面上方按 7/30/90 天比各助手的工作量、建议被采纳的比例和会商次数（`/admin/api/agents/stats`，见 _stats）。
 
 岗位助手是全厂通用的：谁能打开看板谁就能看，改动只给全局管理员。
 飞书应用只显示环境变量名和有没有配上，不显示值。
 """
 
+import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -14,7 +16,7 @@ from pydantic import BaseModel
 from .. import agents, db, knowledge, tickets
 from .. import timeutil as tu
 from ..config import get_settings
-from .api import _chats, _in
+from .api import _chats, _in, _median, _span
 from .auth import current
 from .pages import _me, _page
 
@@ -125,6 +127,173 @@ async def list_agents(user: dict = Depends(current)):
             "duties": [{"key": k, "name": n, "desc": d} for k, (n, d) in agents.DUTIES.items()],
             "brief_time": s.agent_brief_time,
             "agents": [_view(a, counts, recent, known) for a in agents.all_agents()]}
+
+
+# 「建议被采纳」由五类建议合起来算，每类只数有了结果的（还在等的、没人管过期收起的不算）
+ADOPT_PARTS = {
+    "drafts": ("提出的待确认单", "确认建单", "有人点了不用建单"),
+    "methods": ("推荐的以前做法", "用上了", "没用上"),
+    "people": ("推荐的负责人", "派给了推荐的人", "派给了别人"),
+    "standards": ("起草的标准做法", "批准了", "不采用"),
+    "consults": ("会商给的做法", "选了其中一个", "另写了结论"),
+}
+# agent_findings 里不算「巡检提醒」的：会商、起草标准做法、接手单各有自己的统计
+NOT_REMINDERS = ("consult", "standard", "handoff")
+
+
+def _blank() -> dict:
+    return {"open": 0, "overdue": 0, "new": 0, "handoff": 0, "closed": 0, "spans": [], "due": 0, "on_time": 0,
+            "asked": 0, "reminders": 0, "briefs": 0,
+            "consult": {"lead": 0, "joined": 0, "decided": 0, "waiting": 0},
+            "adopt": {k: [0, 0] for k in ADOPT_PARTS}}  # 每类 [采纳, 有结果]
+
+
+async def _stats(user: dict, days: int) -> dict[str, dict]:
+    """各助手（加上 Collie 自己，key 为空串）在最近 days 天的工作量、建议被采纳的情况和会商次数，只算看板范围里的群。
+    工单按现在归谁算（改过类别、点名换过助手的单算到接手的助手）；已删除的自定义助手的旧单不算进任何一行。"""
+    out = {a["key"]: _blank() for a in agents.all_agents()}
+    out[""] = _blank()
+    ids = [c["chat_id"] for c in await _chats(user)]
+    if not ids:
+        return out
+    now = tu.now()
+    since = now - days * 86400
+    q = f"chat_id IN ({_in(ids)})"
+
+    def row(key: str | None) -> dict | None:
+        return out.get(key or "")
+
+    # 工作量：在跟、超时、新接、结案、用时、按时
+    for t in await db.fetchall(f"SELECT * FROM tickets WHERE {q} AND (created_at>=? OR closed_at>=? OR "
+                               "status IN ('draft','open','resolved'))", [*ids, since, since]):
+        r = row(t["agent"])
+        if r is None:
+            continue
+        if t["status"] in ("draft", "open", "resolved"):
+            r["open"] += 1
+            r["overdue"] += 1 if t["status"] == "open" and t["due_at"] and t["due_at"] < now else 0
+        if t["created_at"] >= since and t["status"] != "dropped":
+            r["new"] += 1
+        if t["status"] == "closed" and (t["closed_at"] or 0) >= since:
+            r["closed"] += 1
+            r["spans"].append(_span(t))
+            if t["due_at"]:
+                r["due"] += 1
+                r["on_time"] += 1 if (t["resolved_at"] or t["closed_at"]) <= t["due_at"] else 0
+
+    # 群里 @ 的问题由它答了几次；巡检提醒、接手、每天小结
+    for m in await db.fetchall(f"SELECT agent, COUNT(*) AS n FROM messages WHERE {q} AND mentions_bot=1 "
+                               "AND sender_type='user' AND created_at>=? GROUP BY agent", [*ids, since]):
+        if (r := row(m["agent"])) is not None:
+            r["asked"] += m["n"]
+    for f in await db.fetchall(f"SELECT agent, kind, COUNT(*) AS n FROM agent_findings WHERE {q} AND created_at>=? "
+                               "GROUP BY agent, kind", [*ids, since]):
+        r = row(f["agent"])
+        if r is None:
+            continue
+        if f["kind"] == "handoff":
+            r["handoff"] += f["n"]
+        elif f["kind"] not in NOT_REMINDERS:
+            r["reminders"] += f["n"]
+    for b in await db.fetchall(f"SELECT agent, COUNT(*) AS n FROM agent_briefs WHERE {q} AND created_at>=? "
+                               "AND text!='' GROUP BY agent", [*ids, since]):
+        if (r := row(b["agent"])) is not None:
+            r["briefs"] += b["n"]
+
+    # 采纳 1：识别出的待确认单，确认了算采纳，有人点「不用建单」算没采纳（和总览的识别准确率同一个口径）
+    drafts = await db.fetchall(
+        f"SELECT t.id, t.agent, t.confirmed_at FROM tickets t JOIN ticket_events e ON e.ticket_id=t.id AND e.kind='create' "
+        f"WHERE t.{q} AND t.created_at>=? AND json_extract(e.detail, '$.status')='draft'", [*ids, since])
+    dropped = {e["ticket_id"] for e in await db.fetchall(
+        f"SELECT e.ticket_id FROM ticket_events e JOIN tickets t ON t.id=e.ticket_id WHERE t.{q} AND t.created_at>=? "
+        "AND e.kind='drop' AND e.actor!='bot'", [*ids, since])}
+    for t in drafts:
+        r = row(t["agent"])
+        if r is not None and (t["confirmed_at"] or t["id"] in dropped):
+            r["adopt"]["drafts"][1] += 1
+            r["adopt"]["drafts"][0] += 1 if t["confirmed_at"] else 0
+
+    # 采纳 2：建单时推荐的以前做法、标准做法，结案时判断用没用上（experience_uses），按单数
+    used: dict[int, list] = {}
+    for u in await db.fetchall(f"SELECT u.ticket_id, u.used, t.agent FROM experience_uses u JOIN tickets t "
+                               f"ON t.id=u.ticket_id WHERE t.{q} AND u.created_at>=?", [*ids, since]):
+        x = used.setdefault(u["ticket_id"], [u["agent"], 0])
+        x[1] = x[1] or u["used"]
+    for agent, ok in used.values():
+        if (r := row(agent)) is not None:
+            r["adopt"]["methods"][1] += 1
+            r["adopt"]["methods"][0] += 1 if ok else 0
+
+    # 采纳 3：卡片上「可能合适的人」：建单时没负责人、后来第一次定的负责人是不是推荐的那个
+    sug = {t["id"]: t for t in await db.fetchall(
+        f"SELECT id, agent, suggested_assignee FROM tickets WHERE {q} AND created_at>=? AND suggested_assignee!=''",
+        [*ids, since])}
+    if sug:
+        first: dict[int, str] = {}
+        for e in await db.fetchall(
+                f"SELECT ticket_id, json_extract(detail, '$.after.assignee_open_id') AS a FROM ticket_events "
+                f"WHERE kind='update' AND undone=0 AND ticket_id IN ({_in(list(sug))}) "
+                "AND json_extract(detail, '$.before.assignee_open_id')='' "
+                "AND COALESCE(json_extract(detail, '$.after.assignee_open_id'), '')!='' ORDER BY id", list(sug)):
+            first.setdefault(e["ticket_id"], e["a"])
+        for tid, a in first.items():
+            t = sug[tid]
+            if (r := row(t["agent"])) is not None:
+                r["adopt"]["people"][1] += 1
+                r["adopt"]["people"][0] += 1 if a == t["suggested_assignee"].partition("|")[0] else 0
+
+    # 采纳 4：它起草的标准做法，批准过（后来被新版替换、停用的也算）算采纳，「不采用」算没采纳
+    for s in await db.fetchall(f"SELECT agent, status, approved_at FROM standards WHERE {q} AND created_at>=? "
+                               "AND (approved_at IS NOT NULL OR status='rejected')", [*ids, since]):
+        if (r := row(s["agent"])) is not None:
+            r["adopt"]["standards"][1] += 1
+            r["adopt"]["standards"][0] += 1 if s["approved_at"] else 0
+
+    # 会商：主持、参加的次数；定了的会商里，选了会商卡片上的做法算采纳（每个参加的助手都算一次），自己另写结论算没采纳
+    for c in await db.fetchall(f"SELECT lead, agents, status, option FROM consults WHERE {q} AND created_at>=? "
+                               "AND status!='failed'", [*ids, since]):
+        try:
+            keys = [str(k) for k in json.loads(c["agents"] or "[]")]
+        except ValueError:
+            keys = []
+        for k in dict.fromkeys([c["lead"], *keys]):
+            r = row(k) if k else None
+            if r is None:
+                continue
+            r["consult"]["lead" if k == c["lead"] else "joined"] += 1
+            if c["status"] == "decided":
+                r["consult"]["decided"] += 1
+                r["adopt"]["consults"][1] += 1
+                r["adopt"]["consults"][0] += 1 if (c["option"] if c["option"] is not None else -1) >= 0 else 0
+            elif c["status"] in ("running", "open"):
+                r["consult"]["waiting"] += 1
+    return out
+
+
+def _stat_view(key: str, name: str, enabled: bool, r: dict) -> dict:
+    parts = [{"key": k, "label": label, "yes": yes, "no": no, "adopted": r["adopt"][k][0], "judged": r["adopt"][k][1]}
+             for k, (label, yes, no) in ADOPT_PARTS.items()]
+    adopted = sum(p["adopted"] for p in parts)
+    judged = sum(p["judged"] for p in parts)
+    return {
+        "key": key, "name": name, "enabled": enabled,
+        "open": r["open"], "overdue": r["overdue"], "new": r["new"], "handoff": r["handoff"], "closed": r["closed"],
+        "median": tu.duration(_median(r["spans"])) if r["closed"] else "—",
+        "on_time": f"{r['on_time']}/{r['due']}" if r["due"] else "—",
+        "asked": r["asked"], "reminders": r["reminders"], "briefs": r["briefs"], "consult": r["consult"],
+        "adopt": {"rate": round(adopted / judged * 100) if judged else None, "adopted": adopted, "judged": judged,
+                  "parts": parts},
+    }
+
+
+@router.get("/api/agents/stats")
+async def agent_stats(days: int = 30, user: dict = Depends(current)):
+    """工作量、建议被采纳的比例、会商次数：每个助手一行，最后一行是 Collie 自己跟的单（对照用）。"""
+    days = max(1, min(days, 365))
+    data = await _stats(user, days)
+    rows = [_stat_view(a["key"], a["name"], bool(a["enabled"]), data[a["key"]]) for a in agents.all_agents()]
+    rows.append(_stat_view("", get_settings().bot_name, True, data[""]))
+    return {"days": days, "rows": rows}
 
 
 @router.get("/api/agents/route")

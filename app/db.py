@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS messages (
   root_id TEXT DEFAULT '',
   mentions_bot INTEGER DEFAULT 0,
   processed INTEGER DEFAULT 0,
+  agent TEXT DEFAULT '',
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id, id);
@@ -549,6 +550,8 @@ MIGRATIONS = [
     # 经验取结案时工单归的助手，标准做法取来源经验里最多的那个；升级后第一次启动给旧数据补一次（agents.backfill_knowledge）
     ("experiences", "agent", "TEXT DEFAULT ''"),
     ("standards", "agent", "TEXT DEFAULT ''"),
+    # @Collie 的问题由哪个岗位助手答的（agents.key，空是 Collie 或不是问题）：看板岗位助手页数「被问了几次」
+    ("messages", "agent", "TEXT DEFAULT ''"),
 ]
 
 
