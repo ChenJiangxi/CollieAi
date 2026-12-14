@@ -4,7 +4,7 @@ import json
 import logging
 import re
 
-from . import (alarms, bitable, datasources, db, decisions, digest, docs, entities, expertise, feishu, handover, knowledge,
+from . import (alarms, approvals, bitable, datasources, db, decisions, digest, docs, entities, expertise, feishu, handover, knowledge,
                learning, links, llm, mentoring, minutes, onboarding, people, prompts, report, roles, signoff, tickets,
                transfer, warroom)
 from . import timeutil as tu
@@ -128,7 +128,25 @@ TOOLS = [
                               "priority": {"type": "string", "enum": ["高", "中", "低"], "description": "不填表示不限"},
                               "roles": {"type": "array", "items": {"type": "string"},
                                         "description": "要签字的角色，比如 质量、班长；「提出人」表示这张单的提出人"}},
-                              "required": ["roles"]}}}),
+                              "required": ["roles"]}},
+        "approval_chains": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}},
+                            "description": "审批链的完整名单（改之前先看现在的设置，在它的基础上加减）：类型 -> 逐级审批的角色，"
+                                           "例 {\"报废\": [\"质量\", \"主管\"], \"延期\": [\"负责人\"]}。"
+                                           "「延期」指工单截止往后推太多时要谁批；去掉某个类型就不写它，空对象表示都由群负责人批、延期不用批"}}),
+    _fn("request_approval", "发起审批：报废、停线、放行、采购等要上级批准的事（「申请报废这 20 件」「这批要放行，请质量批」）。"
+        "按本群审批链逐级发审批卡、@ 每一级的人。延期不用这个：用 update_ticket 改截止，往后推太多会自动转延期审批", {
+        "kind": {"type": "string", "description": "审批类型：报废、停线、放行、采购，或本群审批链里的其他类型；都不是填「其他」"},
+        "title": {"type": "string", "description": "一句话写清要批什么，保留对象和数量，如「报废冲压 B 线左门内板 20 件」"},
+        "detail": {"type": "string", "description": "原因和已知情况"},
+        "id": {"type": "integer", "description": "相关工单号，没有就不填"}}, ["kind", "title"]),
+    _fn("decide_approval", "处理一条审批：同意、驳回（当前这一级的审批人才行），或撤回（发起人或群负责人）", {
+        "id": {"type": "string", "description": "审批编号，如 A-3；没说而本群只有一条在等提问人审批的可以不填"},
+        "action": {"type": "string", "enum": ["approve", "reject", "withdraw"]},
+        "comment": {"type": "string", "description": "审批意见或驳回、撤回的理由"}}, ["action"]),
+    _fn("list_approvals", "查审批", {
+        "scope": {"type": "string", "enum": ["this_chat", "waiting_me", "mine"],
+                  "description": "this_chat 本群的；waiting_me 等提问人审批的；mine 提问人发起的"},
+        "status": {"type": "string", "enum": ["pending", "all"], "description": "pending 审批中（默认）"}}),
     _fn("open_bitable", "开通或打开汇总所有工单、经验、标准做法和规矩的多维表，并给提问人开权限（只有全局管理员能用）", {}),
 ]
 
@@ -140,6 +158,7 @@ class Ctx:
         self.asker = asker
         self.mentions = mentions  # 名字 -> open_id（这条消息里 @ 到的人，不含机器人）
         self.text = ""  # 提问原话：改单时写进「工单更新」卡片的更新依据
+        self.message_id = ""  # 提问那条消息：审批卡回在它下面
         self.visible: list[str] | None = []  # 能看哪些群的工单；None 表示全部（全局管理员）
 
     async def load(self) -> "Ctx":
@@ -378,12 +397,18 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         if args.get("priority"):
             changes["priority"] = args["priority"]
         quote = f"{await people.name_of(ctx.asker, ctx.chat_id)}：{ctx.text[:120]}" if ctx.text else ""
-        eid = await tickets.update(tid, changes, ctx.asker, notify=True, quote=quote) if changes else None
+        held = ""
+        if changes.get("due_at"):  # 截止往后推太多：转延期审批，批准后才改
+            held = await approvals.gate_due(t, changes["due_at"], ctx.asker, quote=quote,
+                                            message_id=ctx.message_id, post_chat=ctx.chat_id)
+            if held:
+                changes.pop("due_at")
+        eid = await tickets.update(tid, changes, ctx.asker, notify=True, quote=quote, gate=False) if changes else None
         if args.get("note"):
             await tickets.add_note(tid, str(args["note"]), ctx.asker)
-        out = {"ok": True, "改动": bool(eid) or bool(args.get("note"))}
-        if late:
-            out["说明"] = late
+        out = {"ok": True, "改动": bool(eid) or bool(args.get("note")) or bool(held)}
+        if late or held:
+            out["说明"] = "；".join(x for x in (late, held) if x)
         return out
 
     if name == "resolve_ticket":
@@ -581,14 +606,80 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             if rules is None:
                 return {"error": err}
             changes["signoff_rules"] = rules
+        if "approval_chains" in args:
+            chains, err = approvals.clean_chains(args["approval_chains"] or {})
+            if chains is None:
+                return {"error": err}
+            changes["approval_chains"] = chains
         s = await people.update_settings(ctx.chat_id, changes)
         out = {"ok": True, "现在的设置": s, "本群角色": await roles.describe(ctx.chat_id) or ["还没设"]}
+        if "approval_chains" in args:
+            out["审批链"] = approvals.describe_chains(approvals.chains_of({"settings": json.dumps(s)})) or ["没设，都由群负责人批"]
         if s.get("signoff_rules"):
             out["会签规则"] = [signoff.describe_rule(r) for r in s["signoff_rules"]]
             have = {r for line in out["本群角色"] for r in [line.split("：")[0].replace("（全厂）", "")]}
             unset = [r for rule in s["signoff_rules"] for r in rule["roles"] if r not in have and r != signoff.REPORTER]
             if unset:
                 out["提醒"] = f"本群和全厂都没设 {'、'.join(dict.fromkeys(unset))}，这些角色的字由群负责人代签；要指定人用 set_role"
+        return out
+
+    if name == "request_approval":
+        if ctx.chat_type == "p2p":
+            return {"error": "审批要在群里发起：审批卡和 @ 都发在群里。请到对应的群里 @我"}
+        kind = approvals.normalize_kind(str(args.get("kind") or "")) or approvals.OTHER
+        if kind == approvals.EXTEND:
+            return {"error": "延期用 update_ticket 改截止：往后推太多会自动转延期审批"}
+        tid = int(args.get("id") or 0) or None
+        if tid:
+            t = await tickets.get(tid)
+            if not t or not await ctx.sees_ticket(t):
+                return {"error": "没有这张单，或者它不在你所在的群里"}
+        a, msg = await approvals.request(ctx.chat_id, kind, str(args.get("title") or ""), ctx.asker,
+                                         detail=str(args.get("detail") or ""), ticket_id=tid, source="ask",
+                                         message_id=ctx.message_id, post_chat=ctx.chat_id)
+        if not a:
+            return {"error": msg}
+        return {"ok": True, "审批": await approvals.brief(a), "说明": msg + "；审批卡已经发到群里，回复里不用再列审批人"}
+
+    if name == "decide_approval":
+        aid = approvals.parse_id(args.get("id"))
+        if not aid:  # 没说编号：本群只有一条在等提问人批的就是它
+            mine = [a for a, _ in (await approvals.waiting_on()).get(ctx.asker, [])
+                    if ctx.chat_id in (a["chat_id"], a.get("post_chat"))]
+            if args.get("action") == "withdraw":
+                mine = await db.fetchall("SELECT * FROM approvals WHERE requester=? AND status='pending' AND "
+                                         "(chat_id=? OR post_chat=?)", (ctx.asker, ctx.chat_id, ctx.chat_id))
+            if len(mine) != 1:
+                return {"error": "要说清是哪条审批（编号，如 A-3）"}
+            aid = mine[0]["id"]
+        a = await approvals.get(aid)
+        if not a or not (ctx.sees(a["chat_id"]) or ctx.sees(a.get("post_chat") or "")):
+            return {"error": "没有这条审批，或者它不在你所在的群里"}
+        comment = str(args.get("comment") or "")
+        if args.get("action") == "withdraw":
+            ok, msg = await approvals.cancel(aid, ctx.asker, comment)
+        else:
+            ok, msg = await approvals.decide(aid, ctx.asker, args.get("action") == "approve", comment)
+        return {"ok": ok, "说明": msg, "审批": await approvals.brief(await approvals.get(aid))}
+
+    if name == "list_approvals":
+        scope = args.get("scope") or "this_chat"
+        pending_only = (args.get("status") or "pending") == "pending"
+        if scope == "waiting_me":
+            rows = [a for a, _ in (await approvals.waiting_on()).get(ctx.asker, [])]
+        elif scope == "mine":
+            rows = await db.fetchall("SELECT * FROM approvals WHERE requester=?" +
+                                     (" AND status='pending'" if pending_only else "") + " ORDER BY id DESC LIMIT 20",
+                                     (ctx.asker,))
+        else:
+            rows = await db.fetchall("SELECT * FROM approvals WHERE (chat_id=? OR post_chat=?)" +
+                                     (" AND status='pending'" if pending_only else "") + " ORDER BY id DESC LIMIT 20",
+                                     (ctx.chat_id, ctx.chat_id))
+        rows = [a for a in rows if ctx.sees(a["chat_id"]) or ctx.sees(a.get("post_chat") or "")]
+        out = {"approvals": [await approvals.brief(a) for a in rows[:20]]}
+        if scope == "this_chat" and ctx.chat_type != "p2p":
+            chat = await db.fetchone("SELECT settings FROM chats WHERE chat_id=?", (ctx.chat_id,))
+            out["本群审批链"] = approvals.describe_chains(approvals.chains_of(chat)) or ["没设，都由群负责人批"]
         return out
 
     if name == "roles":
@@ -670,6 +761,7 @@ async def handle(message: dict, mentions: dict[str, str]) -> None:
     chat_id, chat_type, asker = message["chat_id"], message["chat_type"], message["sender_open_id"]
     ctx = await Ctx(chat_id, chat_type, asker, mentions).load()
     ctx.text = (message.get("text") or "").strip()
+    ctx.message_id = message.get("message_id") or ""
     chat = await people.ensure_chat(chat_id) if chat_type != "p2p" else None
     s = people.settings_of(chat)
     members = ""
@@ -690,6 +782,9 @@ async def handle(message: dict, mentions: dict[str, str]) -> None:
                 who = await people.name_of(t["assignee_open_id"], chat_id) if t["assignee_open_id"] else "未定"
                 lines.append(f"#{t['id']} [{status_label(t)}] {t['title']}｜负责人 {who}｜截止 {tu.fmt(t.get('due_at'))}")
             members += "\n本群未结束的工单：\n" + "\n".join(lines)
+        pending_ap = await approvals.pending_in_chat(chat_id)
+        if pending_ap:
+            members += "\n本群审批中的：\n" + "\n".join(approvals.model_line(a) for a in pending_ap)
     system = prompts.ASSISTANT_SYSTEM.format(
         bot=get_settings().bot_name, now=tu.now_for_model(),
         where=f"你在群「{(chat or {}).get('name') or ''}」里。" if chat_type != "p2p" else "这是私聊。",

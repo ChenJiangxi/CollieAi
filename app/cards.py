@@ -239,6 +239,65 @@ def update_card(t: dict, before: dict, after: dict, quote: str, footer: str, eve
     return _card(title, "grey" if undone_by else "wathet", els)
 
 
+APPROVAL_LOOK = {"pending": ("待审批", "orange"), "approved": ("已通过", "green"), "rejected": ("已驳回", "red"),
+                 "cancelled": ("已撤回", "grey")}
+
+
+def approval_card(a: dict, steps: list[dict], payload: dict, ticket_id: int, active: bool = True) -> dict:
+    """审批卡（见 approvals.py）。a 是 approvals 的一行，steps 是各级 [{role, who, status, by, at, comment, since}]。
+    active=False：这一级已经批过、下一级的卡发在下面了，这张只留记录，不放输入框和按钮。
+    审批中且 active 时放一个表单：意见输入框 + 「同意」「驳回」「撤回」（表单提交，回调里 form_value 带意见）。"""
+    label, template = APPROVAL_LOOK.get(a["status"], ("", "blue"))
+    cur = next((i for i, s in enumerate(steps) if s.get("status") == "pending"), -1) if a["status"] == "pending" else -1
+    if a["status"] == "pending" and not active:
+        label, template = "已转下一级", "grey"
+    aid = a["id"]
+    els: list[dict] = [{"tag": "div", "fields": [
+        _field("申请人", card_at(a.get("requester") or "") if a.get("requester") else "群里"),
+        _field("类型", a["kind"]),
+        _field("关联工单", f"#{ticket_id}" if ticket_id else "—"),
+        _field("发起时间", tu.fmt(a.get("created_at"))),
+    ]}]
+    body = f"**{a['title']}**"
+    if a.get("detail"):
+        body += f"\n{a['detail'][:400]}"
+    if payload.get("due_at") and payload.get("old_due"):
+        body += f"\n截止：{tu.fmt(payload['old_due'])} → **{tu.fmt(payload['due_at'])}**"
+    els.append(_md(body))
+    lines = []
+    for i, s in enumerate(steps):
+        head = f"{i + 1}. {s['role']}　"
+        if s.get("status") == "approved":
+            line = head + f"✅ 同意 · {card_at(s.get('by') or '')} · {tu.fmt(s.get('at'))}"
+        elif s.get("status") == "rejected":
+            line = head + f"❌ 驳回 · {card_at(s.get('by') or '')} · {tu.fmt(s.get('at'))}"
+        elif i == cur:
+            line = head + "⏳ 待审批：" + (" ".join(card_at(x) for x in s.get("who") or []) or "群主或主管代批")
+        elif a["status"] == "pending":
+            line = head + "<font color='grey'>等上一级</font>"
+        else:
+            line = head + "<font color='grey'>—</font>"
+        if s.get("comment"):
+            line += f"　<font color='grey'>{s['comment'][:80]}</font>"
+        lines.append(line)
+    els.append(_md("**审批流程**\n" + "\n".join(lines)))
+    if a["status"] == "pending" and active and cur >= 0:
+        def submit(text: str, act: str, kind: str) -> dict:
+            b = _button(text, {"a": act, "p": aid, "s": cur}, kind)
+            b.update(action_type="form_submit", name=f"{act}_{aid}_{cur}")
+            return b
+        els.append({"tag": "form", "name": f"approval_{aid}_{cur}", "elements": [
+            {"tag": "input", "name": "comment", "max_length": 200, "width": "fill",
+             "placeholder": {"tag": "plain_text", "content": "审批意见（选填）"}},
+            submit("同意", "ap_ok", "primary"), submit("驳回", "ap_no", "danger"), submit("撤回", "ap_cancel", "default"),
+        ]})
+        els.append(_note(f"按本群审批链逐级审批（{' → '.join(s['role'] for s in steps)}），任一级驳回即结束；"
+                         "撤回只限发起人或群负责人"))
+    elif a["status"] == "pending":
+        els.append(_note("这一级已批，最新的审批卡在下面"))
+    return _card(f"{label} · 审批 A-{aid} {a['kind']}：{a['title']}", template, els)
+
+
 def meeting_card(m: dict, items: list[dict], footer: str) -> dict:
     """会议待办汇总卡「{会议名} · 待办已提取」。m 是 meetings 的一行；items 每项：
     idx、kind（new 新建 / link 本群在处理的单）、ticket（工单行）、state（pending / done / skipped，已按工单现状算好）、

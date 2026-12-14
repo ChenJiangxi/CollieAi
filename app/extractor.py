@@ -6,7 +6,7 @@ import logging
 import re
 import time
 
-from . import bg, db, decisions, links, llm, people, prompts, roles, signoff, tickets, usage
+from . import approvals, bg, db, decisions, links, llm, people, prompts, roles, signoff, tickets, usage
 from . import timeutil as tu
 from .cards import STATUS
 from .config import get_settings
@@ -173,7 +173,11 @@ async def run(chat_id: str) -> None:
                   "loose": "这个群希望多记：小问题、待办、需要跟一下的事也可以建单。"}.get(level, "")
     if level_hint:
         examples.append("本群的要求：" + level_hint)
+    chains = approvals.chains_of(chat)
+    pending_ap = [approvals.model_line(x) for x in await approvals.pending_in_chat(chat_id)]
     user = prompts.EXTRACT_USER.format(
+        approvals="审批类型：" + ("；".join(approvals.describe_chains(chains)) or "（本群没设，按负责人审批）") +
+                  "\n审批中的：" + ("；".join(pending_ap) or "（无）"),
         examples="\n".join(examples) or "（还没有）",
         now=tu.now_for_model(), chat_name=(chat or {}).get("name") or "（未知）",
         role=f"群说明：{settings['role']}" if settings.get("role") else "",
@@ -241,6 +245,14 @@ def _people(codes, oid_of: dict) -> list[str]:
     return [oid_of[str(c)] for c in codes if str(c) in oid_of]
 
 
+def _speaker(refs: list[dict], new_ids: set) -> str:
+    """依据的消息里最后说话的人（优先新消息）；只有机器人发的就是空。"""
+    for m in reversed([m for m in refs if m["id"] in new_ids] or refs):
+        if m["sender_type"] == "user" and m["sender_open_id"]:
+            return m["sender_open_id"]
+    return ""
+
+
 def _tid(a: dict) -> int | None:
     try:
         return int(str(a.get("ticket", "")).lstrip("#"))
@@ -302,6 +314,20 @@ async def _apply(cx: dict, a: dict) -> None:
         if did in cx["rules"]:
             await decisions.end(did, "bot", "stopped")
         return
+    if kind == "request_approval":  # 「申请报废这 20 件」：按本群审批链逐级发审批卡
+        if not refs or not any(m["id"] in cx["new_ids"] for m in refs):
+            return
+        title = str(a.get("title") or "").strip()
+        akind = approvals.normalize_kind(str(a.get("kind") or ""))
+        if not title or akind == approvals.EXTEND:  # 延期不走这里：改截止时系统自己判断要不要审批
+            return
+        tid = _tid(a)
+        requester = oid_of.get(str(a.get("by") or "")) or _speaker(refs, cx["new_ids"])
+        ap, msg = await approvals.request(chat_id, akind, title, requester, detail=str(a.get("detail") or ""),
+                                          ticket_id=tid if tid in active else None, source="chat",
+                                          message_id=refs[-1]["message_id"], post_chat=chat_id)
+        log.info("群 %s 识别出审批：%s", chat_id, msg)
+        return
     if kind == "create":
         title = str(a.get("title") or "").strip()
         if not title:
@@ -347,9 +373,10 @@ async def _apply(cx: dict, a: dict) -> None:
             changes["due_at"] = due
         if a.get("priority") in ("高", "中", "低"):
             changes["priority"] = a["priority"]
-        if changes:
+        if changes:  # 截止往后推太多会转延期审批，发起人记说这话的人
             await tickets.update(tid, changes, "bot", str(a.get("reason") or ""), notify=t["status"] != "draft",
-                                 quote=await _quote(refs, cx["new_ids"], chat_id))
+                                 quote=await _quote(refs, cx["new_ids"], chat_id),
+                                 requester=_speaker(refs, cx["new_ids"]))
         add, remove = _people(a.get("collaborators"), oid_of), _people(a.get("remove_collaborators"), oid_of)
         if add or remove:  # 「@赵磊 你也一起看下」「我来配合」「赵磊不用跟了」
             ok, msg = await tickets.set_collaborators(tid, add, remove, "bot",

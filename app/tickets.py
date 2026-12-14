@@ -324,9 +324,11 @@ async def update_card_for(event_id: int, undone_by: str = "") -> dict | None:
 
 
 async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", notify: bool = True,
-                 quote: str = "") -> int | None:
+                 quote: str = "", requester: str = "", gate: bool = True) -> int | None:
     """改字段。返回事件号（可以撤销），没改动返回 None。
-    reason 是模型或调用方写的依据，quote 是群里的原话（「孙浩：……」），卡片上优先引原话。"""
+    reason 是模型或调用方写的依据，quote 是群里的原话（「孙浩：……」），卡片上优先引原话。
+    截止往后推太多（approvals.gate_due）时截止先不改，转延期审批，批准后再由审批模块改（gate=False）；
+    requester 是谁要改的（群聊识别时 actor 是 bot，这里传说话的人），审批的发起人记他。"""
     t = await get(tid)
     if not t or t["status"] not in ACTIVE:
         return None
@@ -334,6 +336,10 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
         if changes.get(k):
             changes[k] = await entities.canonical(kind, changes[k])
     changes = {k: v for k, v in changes.items() if k in EDITABLE and v is not None and v != t.get(k)}
+    if gate and changes.get("due_at"):
+        from . import approvals
+        if await approvals.gate_due(t, changes["due_at"], actor, requester, reason, quote):
+            changes.pop("due_at")  # 审批卡和 @ 已经发了
     if not changes:
         return None
     before = {k: t.get(k) for k in changes}
@@ -581,7 +587,11 @@ async def snooze(tid: int, until: int, actor: str) -> tuple[bool, str]:
     t = await get(tid)
     if not t or t["status"] != "open":
         return False, "只有处理中的单能延后"
-    await update(tid, {"due_at": until}, actor, notify=False)
+    from . import approvals
+    held = await approvals.gate_due(t, until, actor)  # 往后推太多：转延期审批
+    if held:
+        return True, held
+    await update(tid, {"due_at": until}, actor, notify=False, gate=False)
     name = await people.name_of(actor, t["chat_id"])
     await add_note(tid, f"{name} 把截止延到 {tu.fmt(until)}", actor)
     return True, f"已延到 {tu.fmt(until)}"

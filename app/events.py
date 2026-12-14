@@ -253,6 +253,17 @@ async def on_card_action(value: dict, operator: str, chat_id: str = "") -> tuple
             from . import datasources
             ok, msg = await datasources.ticket_from_alert(str(value.get("w") or ""), chat_id, operator)
             return msg, "success" if ok else "error", None
+        if action in ("ap_ok", "ap_no", "ap_cancel"):  # 审批卡：同意 / 驳回 / 撤回（表单里的意见在 _form.comment）
+            from . import approvals
+            aid = int(value.get("p") or 0)
+            comment = str((value.get("_form") or {}).get("comment") or "").strip()
+            if action == "ap_cancel":
+                ok, msg = await approvals.cancel(aid, operator, comment)
+            else:
+                step = value.get("s")
+                ok, msg = await approvals.decide(aid, operator, action == "ap_ok", comment,
+                                                 int(step) if step is not None else None)
+            return msg, "success" if ok else "error", None
         if action == "mt_ok":  # 会议待办汇总卡：全部确认建单（卡片由 minutes.refresh 用接口更新）
             ok, msg = await minutes.confirm_all(int(value.get("m") or 0), operator)
             return msg, "success" if ok else "error", None
@@ -368,6 +379,9 @@ def _h_card(data: P2CardActionTrigger) -> P2CardActionTriggerResponse:
             value = json.loads(value)
         except ValueError:
             value = {}
+    form = (ev.get("action") or {}).get("form_value")
+    if isinstance(form, dict) and isinstance(value, dict):  # 表单提交（审批卡的意见输入框）：输入的内容放进 _form
+        value = {**value, "_form": form}
     operator = (ev.get("operator") or {}).get("open_id") or ""
     message_id = (ev.get("context") or {}).get("open_message_id") or ""
     chat_id = (ev.get("context") or {}).get("open_chat_id") or ""

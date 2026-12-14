@@ -356,6 +356,31 @@ CREATE TABLE IF NOT EXISTS roles (
 );
 CREATE INDEX IF NOT EXISTS roles_open_id ON roles(open_id);
 
+-- 审批（见 approvals.py）：报废、停线、放行、采购、延期等按群设置 approval_chains 逐级审批。
+-- chat_id 决定用哪个群的审批链和角色（关联工单的就是工单所在群），post_chat 是在哪个群申请的、卡片发在哪；
+-- steps 有序列表 [{role, who, status pending|approved|rejected, by, at, comment, since, reminded}]；
+-- status pending|approved|rejected|cancelled；payload 存延期的新旧截止；card_message_id 是当前这一级的审批卡
+CREATE TABLE IF NOT EXISTS approvals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  ticket_id INTEGER,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  detail TEXT DEFAULT '',
+  requester TEXT DEFAULT '',
+  steps TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'pending',
+  payload TEXT DEFAULT '{}',
+  source TEXT DEFAULT '',
+  message_id TEXT DEFAULT '',
+  post_chat TEXT DEFAULT '',
+  card_message_id TEXT DEFAULT '',
+  created_at INTEGER NOT NULL,
+  decided_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS approvals_chat ON approvals(chat_id, status);
+CREATE INDEX IF NOT EXISTS approvals_ticket ON approvals(ticket_id);
+
 CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL

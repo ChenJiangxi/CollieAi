@@ -59,6 +59,8 @@
   .signs li.ok { color: var(--ink); }
   .signs .role { color: var(--ink-2); }
   .signs .c { color: var(--ink-3); margin-left: 8px; overflow-wrap: anywhere; }
+  .handoffs .signs { margin-top: 6px; }
+  .handoffs .signs li { border: 0; padding: 0; border-radius: 0; }
   @media (max-width: 760px) {
     .tickets .hide-sm { display: none; }
     .facts { grid-template-columns: 64px 1fr; }
@@ -180,6 +182,11 @@ async function open(id, from) {
   if (d.signoff.length) html.push(`<div><h3>会签</h3><ul class="signs">${d.signoff.map((x) => `<li class="${x.signed ? "ok" : ""}">
     <span class="role">${esc(x.role)}</span><span>${x.signed ? `✓ ${esc(x.by)} · ${esc(x.at)}${x.comment ? `<span class="c">${esc(x.comment)}</span>` : ""}`
       : `待签${x.who.length ? "：" + esc(x.who.join("、")) : "（没人担任，群负责人代签）"}`}</span></li>`).join("")}</ul></div>`);
+  if (d.approvals?.length) html.push(`<div><h3>审批</h3><ol class="handoffs">${d.approvals.map((a) => `<li>
+    <div class="meta">${esc(a.at)} · ${esc(a.requester || "群里")} 发起<span class="tag">${esc(a.status)}</span></div>
+    <div class="who">${esc(a.code)} ${esc(a.kind)}：${esc(a.title)}</div>
+    <ul class="signs">${a.steps.map((x) => `<li class="${x.state === "同意" ? "ok" : ""}"><span class="role">${esc(x.role)}</span>
+      <span>${esc(x.state)}${x.by ? " · " + esc(x.by) : ""}${x.comment ? `<span class="c">${esc(x.comment)}</span>` : ""}</span></li>`).join("")}</ul></li>`).join("")}</ol></div>`);
   if (d.transfers.length) html.push(`<div><h3>转交记录</h3><ol class="handoffs">${d.transfers.map((x) => `<li class="${x.undone ? "undone" : ""}">
     <div class="meta">${esc(x.at)} · ${esc(x.by)}${x.undone ? '<span class="tag">已撤销</span>' : ""}</div>
     <div class="who">${esc(x.from)} → <b>${esc(x.to)}</b></div>${x.why ? `<div class="why">依据：${esc(x.why)}</div>` : ""}

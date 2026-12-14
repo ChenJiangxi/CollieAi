@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from .. import alarms, db, minutes, people, roles, signoff, tickets, transfer, warroom
+from .. import alarms, approvals, db, minutes, people, roles, signoff, tickets, transfer, warroom
 from .. import timeutil as tu
 from ..cards import STATUS, status_label
 from ..config import get_settings
@@ -223,6 +223,23 @@ async def _describe(e: dict, names: dict, chat_names: dict) -> str:
         if d.get("ok"):
             return f"会签签字（{roles_}）" + (f"：{d['comment']}" if d.get("comment") else "")
         return f"会签不同意（{roles_}），退回处理中" + (f"：{d['comment']}" if d.get("comment") else "")
+    if kind == "approval":  # 审批：发起、逐级同意或驳回、通过、撤回
+        head = f"审批 A-{d.get('approval')}（{d.get('kind') or ''}）"
+        act = d.get("action")
+        if act == "request":
+            return f"{head}发起：{d.get('title') or ''}，按 {' → '.join(d.get('chain') or [])} 逐级审批"
+        if act == "auto":
+            return f"{head}{'、'.join(d.get('roles') or [])}这一级是发起人本人，直接通过"
+        if act == "step":
+            verdict = "同意" if d.get("ok") else "驳回"
+            return f"{head}{d.get('role') or ''}{verdict}" + (f"：{d['comment']}" if d.get("comment") else "")
+        if act == "approved":
+            return f"{head}全部通过（{d.get('by') or ''}）"
+        if act == "rejected":
+            return f"{head}被驳回（{d.get('role') or ''}）" + (f"：{d['comment']}" if d.get("comment") else "")
+        if act == "cancelled":
+            return f"{head}已撤回" + (f"：{d['reason']}" if d.get("reason") else "")
+        return head
     if kind == "transfer":  # 换负责人时写的交接摘要
         head = f"交接摘要（{_who(names, d.get('from') or '') or '?'} → {_who(names, d.get('to') or '') or '?'}）"
         return head + "：" + "；".join(transfer.lines(d.get("summary") or {}))
@@ -313,6 +330,15 @@ async def ticket_detail(tid: int, user: dict = Depends(current)) -> dict:
             "resolved": _stamp(t["resolved_at"]), "closed": _stamp(t["closed_at"]),
         },
         "messages": messages, "events": events, "transfers": transfers, "refs": refs,
+        "approvals": [{
+            "code": approvals.code(a["id"]), "kind": a["kind"], "title": a["title"],
+            "status": approvals.STATUS.get(a["status"], a["status"]), "requester": _who(names, a.get("requester") or ""),
+            "at": _stamp(a["created_at"]),
+            "steps": [{"role": x["role"], "state": {"approved": "同意", "rejected": "驳回"}.get(
+                x.get("status"), "待审批" if x.get("since") and a["status"] == "pending" else "—"),
+                "by": _who(names, x.get("by") or "") or "、".join(_who(names, o) for o in x.get("who") or []),
+                "comment": x.get("comment") or ""} for x in approvals.steps_of(a)],
+        } for a in await db.fetchall("SELECT * FROM approvals WHERE ticket_id=? ORDER BY id", (t["id"],))],
         "signoff": [{"role": x["role"], "signed": x.get("status") == "signed", "by": _who(names, x.get("by") or ""),
                      "at": _stamp(x.get("at")), "comment": x.get("comment") or "",
                      "who": [_who(names, o) for o in x.get("who") or []]} for x in signoff.steps_of(t)],

@@ -9,7 +9,7 @@ import json
 import logging
 from collections import defaultdict
 
-from . import cards, db, feishu, llm, people, roles, signoff, tickets
+from . import approvals, cards, db, feishu, llm, people, roles, signoff, tickets
 from . import timeutil as tu
 from .config import get_settings
 
@@ -50,7 +50,7 @@ async def personal_due() -> None:
                                   "ELSE 0 END, due_at")
     waiting = await db.fetchall("SELECT * FROM tickets WHERE status='resolved'")
     people_items: dict[str, dict[str, list[dict]]] = defaultdict(
-        lambda: {"mine": [], "collab": [], "accept": [], "sign": [], "follow": []})
+        lambda: {"mine": [], "collab": [], "accept": [], "sign": [], "approve": [], "follow": []})
     for t in open_rows:
         if t["assignee_open_id"]:
             people_items[t["assignee_open_id"]]["mine"].append(t)
@@ -64,6 +64,8 @@ async def personal_due() -> None:
                 people_items[oid]["sign"].append((t, rs))
         elif t["reporter_open_id"]:
             people_items[t["reporter_open_id"]]["accept"].append(t)
+    for oid, pairs in (await approvals.waiting_on()).items():  # 轮到他那一级的审批
+        people_items[oid]["approve"].extend(pairs)
     for oid, items in list(people_items.items())[:300]:
         sections = []
         if items["mine"]:
@@ -79,6 +81,12 @@ async def personal_due() -> None:
         if items["sign"]:
             sections.append("**等你会签的**\n" + "\n".join([f"{await _line(t)}｜签 {'、'.join(rs)}"
                                                           for t, rs in items["sign"][:10]]))
+        if items["approve"]:
+            lines = []
+            for a, role in items["approve"][:10]:
+                req = await people.name_of(a["requester"], a["chat_id"]) if a.get("requester") else "群里"
+                lines.append(f"· {approvals.code(a['id'])} {a['kind']}：{a['title']}｜{req} 申请｜你批 {role}")
+            sections.append("**等你审批的**\n" + "\n".join(lines))
         if items["follow"]:
             sections.append("**你在跟学的**\n" + "\n".join([await _line(t) for t in items["follow"][:5]]))
         if not sections:

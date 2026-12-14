@@ -275,7 +275,42 @@ def check_db(r: Report) -> None:
     free = shutil.disk_usage(parent).free / 1024 / 1024 / 1024
     if free < 1:
         r.add(WARN, "磁盘", f"{parent} 所在磁盘只剩 {free:.1f} GB", "清理磁盘，或者把 DB_PATH 放到大一点的盘上")
+    _check_approval_roles(r, path)
     _check_backup(r)
+
+
+def _check_approval_roles(r: Report, path: Path) -> None:
+    """审批链里的角色本群和全厂都没人担任：这一级由群主、负责人、主管代批，提醒一下（不算没配好）。"""
+    from . import approvals
+
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        try:
+            chats = con.execute("SELECT chat_id, name, settings FROM chats").fetchall()
+            held = {(c, role) for c, role in con.execute("SELECT chat_id, role FROM roles").fetchall()}
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return  # 旧库还没有 roles 表：启动一次就有了
+    gaps = []
+    for chat_id, name, raw in chats:
+        try:
+            st = json.loads(raw or "{}")
+        except ValueError:
+            st = {}
+        if st.get("war_room_of"):  # 抢修群用原群的审批链
+            continue
+        chains = approvals.chains_of({"settings": raw or "{}"})
+        missing = sorted({role for chain in chains.values() for role in chain
+                          if role != approvals.REPORTER and (chat_id, role) not in held and ("*", role) not in held})
+        if missing:
+            gaps.append(f"「{name or chat_id}」{'、'.join(missing)}")
+    if gaps:
+        r.add(WARN, "审批角色", "审批链里这些角色本群和全厂都没人担任，轮到时由群主或主管代批：" + "；".join(gaps[:8]) +
+              (f" 等 {len(gaps)} 个群" if len(gaps) > 8 else ""),
+              "在群里 @Collie「王强是本群的质量」设角色，或 @Collie 改审批链（「报废只要主管批」）")
+    elif chats:
+        r.add(OK, "审批角色", "各群审批链里的角色都有人担任")
 
 
 def _check_backup(r: Report) -> None:

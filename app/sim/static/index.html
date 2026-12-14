@@ -73,6 +73,8 @@
   .card-b.solo { padding-top: 10px; }
   .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; }
   .note { font-size: 12px; color: var(--ink-3); }
+  .cform { display: flex; flex-direction: column; gap: 6px; }
+  .cinput { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 13px; background: var(--panel); color: inherit; }
   .card-b hr { border: 0; border-top: 1px solid var(--line); margin: 2px 0; width: 100%; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
   .cbtn { border: 1px solid #d0d3d6; background: var(--panel); border-radius: 6px; padding: 4px 14px; font-size: 13px; }
@@ -273,6 +275,23 @@ function renderCard(card, messageId) {
     } else if (e.tag === "note") {
       const n = document.createElement("div"); n.className = "note";
       n.textContent = (e.elements || []).map((x) => x.content).join(" "); b.appendChild(n);
+    } else if (e.tag === "form") {  // 表单（审批卡）：输入框 + 提交按钮，点按钮时把输入框的内容放进 value._form
+      const f = document.createElement("div"); f.className = "cform";
+      const inputs = [], btns = document.createElement("div"); btns.className = "actions";
+      for (const x of e.elements || []) {
+        if (x.tag === "input") {
+          const i = document.createElement("input"); i.className = "cinput"; i.name = x.name || "";
+          i.placeholder = x.placeholder?.content || ""; if (x.max_length) i.maxLength = x.max_length;
+          inputs.push(i); f.appendChild(i);
+        } else if (x.tag === "button") {
+          const btn = document.createElement("button");
+          btn.className = "cbtn " + (x.type || "default"); btn.textContent = x.text?.content || "按钮";
+          btn.dataset.a = x.value?.a || "";
+          btn.onclick = () => clickCard(messageId, { ...x.value, _form: Object.fromEntries(inputs.map((i) => [i.name, i.value])) }, btn);
+          btns.appendChild(btn);
+        }
+      }
+      f.appendChild(btns); b.appendChild(f);
     } else if (e.tag === "action") {
       const a = document.createElement("div"); a.className = "actions";
       for (const btn of e.actions || []) {

@@ -8,7 +8,8 @@ import asyncio
 import logging
 import time
 
-from . import backup, cards, datasources, db, digest, feishu, handover, people, report, review, tickets, usage, warroom
+from . import (approvals, backup, cards, datasources, db, digest, feishu, handover, people, report, review, tickets, usage,
+               warroom)
 from . import timeutil as tu
 from .config import get_settings
 
@@ -38,6 +39,7 @@ async def tick() -> None:
     async with _tick_lock:  # 定时轮询和演示模式的「快进」可能同时触发，排队跑，免得重复提醒
         await backup.due()  # 放最前面：后面哪一步一直出错，也不耽误备份（它自己接住异常）
         await reminders()
+        await approvals.remind_due()
         await expire_drafts()
         await handover.due()
         await digest.personal_due()

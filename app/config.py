@@ -66,6 +66,8 @@ class Settings:
     personal_digest_time: str = field(default_factory=lambda: _env("PERSONAL_DIGEST_TIME", default="08:30"))
     # 待确认的草稿多少小时没人确认就自动收起
     draft_ttl_hours: int = field(default_factory=lambda: _int("DRAFT_TTL_HOURS", 12))
+    # 工单截止往后推超过多少小时要走「延期」审批（本群审批链里有延期时）；0 表示不用审批
+    approval_snooze_hours: int = field(default_factory=lambda: _int("APPROVAL_SNOOZE_HOURS", 24))
     # 周报：每周一这个时间发上周的统计；off 不发
     weekly_report_time: str = field(default_factory=lambda: _env("WEEKLY_REPORT_TIME", default="09:00"))
     # 群消息原文保留天数（工单和经验不受影响）；0 表示一直留
