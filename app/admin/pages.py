@@ -172,6 +172,13 @@ async def _describe(e: dict, names: dict, chat_names: dict) -> str:
         return text + ("，等人确认" if d.get("status") == "draft" else "") + (f"，归{who}跟进" if who else "")
     if kind == "confirm":
         return "确认建单"
+    if kind == "agent":  # 跟进的岗位助手换了：改类别、点名交给某个助手、撤销改类别
+        to, frm = agents.name_of(d.get("to") or "") or "Collie", agents.name_of(d.get("from") or "") or "Collie"
+        if d.get("why") == "category":
+            return f"类别改成「{d.get('category') or ''}」，改由{to}跟进（之前是{frm}）"
+        if d.get("why") == "undo":
+            return f"撤销了改类别，改回{to}跟进"
+        return f"点名交给{to}跟进（之前是{frm}）"
     if kind == "update":
         before, after = d.get("before") or {}, d.get("after") or {}
         parts = [f"{tickets.LABELS.get(k, k)}：{await _value(k, before.get(k), names)} → {await _value(k, v, names)}"

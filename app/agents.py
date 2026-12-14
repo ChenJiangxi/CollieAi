@@ -6,7 +6,10 @@
 - 发言身份：关于这张单的话由它来说（speaking(t)）。配了自己的飞书应用（app_id_env、app_secret_env 指向的
   环境变量都有值）就用它自己的机器人发，否则用主机器人发、卡片标题前加「质量助手 · 」（见 feishu.py「发言身份」）；
 - 巡检职责（duties，见 DUTIES 和 patrol.py）：质量管规矩和质量复发，设备管设备复发和关键人，计划管交付风险，
-  物料管库存监控，安全管安全类的单；每天给负责的群说一句小结。
+  物料管库存监控，安全管安全类的单；每天给负责的群说一句小结；
+- 归属移交：工单改了类别，归属跟着重算（reroute），换了助手由新助手在单下说一句接手；
+- 知识署名：经验记下结案时跟这张单的助手，标准做法记下来源经验里最多的那个助手（knowledge_owner）；
+  问答时助手先看到自己整理的知识，看板岗位助手页能看到各助手领域里的知识。
 
 助手列表很小，启动和每次修改后读进内存（_cache），路由和发消息时直接用，不查库。
 """
@@ -123,6 +126,9 @@ async def init() -> None:
     if not await db.kv_get("agents_backfill"):
         await backfill()
         await db.kv_set("agents_backfill", tu.now())
+    if not await db.kv_get("agents_knowledge_backfill"):  # 在工单补完归属之后：经验先看来源工单归谁
+        await backfill_knowledge()
+        await db.kv_set("agents_knowledge_backfill", tu.now())
 
 
 async def reload() -> None:
@@ -318,6 +324,20 @@ def route_ticket(t: dict) -> str:
                  t.get("part") or "", t.get("process") or "")
 
 
+def reroute(t: dict, changes: dict) -> str:
+    """工单改了类别以后该归谁（tickets.update 调）：按改后的内容重新算；原来的助手还在用、而且和第一名同分就不换，
+    免得同分的两个助手来回交接。返回新归属（可能和原来一样；空串是 Collie 自己跟）。"""
+    m = {**t, **changes}
+    r = ranking(m.get("category") or "", m.get("title") or "", m.get("detail") or "", m.get("equipment") or "",
+                m.get("part") or "", m.get("process") or "")
+    if not r:
+        return ""
+    old = t.get("agent") or ""
+    if old and any(a["key"] == old and n == r[0][0] for n, a in r):
+        return old
+    return r[0][1]["key"]
+
+
 def route_question(text: str, ticket_agents: list[str] | None = None, named: str = "") -> str:
     """@Collie 的问题该哪个助手答：
     1. 点名（@ 了助手自己的机器人，或者话里写了「质量助手」）；
@@ -349,6 +369,66 @@ async def backfill() -> int:
             n += await db.update("UPDATE tickets SET agent=? WHERE id=? AND (agent='' OR agent IS NULL)", (key, t["id"]))
     if n:
         log.info("给 %s 张旧工单补上了岗位助手归属", n)
+    return n
+
+
+# ---------- 知识署名 ----------
+
+def route_experience(e: dict) -> str:
+    """一条经验按内容归哪个助手（没有来源工单、或来源工单没归属的旧经验补署名时用）。"""
+    detail = " ".join(str(e.get(k) or "") for k in ("symptom", "cause", "action", "keywords"))
+    return route("", e.get("title") or "", detail, e.get("equipment") or "", e.get("part") or "", e.get("process") or "")
+
+
+def knowledge_owner(source_agents: list[str], title: str = "", detail: str = "", equipment: str = "", part: str = "",
+                    process: str = "") -> str:
+    """一份标准做法归哪个助手整理：来源经验里署名最多的在用助手；几个助手一样多时，按标准做法的内容在它们里面挑；
+    来源经验都没有署名（或助手都停用了），按内容归。"""
+    count: dict[str, int] = {}
+    for k in source_agents:
+        if k and (a := get(k)) and a["enabled"]:
+            count[k] = count.get(k, 0) + 1
+    ranked = [a["key"] for _, a in ranking(title=title, detail=detail, equipment=equipment, part=part, process=process)]
+    if not count:
+        return ranked[0] if ranked else ""
+    top = max(count.values())
+    best = [k for k, n in count.items() if n == top]
+    if len(best) == 1:
+        return best[0]
+    return next((k for k in ranked if k in best), next(a["key"] for a in _cache if a["key"] in best))
+
+
+async def standard_owner(s: dict) -> str:
+    """一份标准做法（standards 的一行，或起草时拼的同样字段）归哪个助手整理。"""
+    try:
+        ids = [int(x) for x in json.loads(s.get("experience_ids") or "[]")]
+    except (ValueError, TypeError):
+        ids = []
+    rows = await db.fetchall(f"SELECT agent FROM experiences WHERE id IN ({','.join('?' * len(ids))})", ids) if ids else []
+    try:
+        steps = " ".join(json.loads(s.get("steps") or "[]"))
+    except (ValueError, TypeError):
+        steps = ""
+    return knowledge_owner([r["agent"] or "" for r in rows], s.get("title") or "", f"{s.get('applies') or ''} {steps}",
+                           s.get("equipment") or "", s.get("part") or "", s.get("process") or "")
+
+
+async def backfill_knowledge() -> int:
+    """升级到有知识署名的版本后第一次启动：给没署名的经验和标准做法补上（经验按来源工单的归属，来源工单没归属的
+    按经验内容；标准做法按来源经验）。之后新整理的在整理时就记上。"""
+    n = 0
+    rows = await db.fetchall("SELECT e.*, t.agent AS ticket_agent FROM experiences e LEFT JOIN tickets t "
+                             "ON t.id=e.ticket_id WHERE e.agent='' OR e.agent IS NULL")
+    for e in rows:
+        key = e.get("ticket_agent") or route_experience(e)
+        if key:
+            n += await db.update("UPDATE experiences SET agent=? WHERE id=? AND (agent='' OR agent IS NULL)", (key, e["id"]))
+    for s in await db.fetchall("SELECT * FROM standards WHERE agent='' OR agent IS NULL"):
+        key = await standard_owner(s)
+        if key:
+            n += await db.update("UPDATE standards SET agent=? WHERE id=? AND (agent='' OR agent IS NULL)", (key, s["id"]))
+    if n:
+        log.info("给 %s 条旧经验和标准做法补上了整理它的岗位助手", n)
     return n
 
 

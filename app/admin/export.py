@@ -16,7 +16,8 @@ from .. import db, decisions, learning
 from .. import timeutil as tu
 from ..cards import status_label
 from .auth import current
-from .knowledge import DEC_LABELS, STD_LABELS, _DEC_VERBS, _check_kind, _end_note, _list, _scope, knowledge_filter
+from .knowledge import (DEC_LABELS, STD_LABELS, _DEC_VERBS, _check_kind, _end_note, _list, _scope, curator,
+                        knowledge_filter)
 from .pages import SOURCES, _names, _who, ticket_filter
 
 log = logging.getLogger(__name__)
@@ -111,11 +112,11 @@ async def export_tickets(chat: str = "", status: str = "", assignee: str = "", q
 
 
 @router.get("/api/export/knowledge")
-async def export_knowledge(kind: str = "experiences", chat: str = "", state: str = "", q: str = "",
+async def export_knowledge(kind: str = "experiences", chat: str = "", state: str = "", q: str = "", agent: str = "",
                            user: dict = Depends(current)) -> Response:
     state = _check_kind(kind, state)
     scope, args, chat_names = await _scope(user, chat)
-    sql_where, wargs = knowledge_filter(kind, state, scope, args, q)
+    sql_where, wargs = knowledge_filter(kind, state, scope, args, q, agent)
     order = "CASE status WHEN 'draft' THEN 0 ELSE 1 END, id DESC" if kind == "standards" else "id DESC"
     rows = await db.fetchall(f"SELECT * FROM {kind} WHERE {sql_where} ORDER BY {order}", wargs)
     names = await _names()
@@ -126,19 +127,21 @@ async def export_knowledge(kind: str = "experiences", chat: str = "", state: str
     if kind == "experiences":
         stats = await _use_stats("experience", [r["id"] for r in rows])
         header = ["编号", "群", "标题", "现象", "原因", "处理做法", "设备", "件号", "工序", "关键词", "处理人",
-                  "处理用时（分钟）", "来源工单", "记录日期", "被推荐次数", "用上次数", "用上且管用次数", "状态", "过时说明"]
+                  "处理用时（分钟）", "来源工单", "记录日期", "被推荐次数", "用上次数", "用上且管用次数", "状态", "过时说明",
+                  "整理的助手"]
         out = [[
             f"E-{r['id']}", chat_of(r), r["title"], r["symptom"], r["cause"], r["action"], r["equipment"], r["part"],
             r["process"], r["keywords"], _who(names, r["handler_open_id"]), _minutes(r["duration_seconds"]),
             f"#{r['ticket_id']}" if r["ticket_id"] else "", _when(r["created_at"])[:10],
             *(stats.get(r["id"], {}).get(k, 0) for k in ("suggested", "used", "worked")),
             "已过时" if r["outdated_at"] else "在用",
-            _end_note(r["outdated_at"], r["outdated_by"], r["outdated_reason"], names, "标为过时"),
+            _end_note(r["outdated_at"], r["outdated_by"], r["outdated_reason"], names, "标为过时"), curator(r),
         ] for r in rows]
     elif kind == "standards":
         stats = await _use_stats("standard", [r["id"] for r in rows])
         header = ["编号", "群", "标题", "状态", "版本", "适用范围", "步骤", "检查", "注意", "来源经验", "设备", "件号",
-                  "替换了", "修订原因", "批准人", "批准日期", "被推荐次数", "用上次数", "用上且管用次数", "停用说明"]
+                  "替换了", "修订原因", "批准人", "批准日期", "被推荐次数", "用上次数", "用上且管用次数", "停用说明",
+                  "整理的助手"]
         out = [[
             f"S-{r['id']}", chat_of(r), r["title"], STD_LABELS.get(r["status"], r["status"]), r["version"] or 1,
             r["applies"], _lines(r["steps"]), _lines(r["checks"]), _lines(r["cautions"]),
@@ -146,7 +149,7 @@ async def export_knowledge(kind: str = "experiences", chat: str = "", state: str
             f"S-{r['supersedes']}" if r["supersedes"] else "", r["reason"],
             _who(names, r["approved_by"]) if r["status"] != "draft" else "", _when(r["approved_at"])[:10],
             *(stats.get(r["id"], {}).get(k, 0) for k in ("suggested", "used", "worked")),
-            _end_note(r["retired_at"], r["retired_by"], r["retired_reason"], names, "停用"),
+            _end_note(r["retired_at"], r["retired_by"], r["retired_reason"], names, "停用"), curator(r),
         ] for r in rows]
     else:
         breaches = await decisions.breach_counts(list({r["chat_id"] for r in rows}), 0)

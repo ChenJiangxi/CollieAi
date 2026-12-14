@@ -82,6 +82,7 @@ async def archive(t: dict) -> dict | None:
         "duration_seconds": max(0, end - start),
         "handler_open_id": t.get("assignee_open_id") or "",
         "reporter_open_id": t.get("reporter_open_id") or "",
+        "agent": t.get("agent") or "",  # 知识署名：结案时跟这张单的岗位助手整理的，空是 Collie
         "created_at": tu.now(),
     }
     from . import entities
@@ -116,6 +117,47 @@ async def mark_outdated(eid: int, actor: str, outdated: bool = True, reason: str
     log.info("经验 E-%s %s（%s）%s", eid, "标为过时" if outdated else "恢复推荐", actor, reason)
     bg.spawn(bitable.sync_experience(e), "sync_experience")
     return True, "已标为过时，之后不再推荐" if outdated else "已恢复，之后会照常推荐"
+
+
+async def domain(agent_key: str, chat_ids: list[str] | None, limit: int = 5) -> dict:
+    """一个岗位助手整理的知识（只算 chat_ids 这些群里的，None 不限）：在用的标准做法、等批准的草稿、
+    在用的经验条数和最近几条。问答时告诉助手它手里有什么，看板岗位助手页也用。"""
+    out = {"standards": [], "standard_count": 0, "drafts": 0, "experiences": 0, "recent": []}
+    if chat_ids is not None and not chat_ids:
+        return out
+    scope, args = "", []
+    if chat_ids is not None:
+        scope = f" AND chat_id IN ({','.join('?' * len(chat_ids))})"
+        args = list(chat_ids)
+    out["standards"] = await db.fetchall(
+        f"SELECT id, title, version, equipment, part, approved_at FROM standards WHERE agent=? AND status='approved'{scope} "
+        "ORDER BY approved_at DESC, id DESC LIMIT ?", [agent_key, *args, limit])
+    for status, key in (("approved", "standard_count"), ("draft", "drafts")):
+        out[key] = ((await db.fetchone(f"SELECT COUNT(*) AS n FROM standards WHERE agent=? AND status=?{scope}",
+                                       [agent_key, status, *args])) or {}).get("n", 0)
+    out["experiences"] = ((await db.fetchone(
+        f"SELECT COUNT(*) AS n FROM experiences WHERE agent=? AND outdated_at=0{scope}", [agent_key, *args])) or {}).get("n", 0)
+    out["recent"] = await db.fetchall(
+        f"SELECT id, title, equipment, part, ticket_id, created_at FROM experiences WHERE agent=? AND outdated_at=0{scope} "
+        "ORDER BY id DESC LIMIT ?", [agent_key, *args, limit])
+    return out
+
+
+def domain_prompt(d: dict) -> str:
+    """问答系统提示里的一段：你整理过哪些知识。什么都没有返回空串。"""
+    if not (d["standards"] or d["experiences"] or d["drafts"]):
+        return ""
+    bits = []
+    if d["standards"]:
+        more = "等" if d["standard_count"] > len(d["standards"]) else ""
+        bits.append(f"在用的标准做法 {d['standard_count']} 份（" + "、".join(f"S-{x['id']}「{x['title']}」"
+                                                                 for x in d["standards"]) + more + "）")
+    if d["drafts"]:
+        bits.append(f"{d['drafts']} 份标准做法草稿等批准")
+    if d["experiences"]:
+        bits.append(f"处理经验 {d['experiences']} 条（最近的：" + "、".join(f"E-{x['id']}「{x['title']}」"
+                                                                for x in d["recent"][:3]) + "）")
+    return "你这个领域整理过的知识：" + "；".join(bits) + "。本领域的问题先用 search_experience 查这些，查到的标「本领域」。"
 
 
 def _match_expr(text: str) -> tuple[str, list[str]]:

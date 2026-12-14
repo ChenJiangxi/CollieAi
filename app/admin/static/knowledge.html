@@ -62,6 +62,7 @@
     </div>
     <div class="seg" id="f-state" role="group" aria-label="状态"></div>
     <select id="f-chat" aria-label="群"><option value="">全部群</option></select>
+    <select id="f-agent" aria-label="整理的助手"><option value="">不限助手</option></select>
     <input type="search" id="f-q" aria-label="关键字">
     <button class="btn" id="export" title="按当前类别和筛选导出全部，不分页">导出 CSV</button>
   </section>
@@ -79,13 +80,13 @@ const KINDS = {
   decisions: { states: [["", "在用"], ["ended", "已停用或撤销"], ["all", "全部"]], placeholder: "规矩内容、理由、对象、设备、件号或编号", empty: "还没有规矩。群里定下的规矩会自动记下来。" },
 };
 const state = { kind: KINDS[params.get("kind")] ? params.get("kind") : "experiences", state: params.get("state") || "",
-                chat: params.get("chat") || "", q: params.get("q") || "", offset: 0 };
+                chat: params.get("chat") || "", agent: params.get("agent") || "", q: params.get("q") || "", offset: 0 };
 let filled = false, items = new Map();
 
 function syncUrl() {
   const p = new URLSearchParams();
   if (state.kind !== "experiences") p.set("kind", state.kind);
-  for (const k of ["state", "chat", "q"]) if (state[k]) p.set(k, state[k]);
+  for (const k of ["state", "chat", "agent", "q"]) if (state[k]) p.set(k, state[k]);
   history.replaceState(null, "", "/admin/knowledge" + (p.toString() ? "?" + p : ""));
 }
 
@@ -102,13 +103,16 @@ function drawFilters() {
   $("#f-state").innerHTML = KINDS[state.kind].states.map(([v, label]) => `<button data-v="${v}" aria-pressed="${v === state.state}">${label}</button>`).join("");
   $("#f-state").querySelectorAll("button").forEach((b) => b.onclick = () => { state.state = b.dataset.v; state.offset = 0; load(); });
   $("#f-q").placeholder = KINDS[state.kind].placeholder;
+  $("#f-agent").hidden = state.kind === "decisions";  // 规矩没有署名
 }
 
 async function load() {
   drawFilters();
   syncUrl();
   let d;
-  try { d = await call(`/admin/api/knowledge?${new URLSearchParams({ ...state })}`); }
+  const q = { ...state };
+  if (state.kind === "decisions") delete q.agent;
+  try { d = await call(`/admin/api/knowledge?${new URLSearchParams(q)}`); }
   catch (e) { $("#list").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   state.state = d.state;
   $("#who").innerHTML = `${esc(d.user.name)} · ${d.user.role === "admin" ? "全局管理员" : "群负责人"}<a href="/admin/logout">退出</a>`;
@@ -117,7 +121,9 @@ async function load() {
   $("#c-decisions").textContent = d.counts.decisions;
   if (!filled) {
     $("#f-chat").insertAdjacentHTML("beforeend", d.chats.map((c) => `<option value="${esc(c.chat_id)}">${esc(c.name)}${c.external ? "（外部群）" : ""}</option>`).join(""));
-    $("#f-chat").value = state.chat; $("#f-q").value = state.q;
+    $("#f-agent").insertAdjacentHTML("beforeend", d.agents.map((a) => `<option value="${esc(a.key)}">${esc(a.name)}整理的${a.enabled ? "" : "（已停用）"}</option>`).join("")
+      + `<option value="none">${esc(d.bot)}自己整理的</option>`);
+    $("#f-chat").value = state.chat; $("#f-agent").value = state.agent; $("#f-q").value = state.q;
     filled = true;
   }
   items = new Map(d.items.map((x) => [x.id, x]));
@@ -126,7 +132,7 @@ async function load() {
   $("#list").innerHTML = d.total ? `<div class="k-list">${d.items.map(draw).join("")}</div>
     ${d.total > d.page_size ? `<div class="pager"><span>${d.offset + 1}–${end} / 共 ${d.total} 条</span>
       <button class="btn" id="prev" ${d.offset ? "" : "disabled"}>上一页</button><button class="btn" id="next" ${end < d.total ? "" : "disabled"}>下一页</button></div>` : ""}`
-    : `<div class="empty">${state.q || state.chat || state.state ? "没有符合条件的。" : KINDS[d.kind].empty}</div>`;
+    : `<div class="empty">${state.q || state.chat || state.state || (state.agent && d.kind !== "decisions") ? "没有符合条件的。" : KINDS[d.kind].empty}</div>`;
   $("#prev")?.addEventListener("click", () => { state.offset = Math.max(0, d.offset - d.page_size); load(); });
   $("#next")?.addEventListener("click", () => { state.offset = d.offset + d.page_size; load(); });
   $("#list").querySelectorAll("[data-act]").forEach((b) => b.onclick = () => act(b));
@@ -146,7 +152,7 @@ function expRow(x) {
   const ticket = x.ticket ? `<a href="/admin/tickets?id=${x.ticket}">来自 #${x.ticket}</a>` : "";
   return `<article class="k ${x.outdated ? "off" : ""}" id="k-${x.id}">
     <div class="t"><span class="code">E-${x.id}</span>${esc(x.title)}${x.outdated ? '<span class="tag st-outdated">已过时</span>' : ""}</div>
-    ${meta([esc(x.chat), esc([x.equipment, x.part].filter(Boolean).join(" · ")), x.handler && `处理人 ${esc(x.handler)}`, x.duration && `用时 ${esc(x.duration)}`, esc(x.date), ticket, uses(x.stats, "用上")])}
+    ${meta([esc(x.chat), esc([x.equipment, x.part].filter(Boolean).join(" · ")), x.handler && `处理人 ${esc(x.handler)}`, x.duration && `用时 ${esc(x.duration)}`, esc(x.date), ticket, `${esc(x.curator)}整理`, uses(x.stats, "用上")])}
     <div class="body"><p class="clamp"><span class="lbl">处理</span>${esc(x.action || "—")}</p>
       <details><summary>现象和原因</summary>${line("现象", x.symptom)}${line("原因", x.cause)}${line("处理", x.action)}${line("工序", x.process)}</details></div>
     ${x.outdated_note ? `<div class="note">${esc(x.outdated_note)}</div>` : ""}
@@ -162,7 +168,7 @@ function stdRow(x) {
   return `<article class="k ${["approved", "draft"].includes(x.status) ? "" : "off"}" id="k-${x.id}">
     <div class="t"><span class="code">S-${x.id}</span>${esc(x.title)}<span class="tag st-${x.status}">${esc(x.status_label)}</span><span class="tag">v${x.version}</span></div>
     ${meta([esc(x.chat), esc([x.equipment, x.part].filter(Boolean).join(" · ")), x.sources.length && `来自 ${esc(x.sources.join("、"))}`, esc(rel),
-            x.approver && `${esc(x.approver)} ${esc(x.approved)} 批准`, uses(x.stats, "用上")])}
+            `${esc(x.curator)}整理`, x.approver && `${esc(x.approver)} ${esc(x.approved)} 批准`, uses(x.stats, "用上")])}
     <div class="body">${line("适用", x.applies)}
       ${x.steps.length ? `<ol>${x.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
       ${x.checks.length || x.cautions.length || x.reason ? `<details><summary>确认方法和注意事项</summary>
@@ -247,10 +253,11 @@ async function download(btn, url) {
 
 $("#export").onclick = (e) => {
   const p = new URLSearchParams({ kind: state.kind });
-  for (const k of ["state", "chat", "q"]) if (state[k]) p.set(k, state[k]);
+  for (const k of ["state", "chat", "agent", "q"]) if (state[k] && !(k === "agent" && state.kind === "decisions")) p.set(k, state[k]);
   download(e.currentTarget, `/admin/api/export/knowledge?${p}`);
 };
 $("#f-chat").onchange = (e) => { state.chat = e.target.value; state.offset = 0; load(); };
+$("#f-agent").onchange = (e) => { state.agent = e.target.value; state.offset = 0; load(); };
 document.querySelectorAll("#f-kind button").forEach((b) => b.onclick = () => {
   if (state.kind === b.dataset.v) return;
   state.kind = b.dataset.v; state.state = ""; state.offset = 0; $("#notice").textContent = ""; load();

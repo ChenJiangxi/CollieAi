@@ -204,10 +204,11 @@ OTHER_LABELS = {"title": "标题", "detail": "描述", "equipment": "设备", "p
 
 
 def update_card(t: dict, before: dict, after: dict, quote: str, footer: str, event_id: int | None,
-                undone_by: str = "", pulled: str = "", pulled_ok: bool = True) -> dict:
+                undone_by: str = "", pulled: str = "", pulled_ok: bool = True, moved: str = "") -> dict:
     """工单更新：改了负责人、截止、级别以后发的分栏卡片，带撤销按钮。
     before / after 是这次改动前后的字段；quote 是更新依据（群里的原话）；undone_by 非空表示已撤销；
-    pulled 是新负责人进群的情况（「李明 原来不在群里，已同步拉入本群」），pulled_ok=False 时（没拉进来）标红。"""
+    pulled 是新负责人进群的情况（「李明 原来不在群里，已同步拉入本群」），pulled_ok=False 时（没拉进来）标红；
+    moved 是改类别后跟进的岗位助手换了（「设备助手 → 物料助手」）。"""
     kinds = [CHANGE_KINDS[k] for k in CHANGE_KINDS if k in after]
     kinds += [f"{OTHER_LABELS[k]}更新" for k in OTHER_LABELS if k in after]
     if "assignee_open_id" in after:
@@ -235,6 +236,8 @@ def update_card(t: dict, before: dict, after: dict, quote: str, footer: str, eve
             others.append("描述已更新")
         else:
             others.append(f"{label}：{before.get(k) or '空'} → {after[k] or '空'}")
+    if moved:
+        others.append(f"跟进的助手：{moved}")
     if others:
         els.append(_md("\n".join(others)))
     if quote:
@@ -460,8 +463,11 @@ def standard_card(sd: dict) -> dict:
     src = "、".join(f"E-{i}" for i in json.loads(sd.get("experience_ids") or "[]"))
     if sd.get("supersedes"):
         els.append(_md(f"<font color='grey'>修订 S-{sd['supersedes']}：{sd.get('reason') or ''}</font>"))
-    if src:
-        els.append(_md(f"<font color='grey'>来源经验：{src}</font>"))
+    from . import agents
+    who = agents.name_of(sd.get("agent") or "")  # 知识署名：哪个岗位助手整理的
+    src_line = "　".join(x for x in (f"来源经验：{src}" if src else "", f"{who}整理" if who else "") if x)
+    if src_line:
+        els.append(_md(f"<font color='grey'>{src_line}</font>"))
     if status == "draft":
         els.append({"tag": "action", "actions": [_button("批准", {"a": "std_ok", "s": sd["id"]}, "primary"),
                                                  _button("不采用", {"a": "std_no", "s": sd["id"]})]})

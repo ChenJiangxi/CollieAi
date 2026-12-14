@@ -3,7 +3,8 @@
 - 采纳反馈：结案时判断建单时给出的以前做法（经验 E-、标准做法 S-）用没用上；用上了，又没被退回，就算管用。
 - 复发提醒：同一设备或件号 30 天内出了第 3 次问题，提醒群负责人该根治了，卡片上可以一键建根治单。
 - 标准做法：同类经验攒到 3 条，模型起草一份标准做法，群负责人批准后，新单优先推荐它；
-  之后同类的新经验和标准做法对不上时，起草修订版再批。
+  之后同类的新经验和标准做法对不上时，起草修订版再批。草稿记下整理它的岗位助手（来源经验里署名最多的，
+  agents.standard_owner），卡片和请批准的话由它说。
 """
 
 import json
@@ -276,28 +277,39 @@ def _list(v) -> list[str]:
 async def create_draft(e: dict, draft: dict, exp_ids: list[int], reason: str, supersedes: int | None) -> dict:
     now = tu.now()
     version = 1
+    old = await get_standard(supersedes) if supersedes else None
     if supersedes:
-        old = await get_standard(supersedes)
         version = (old or {}).get("version", 1) + 1
+    row = {"title": str(draft["title"])[:60], "equipment": e.get("equipment") or "", "part": e.get("part") or "",
+           "process": e.get("process") or "", "applies": str(draft.get("applies") or "")[:300],
+           "steps": json.dumps(_list(draft.get("steps")), ensure_ascii=False),
+           "experience_ids": json.dumps(sorted(set(exp_ids)))}
+    # 知识署名：来源经验里哪个助手整理得最多就归它；修订版都没署名时沿用旧版的
+    agent = await agents.standard_owner(row) or ((old or {}).get("agent") or "")
     sid = await db.execute(
         "INSERT INTO standards(chat_id, title, equipment, part, process, applies, steps, checks, cautions, experience_ids,"
-        " status, version, supersedes, reason, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?, 'draft',?,?,?,?,?)",
-        (e["chat_id"], str(draft["title"])[:60], e.get("equipment") or "", e.get("part") or "", e.get("process") or "",
-         str(draft.get("applies") or "")[:300], json.dumps(_list(draft.get("steps")), ensure_ascii=False),
+        " status, version, supersedes, reason, agent, created_at, updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?, 'draft',?,?,?,?,?,?)",
+        (e["chat_id"], row["title"], row["equipment"], row["part"], row["process"], row["applies"], row["steps"],
          json.dumps(_list(draft.get("checks")), ensure_ascii=False),
-         json.dumps(_list(draft.get("cautions")), ensure_ascii=False), json.dumps(sorted(set(exp_ids))),
-         version, supersedes, reason[:300], now, now))
+         json.dumps(_list(draft.get("cautions")), ensure_ascii=False), row["experience_ids"],
+         version, supersedes, reason[:300], agent, now, now))
     s = await get_standard(sid)
     targets = await people.escalation_targets(e["chat_id"])
     try:
-        mid = await feishu.send_card(e["chat_id"], cards.standard_card(s))
-        await db.execute("UPDATE standards SET card_message_id=? WHERE id=?", (mid, sid))
-        if targets:
-            what = f"修订标准做法 S-{supersedes}" if supersedes else "起草了一份标准做法"
-            await feishu.reply_text(mid, " ".join(feishu.at(x) for x in targets)
-                                    + f" 同类问题的经验攒够了，{what}，请看一下要不要批准。")
+        with agents.speaking(s):  # 由整理它的岗位助手发草稿、请人批准
+            mid = await feishu.send_card(e["chat_id"], cards.standard_card(s))
+            await db.execute("UPDATE standards SET card_message_id=? WHERE id=?", (mid, sid))
+            if targets:
+                what = f"修订标准做法 S-{supersedes}" if supersedes else "起草了一份标准做法"
+                await feishu.reply_text(mid, " ".join(feishu.at(x) for x in targets)
+                                        + f" 同类问题的经验攒够了，{what}，请看一下要不要批准。")
     except feishu.FeishuError as ex:
         log.warning("发标准做法卡片失败：%s", ex)
+    if agent:  # 助手每天小结里说一句「起草了标准做法 S-3」；第 24 项统计也读它
+        from . import patrol
+        await patrol.record(agent, e["chat_id"], "standard", f"S-{sid}", None,
+                            f"S-{sid}「{row['title']}」" + (f"（修订 S-{supersedes}）" if supersedes else ""))
     return s
 
 
@@ -320,18 +332,14 @@ async def decide_standard(sid: int, actor: str, approve: bool) -> tuple[bool, st
             old = await get_standard(s["supersedes"])
             if old and old.get("card_message_id"):
                 try:
-                    await feishu.patch_card(old["card_message_id"], cards.standard_card(old))
+                    with agents.speaking(old):
+                        await feishu.patch_card(old["card_message_id"], cards.standard_card(old))
                 except feishu.FeishuError:
                     pass
     elif not await db.update("UPDATE standards SET status='rejected', approved_by=?, updated_at=? "
                              "WHERE id=? AND status='draft'", (actor, now, sid)):
         return False, "这份草稿已经处理过了"
-    s = await get_standard(sid)
-    if s.get("card_message_id"):
-        try:
-            await feishu.patch_card(s["card_message_id"], cards.standard_card(s))
-        except feishu.FeishuError:
-            pass
+    await _patch_standard(sid)
     return True, "已批准，之后同类问题优先推荐这份做法" if approve else "已标记不采用"
 
 
@@ -339,7 +347,8 @@ async def _patch_standard(sid: int) -> None:
     s = await get_standard(sid)
     if s and s.get("card_message_id"):
         try:
-            await feishu.patch_card(s["card_message_id"], cards.standard_card(s))
+            with agents.speaking(s):  # 和发草稿时同一个发言身份，卡片标题的助手名字不会被改掉
+                await feishu.patch_card(s["card_message_id"], cards.standard_card(s))
         except feishu.FeishuError:
             pass
 

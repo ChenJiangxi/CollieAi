@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS experiences (
   handler_open_id TEXT DEFAULT '',
   reporter_open_id TEXT DEFAULT '',
   bitable_record_id TEXT DEFAULT '',
+  agent TEXT DEFAULT '',
   created_at INTEGER NOT NULL
 );
 
@@ -167,6 +168,7 @@ CREATE TABLE IF NOT EXISTS standards (
   approved_by TEXT DEFAULT '',
   approved_at INTEGER,
   card_message_id TEXT DEFAULT '',
+  agent TEXT DEFAULT '',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -433,7 +435,8 @@ CREATE TABLE IF NOT EXISTS agent_messages (
 
 -- 岗位助手巡检发现的事（见 patrol.py）：去重、每天的一句话小结、看板统计都读它。
 -- kind：breach 规矩提醒、recurrence 复发、key_person 关键人、delivery 可能赶不上截止、watch 风险监控、
--- safety_draft 安全单没人确认、safety_stale 安全单没进展、consult 主责助手发起的会商
+-- safety_draft 安全单没人确认、safety_stale 安全单没进展、consult 主责助手发起的会商、
+-- standard 整理的助手起草了标准做法（key S-3）、handoff 改类别或点名后接手了一张单（key #12）
 CREATE TABLE IF NOT EXISTS agent_findings (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   agent TEXT NOT NULL DEFAULT '',
@@ -542,6 +545,10 @@ MIGRATIONS = [
     ("tickets", "agent", "TEXT DEFAULT ''"),
     # 岗位助手的巡检职责（JSON 列表，见 agents.DUTIES）；空串表示还没设过，启动时给内置助手补默认
     ("agents", "duties", "TEXT DEFAULT ''"),
+    # 知识署名：这条经验、这份标准做法是哪个岗位助手整理的（agents.key），空表示 Collie。
+    # 经验取结案时工单归的助手，标准做法取来源经验里最多的那个；升级后第一次启动给旧数据补一次（agents.backfill_knowledge）
+    ("experiences", "agent", "TEXT DEFAULT ''"),
+    ("standards", "agent", "TEXT DEFAULT ''"),
 ]
 
 

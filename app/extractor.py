@@ -60,6 +60,7 @@ def _ticket_line(t: dict, code_of: dict) -> str:
     return (f"#{t['id']} [{signoff.model_hint(t) or STATUS[t['status']][0]}] {t['title']}｜负责人 {person(t['assignee_open_id'])}"
             + (f"｜协办 {collab}" if collab else "") +
             f"｜截止 {tu.fmt_model(t.get('due_at'))}｜级别 {t.get('priority') or '中'}"
+            + (f"｜类别 {t['category']}" if t.get("category") else "") +
             f"｜提出 {person(t['reporter_open_id'])}"
             + (f"｜处理结果 {t['result'][:60]}" if t.get("result") else ""))
 
@@ -375,6 +376,8 @@ async def _apply(cx: dict, a: dict) -> None:
             log.info("#%s 模型给的截止 %s 认不出或已经过去，不改", tid, a.get("due"))
         if a.get("priority") in ("高", "中", "低"):
             changes["priority"] = a["priority"]
+        if a.get("category") in tickets.CATEGORIES:  # 类别变了：归属的岗位助手跟着换（tickets.update 里重算）
+            changes["category"] = a["category"]
         if changes:  # 截止往后推太多会转延期审批，发起人记说这话的人
             await tickets.update(tid, changes, "bot", str(a.get("reason") or ""), notify=t["status"] != "draft",
                                  quote=await _quote(refs, cx["new_ids"], chat_id),

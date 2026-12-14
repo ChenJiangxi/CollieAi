@@ -4,6 +4,7 @@ actor 是飞书 open_id，机器人按群聊自动做的记 "bot"，在多维表
 派给请假的人照常派，同时 @ 代理人（delegations.on_assign）；提醒、验收找请假的人时改找代理人，代理人能替他验收。
 每张单建的时候按类别、设备、件号、关键字归给一个岗位助手（tickets.agent，见 agents.py）；
 卡片和关于这张单的话由它来说（agents.speaking），没有归属就是 Collie 自己说。
+改了类别，归属跟着重算（agents.reroute），换了助手由新助手在单下说一句接手；也能点名交给某个助手（set_agent）。
 """
 
 import json
@@ -18,6 +19,7 @@ log = logging.getLogger(__name__)
 
 EDITABLE = ("title", "detail", "priority", "category", "equipment", "part", "process", "assignee_open_id", "due_at")
 ACTIVE = ("draft", "open", "resolved")
+CATEGORIES = ("质量", "设备", "物料", "安全", "工艺", "计划", "其他")  # 群聊识别和 @Collie 能改成的类别（「改进」只给根治单）
 SYSTEM_ACTORS = ("bot", "bitable")  # 不是人：不能当提出人、负责人，也没有名字
 LABELS = {"assignee_open_id": "负责人", "due_at": "截止", "priority": "级别", "title": "标题", "detail": "描述",
           "equipment": "设备", "part": "件号", "process": "工序", "category": "类别"}
@@ -340,7 +342,16 @@ async def update_card_for(event_id: int, undone_by: str = "") -> dict | None:
     d = json.loads(ev["detail"] or "{}")
     return cards.update_card(t, d.get("before") or {}, d.get("after") or {}, d.get("quote") or d.get("reason") or "",
                              await _update_footer(ev["actor"], t["chat_id"], t), event_id, undone_by,
-                             pulled=d.get("pulled") or "", pulled_ok=d.get("pulled_ok", True))
+                             pulled=d.get("pulled") or "", pulled_ok=d.get("pulled_ok", True),
+                             moved=_moved_text(d.get("agent")))
+
+
+def _moved_text(pair) -> str:
+    """改类别后跟进的助手换了：「设备助手 → 物料助手」（没归属写 Collie 的名字）。"""
+    if not pair or len(pair) != 2:
+        return ""
+    bot = get_settings().bot_name
+    return f"{agents.name_of(pair[0]) or bot} → {agents.name_of(pair[1]) or bot}"
 
 
 async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", notify: bool = True,
@@ -377,7 +388,15 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
     else:
         changes_sql = list(changes.values())
     await db.execute(f"UPDATE tickets SET {sets}{extra}, updated_at=? WHERE id=?", [*changes_sql, tu.now(), tid])
+    old_agent = t.get("agent") or ""
+    new_agent = agents.reroute(t, changes) if "category" in changes else old_agent
+    if new_agent != old_agent:  # 改了类别，归属跟着移交；记在这次改动里，撤销时一起改回
+        await db.execute("UPDATE tickets SET agent=? WHERE id=?", (new_agent, tid))
+        detail["agent"] = [old_agent, new_agent]
     eid = await log_event(tid, actor, "update", detail)
+    if new_agent != old_agent:
+        await log_event(tid, actor, "agent", {"from": old_agent, "to": new_agent, "why": "category",
+                                              "category": changes["category"], "event": eid})
     t = await get(tid)
     pulled, pulled_ok = "", True
     if changes.get("assignee_open_id") and t["status"] != "draft":  # 新负责人不在群里就拉进来（待确认的单等确认时再拉）
@@ -388,7 +407,7 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
     await refresh(t)
     if notify and t["status"] != "draft":
         notice = cards.update_card(t, before, changes, quote or reason, await _update_footer(actor, t["chat_id"], t), eid,
-                                   pulled=pulled, pulled_ok=pulled_ok)
+                                   pulled=pulled, pulled_ok=pulled_ok, moved=_moved_text(detail.get("agent")))
         mid, chat_id = await warroom.target(t)  # 拉了抢修群就发在抢修群里
         try:
             with agents.speaking(t):
@@ -406,6 +425,8 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
         elif new_owner:
             await _say(t, f"{feishu.at(new_owner)} #{tid}「{t['title']}」现在由你负责{proxy}，"
                           f"截止 {tu.fmt(t.get('due_at'))}。")
+        if new_agent != old_agent:  # 新助手接手时说一句
+            await _agent_takeover(t, old_agent, f"类别改成了「{changes['category']}」")
     if changes.get("assignee_open_id"):
         from . import mentoring
         bg.spawn(mentoring.attach(await get(tid)), f"mentor_{tid}")
@@ -414,6 +435,60 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
         from . import consult
         bg.spawn(consult.maybe_auto(tid), f"consult_auto_{tid}")
     return eid
+
+
+async def _domain_tip(t: dict, key: str) -> str:
+    """接手的助手整理过的、同设备或同件号的在用标准做法，提一句。没有返回空串。"""
+    from .expertise import same
+    if not (t.get("equipment") or t.get("part")):
+        return ""
+    q = " ".join(str(t.get(k) or "") for k in ("title", "equipment", "part"))
+    for x in await learning.search_standards(q, await people.knowledge_chats(t["chat_id"]), 5):
+        if x.get("agent") == key and ((t.get("equipment") and same(t["equipment"], x["equipment"]))
+                                      or (t.get("part") and same(t["part"], x["part"]))):
+            return f"我这边整理过标准做法 S-{x['id']}「{x['title']}」，可以先照着看。"
+    return ""
+
+
+async def _agent_takeover(t: dict, old: str, reason: str, manual: bool = False) -> None:
+    """这张单换了跟进的助手：新助手在单下说一句接手（交回 Collie 时由 Collie 说）。
+    reason：类别改了是「类别改成了「质量」」，点名交过来的是「陈静」（谁交的）。"""
+    new = t.get("agent") or ""
+    bot = get_settings().bot_name
+    before = agents.name_of(old) or bot
+    head = f"#{t['id']}「{t['title']}」"
+    if new:
+        lead = f"{reason}交给我跟进" if manual else f"{reason}，接下来由我跟进"
+        text = f"{head}{lead}（之前是{before}）。{await _domain_tip(t, new)}"
+    else:
+        lead = f"{reason}让 {bot} 自己跟" if manual else f"{reason}，不归哪个岗位助手，之后由 {bot} 跟进"
+        text = f"{head}{lead}（之前是{before}）。"
+    await _say(t, text)
+    if new:  # 助手每天小结里说「接手了 #12」；第 24 项统计也读它
+        from . import patrol
+        title = t["title"] if len(t["title"]) <= 12 else t["title"][:11] + "…"
+        await patrol.record(new, t["chat_id"], "handoff", f"#{t['id']}", t["id"], f"#{t['id']}「{title}」")
+
+
+async def set_agent(tid: int, key: str, actor: str) -> tuple[bool, str]:
+    """点名这张单由哪个岗位助手跟（「#12 交给设备助手跟」）；key 为空交回 Collie 自己跟。
+    之后再改类别，仍按新类别重算归属。"""
+    t = await get(tid)
+    if not t or t["status"] not in ACTIVE:
+        return False, "这张单已经结束了"
+    if key and not ((a := agents.get(key)) and a["enabled"]):
+        return False, "没有这个在用的岗位助手"
+    old = t.get("agent") or ""
+    name = agents.name_of(key) or get_settings().bot_name
+    if key == old:
+        return True, f"#{tid} 本来就是{name}在跟"
+    await db.execute("UPDATE tickets SET agent=?, updated_at=? WHERE id=?", (key, tu.now(), tid))
+    await log_event(tid, actor, "agent", {"from": old, "to": key, "why": "ask"})
+    t = await get(tid)
+    await refresh(t)
+    if t["status"] != "draft":
+        await _agent_takeover(t, old, await actor_name(actor, t["chat_id"]), manual=True)
+    return True, f"#{tid} 改由{name}跟进"
 
 
 async def add_note(tid: int, text: str, actor: str = "bot", limit: int = 200, kind: str = "note",
@@ -581,7 +656,9 @@ async def _archive(tid: int) -> None:
     try:
         e = await knowledge.archive(t)
         if e:
-            footer = f"处理过程已存进经验库 E-{e['id']}，用时 {tu.duration(e.get('duration_seconds'))}"
+            who = agents.name_of(e.get("agent") or "")  # 知识署名：跟这张单的助手整理的
+            footer = (f"{who + '已把' if who else ''}处理过程{'整理' if who else '已存'}进经验库 E-{e['id']}，"
+                      f"用时 {tu.duration(e.get('duration_seconds'))}")
     except Exception:
         log.exception("#%s 存经验失败", tid)
     learning.after_archive(t, e)  # 采纳反馈、是否该起草标准做法
@@ -643,6 +720,9 @@ async def undo(event_id: int, actor: str) -> tuple[bool, str]:
     back = [x for x in d.get("collab_removed") or [] if x not in json.loads(t.get("collaborators") or "[]")]
     if back:  # 改派时从协办名单里拿掉的原负责人放回去
         before["collaborators"] = json.dumps(json.loads(t.get("collaborators") or "[]") + back)
+    moved = d.get("agent") or []
+    if len(moved) == 2 and (t.get("agent") or "") == moved[1]:  # 这次改类别换了助手：归属一起改回（之后又点名换过的不动）
+        before["agent"] = moved[0]
     if before:
         sets = ", ".join(f"{k}=?" for k in before)
         extra = ", remind_state=0" if "due_at" in before else ""
@@ -650,5 +730,7 @@ async def undo(event_id: int, actor: str) -> tuple[bool, str]:
                          [*before.values(), tu.now(), t["id"]])
     await db.execute("UPDATE ticket_events SET undone=1 WHERE id=?", (event_id,))
     await log_event(t["id"], actor, "undo", {"event": event_id})
+    if "agent" in before:
+        await log_event(t["id"], actor, "agent", {"from": moved[1], "to": moved[0], "why": "undo", "event": event_id})
     await refresh(await get(t["id"]))
     return True, "已撤销"

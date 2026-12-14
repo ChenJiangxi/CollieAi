@@ -39,9 +39,13 @@ TOOLS = [
         "due": {"type": "string", "description": "YYYY-MM-DD HH:MM"},
         "priority": {"type": "string", "enum": ["高", "中", "低"]},
         "equipment": {"type": "string"}, "part": {"type": "string"}, "process": {"type": "string"}}, ["title"]),
-    _fn("update_ticket", "改工单的截止时间、级别，或记一条进展（换负责人用 transfer_ticket）", {
+    _fn("update_ticket", "改工单的截止时间、级别、类别，换跟进的岗位助手，或记一条进展（换负责人用 transfer_ticket）。"
+        "改了类别，跟进的岗位助手会按新类别自动换；「#12 交给设备助手跟」用 agent 点名", {
         "id": {"type": "integer"}, "due": {"type": "string", "description": "YYYY-MM-DD HH:MM"},
-        "priority": {"type": "string", "enum": ["高", "中", "低"]}, "note": {"type": "string"}}, ["id"]),
+        "priority": {"type": "string", "enum": ["高", "中", "低"]},
+        "category": {"type": "string", "enum": list(tickets.CATEGORIES), "description": "工单类别，确实变了才填"},
+        "agent": {"type": "string", "description": "点名由哪个岗位助手跟进，比如「设备助手」；填「Collie」表示不归岗位助手。没说就不填"},
+        "note": {"type": "string"}}, ["id"]),
     _fn("transfer_ticket", "把一张工单转给另一个人负责（换负责人）：「#12 转给李明」「这单交给赵磊负责」「#5 以后交给孙浩」。"
         "原来有负责人的，会把这张单到现在的情况写成交接摘要 @ 新负责人。只是加人一起处理用 collaborators；"
         "请假、出差期间让别人临时代管（「我明天到周五请假，单子交给李明」）用 set_delegation，不换负责人", {
@@ -106,7 +110,7 @@ TOOLS = [
         "topic": {"type": "string", "description": "学什么，比如 540T"}}, ["mentor", "mentee", "topic"]),
     _fn("daily_report", "生成本群现在的日报", {}),
     _fn("agent_duties", "岗位助手的分工和今天的情况：每个助手管哪些巡检（规矩、复发、关键人、交付风险、库存监控、安全），"
-        "今天在本群跟进和巡检发现了什么（就是它每天小结会说的话）", {
+        "整理了多少知识（标准做法、经验），今天在本群跟进和巡检发现了什么（就是它每天小结会说的话）", {
         "agent": {"type": "string", "description": "助手名字，比如「质量助手」；不填列出全部"}}),
     _fn("stats", "统计本群最近几天的工单：新建、结案、平均处理用时、超时率、反复出现的问题", {
         "days": {"type": "integer", "description": "统计最近几天，默认 7"}}),
@@ -206,6 +210,7 @@ class Ctx:
         self.mentions = mentions  # 名字 -> open_id（这条消息里 @ 到的人，不含机器人）
         self.text = ""  # 提问原话：改单时写进「工单更新」卡片的更新依据
         self.message_id = ""  # 提问那条消息：审批卡回在它下面
+        self.agent = ""  # 答这个问题的岗位助手（空是 Collie）：查经验时它整理的排在前面、标「本领域」
         self.visible: list[str] | None = []  # 能看哪些群的工单；None 表示全部（全局管理员）
 
     async def load(self) -> "Ctx":
@@ -449,6 +454,20 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
                 changes["due_at"] = due
         if args.get("priority"):
             changes["priority"] = args["priority"]
+        if args.get("category"):
+            if args["category"] not in tickets.CATEGORIES:
+                return {"error": "类别只能是：" + "、".join(tickets.CATEGORIES)}
+            changes["category"] = args["category"]
+        want = str(args.get("agent") or "").strip()
+        agent_key = None  # None 表示没点名
+        if want:
+            if want.lower() in ("collie", get_settings().bot_name.lower()):
+                agent_key = ""
+            else:
+                hit = [a for a in agents.enabled() if a["name"] == want or want in a["name"] or a["name"] in want]
+                if len(hit) != 1:
+                    return {"error": f"没有在用的「{want}」，现在的岗位助手：" + "、".join(a["name"] for a in agents.enabled())}
+                agent_key = hit[0]["key"]
         quote = f"{await people.name_of(ctx.asker, ctx.chat_id)}：{ctx.text[:120]}" if ctx.text else ""
         held = ""
         if changes.get("due_at"):  # 截止往后推太多：转延期审批，批准后才改
@@ -457,11 +476,19 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             if held:
                 changes.pop("due_at")
         eid = await tickets.update(tid, changes, ctx.asker, notify=True, quote=quote, gate=False) if changes else None
+        moved = ""
+        if agent_key is not None:  # 点名在改类别之后：点名的为准
+            ok, moved = await tickets.set_agent(tid, agent_key, ctx.asker)
+            if not ok:
+                return {"error": moved}
         if args.get("note"):
             await tickets.add_note(tid, str(args["note"]), ctx.asker)
-        out = {"ok": True, "改动": bool(eid) or bool(args.get("note")) or bool(held)}
-        if late or held:
-            out["说明"] = "；".join(x for x in (late, held) if x)
+        out = {"ok": True, "改动": bool(eid) or bool(args.get("note")) or bool(held) or bool(moved)}
+        now_agent = agents.name_of((await tickets.get(tid) or {}).get("agent") or "")
+        if (eid and "category" in changes) or moved:
+            out["跟进的助手"] = now_agent or get_settings().bot_name
+        if late or held or moved:
+            out["说明"] = "；".join(x for x in (late, held, moved) if x)
         return out
 
     if name == "resolve_ticket":
@@ -486,17 +513,26 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         kc = await ctx.knowledge_chats()
         rows = await knowledge.search(q, 6, kc)
         stds = await learning.search_standards(q, kc, 3)
+        if ctx.agent:  # 答题的助手自己整理的排在前面
+            rows.sort(key=lambda e: e.get("agent") != ctx.agent)
+            stds.sort(key=lambda x: x.get("agent") != ctx.agent)
         e_stats = await learning.use_stats("experience", [e["id"] for e in rows])
         s_stats = await learning.use_stats("standard", [x["id"] for x in stds])
+        bot = get_settings().bot_name
+
+        def by(x: dict) -> dict:  # 知识署名：谁整理的；是答题助手自己整理的标「本领域」
+            return {"整理": agents.name_of(x.get("agent") or "") or bot,
+                    **({"本领域": True} if ctx.agent and x.get("agent") == ctx.agent else {})}
+
         return {
             "标准做法（已批准，优先参考）": [{"编号": f"S-{x['id']}", "版本": x["version"], "标题": x["title"], "适用": x["applies"],
                                        "步骤": json.loads(x["steps"] or "[]"), "确认": json.loads(x["checks"] or "[]"),
-                                       "注意": json.loads(x["cautions"] or "[]"), "采用情况": s_stats.get(x["id"], {})}
-                                      for x in stds],
+                                       "注意": json.loads(x["cautions"] or "[]"), "采用情况": s_stats.get(x["id"], {}),
+                                       **by(x)} for x in stds],
             "经验": [{"编号": f"E-{e['id']}", "来源工单": e["ticket_id"], "问题": e["title"], "现象": e["symptom"],
                       "原因": e["cause"], "处理": e["action"], "设备": e["equipment"], "件号": e["part"],
                       "用时": tu.duration(e.get("duration_seconds")), "日期": tu.fmt_model(e["created_at"])[:10],
-                      "采用情况": e_stats.get(e["id"], {})} for e in rows],
+                      "采用情况": e_stats.get(e["id"], {}), **by(e)} for e in rows],
             "文档里的相关段落（引用时说明出自哪篇）": [{"文档": d["title"], "段落": d["text"][:500]}
                                              for d in await docs.search(q, kc, 4)]}
 
@@ -657,8 +693,15 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             return {"说明": f"没有在用的「{want}」" if want else "岗位助手都停用了，巡检和小结都没有在跑"}
         chat = await people.ensure_chat(ctx.chat_id) if ctx.chat_type != "p2p" else None
         out = []
+        kc = await ctx.knowledge_chats()
         for a in rows:
             item = {"助手": a["name"], "巡检": "、".join(agents.duty_names(a)) or "没有分巡检"}
+            d = await knowledge.domain(a["key"], kc, 3)
+            item["整理的知识"] = (f"在用的标准做法 {d['standard_count']} 份"
+                             + (f"（{'、'.join('S-' + str(x['id']) for x in d['standards'])}"
+                                f"{'等' if d['standard_count'] > len(d['standards']) else ''}）" if d["standards"] else "")
+                             + (f"，草稿 {d['drafts']} 份等批准" if d["drafts"] else "")
+                             + f"，经验 {d['experiences']} 条")
             if chat:
                 item["今天在本群"] = await patrol.brief_now(a["key"], ctx.chat_id) or "今天没什么要说的"
             out.append(item)
@@ -944,6 +987,11 @@ async def handle(message: dict, mentions: dict[str, str], named: str = "") -> No
     ctx.text = (message.get("text") or "").strip()
     ctx.message_id = message.get("message_id") or ""
     agent = await _who_answers(ctx, named)
+    ctx.agent = agent["key"] if agent else ""
+    persona = agents.persona_prompt(agent)
+    if agent:  # 它这个领域整理过哪些知识（看得到的群范围内）
+        own = knowledge.domain_prompt(await knowledge.domain(agent["key"], await ctx.knowledge_chats()))
+        persona += ("\n" + own) if own else ""
     chat = await people.ensure_chat(chat_id) if chat_type != "p2p" else None
     s = people.settings_of(chat)
     members = ""
@@ -972,7 +1020,7 @@ async def handle(message: dict, mentions: dict[str, str], named: str = "") -> No
         if pending_ap:
             members += "\n本群审批中的：\n" + "\n".join(approvals.model_line(a) for a in pending_ap)
     system = prompts.ASSISTANT_SYSTEM.format(
-        bot=agent["name"] if agent else get_settings().bot_name, agent=agents.persona_prompt(agent), now=tu.now_for_model(),
+        bot=agent["name"] if agent else get_settings().bot_name, agent=persona, now=tu.now_for_model(),
         where=f"你在群「{(chat or {}).get('name') or ''}」里。" if chat_type != "p2p" else "这是私聊。",
         role=f"群说明：{s['role']}" if s.get("role") else "",
         asker=await people.name_of(asker, chat_id) if chat_type != "p2p" else "私聊对象", members=members)

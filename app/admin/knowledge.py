@@ -2,6 +2,7 @@
 
 权限和其他页一样：全局管理员看全部，群主、群负责人只看、只改自己管的群里沉淀下来的；范围外的一律 404。
 经验标「过时」以后不再推荐、问答也查不到；标准做法停用后不再优先推荐；规矩停用后不再提醒、不再带进新单。
+经验和标准做法能按整理它的岗位助手筛（agent=质量助手的 key，none 是 Collie 自己整理的）。
 """
 
 import json
@@ -11,7 +12,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from .. import db, decisions, knowledge, learning
+from .. import agents, db, decisions, knowledge, learning
+from ..config import get_settings
 from .. import timeutil as tu
 from .api import _chats, _in
 from .auth import current
@@ -81,9 +83,16 @@ def _check_kind(kind: str, state: str) -> str:
     return state if state in STATES[kind] else ""
 
 
-def knowledge_filter(kind: str, state: str, scope: str, args: list, q: str) -> tuple[str, list]:
-    """（WHERE 片段, 参数）。知识列表和导出共用，筛选结果完全一致。"""
+AGENT_KINDS = ("experiences", "standards")  # 有知识署名的（规矩没有）
+
+
+def knowledge_filter(kind: str, state: str, scope: str, args: list, q: str, agent: str = "") -> tuple[str, list]:
+    """（WHERE 片段, 参数）。知识列表和导出共用，筛选结果完全一致。
+    agent：整理它的岗位助手 key，none 是 Collie 自己整理的，空串不限（规矩没有署名，不看这个条件）。"""
     where, wargs = [scope, STATES[kind][state]], list(args)
+    if agent and kind in AGENT_KINDS:
+        where.append("agent=?")
+        wargs.append("" if agent == "none" else agent)
     q = q.strip()[:60]
     if q:
         conds = [f"{f} LIKE ? ESCAPE '\\'" for f in FIELDS[kind]]
@@ -98,8 +107,13 @@ def knowledge_filter(kind: str, state: str, scope: str, args: list, q: str) -> t
 
 
 @router.get("/api/knowledge")
+def curator(r: dict) -> str:
+    """知识署名：整理它的岗位助手名字（删掉的助手和 Collie 自己整理的都写 Collie 的名字）。"""
+    return agents.name_of(r.get("agent") or "") or get_settings().bot_name
+
+
 async def knowledge_list(kind: str = "experiences", chat: str = "", state: str = "", q: str = "", offset: int = 0,
-                         user: dict = Depends(current)) -> dict:
+                         agent: str = "", user: dict = Depends(current)) -> dict:
     state = _check_kind(kind, state)
     scope, args, chat_names = await _scope(user, chat)
 
@@ -111,7 +125,7 @@ async def knowledge_list(kind: str = "experiences", chat: str = "", state: str =
     }
     counts = {k: ((await db.fetchone(sql + scope, args)) or {}).get("n", 0) for k, sql in counts.items()}
 
-    sql_where, wargs = knowledge_filter(kind, state, scope, args, q)
+    sql_where, wargs = knowledge_filter(kind, state, scope, args, q, agent)
     total = ((await db.fetchone(f"SELECT COUNT(*) AS n FROM {kind} WHERE {sql_where}", wargs)) or {}).get("n", 0)
     offset = max(0, offset)
     order = "CASE status WHEN 'draft' THEN 0 ELSE 1 END, id DESC" if kind == "standards" else "id DESC"
@@ -130,7 +144,7 @@ async def knowledge_list(kind: str = "experiences", chat: str = "", state: str =
             "action": r["action"], "equipment": r["equipment"], "part": r["part"], "process": r["process"],
             "handler": _who(names, r["handler_open_id"]), "ticket": r["ticket_id"] or 0, "date": _date(r["created_at"]),
             "duration": tu.duration(r["duration_seconds"]) if r.get("duration_seconds") is not None else "",
-            "stats": stats.get(r["id"], {}), "outdated": bool(r["outdated_at"]),
+            "stats": stats.get(r["id"], {}), "outdated": bool(r["outdated_at"]), "curator": curator(r),
             "outdated_note": _end_note(r["outdated_at"], r["outdated_by"], r["outdated_reason"], names, "标为过时"),
         } for r in rows]
     elif kind == "standards":
@@ -146,7 +160,7 @@ async def knowledge_list(kind: str = "experiences", chat: str = "", state: str =
             "equipment": r["equipment"], "part": r["part"], "supersedes": r["supersedes"] or 0,
             "reason": r["reason"], "newer": newer.get(r["id"], 0),
             "approved": _date(r["approved_at"]), "approver": _who(names, r["approved_by"]) if r["status"] != "draft" else "",
-            "stats": stats.get(r["id"], {}),
+            "stats": stats.get(r["id"], {}), "curator": curator(r),
             "retired_note": _end_note(r["retired_at"], r["retired_by"], r["retired_reason"], names, "停用"),
         } for r in rows]
     else:
@@ -165,7 +179,8 @@ async def knowledge_list(kind: str = "experiences", chat: str = "", state: str =
 
     return {
         "user": _me(user), "kind": kind, "state": state, "total": total, "offset": offset, "page_size": PAGE_SIZE,
-        "items": items, "counts": counts,
+        "items": items, "counts": counts, "bot": get_settings().bot_name,
+        "agents": [{"key": a["key"], "name": a["name"], "enabled": a["enabled"]} for a in agents.all_agents()],
         "chats": [{"chat_id": c["chat_id"], "name": c["name"], "external": bool(c.get("external"))}
                   for c in await _chats(user)],
     }

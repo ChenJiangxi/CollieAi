@@ -1,5 +1,5 @@
 """看板的岗位助手页：每个助手管哪些事（类别、关键字、设备、件号）、管哪几项巡检、岗位说明、用哪个飞书应用发言，
-能改、能停用；还能看到它最近说过的话（巡检提醒和每天小结，只列看板范围里的群）。
+能改、能停用；还能看到它最近说过的话（巡检提醒和每天小结）和它整理的知识（经验、标准做法），都只算看板范围里的群。
 
 岗位助手是全厂通用的：谁能打开看板谁就能看，改动只给全局管理员。
 飞书应用只显示环境变量名和有没有配上，不显示值。
@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from .. import agents, db
+from .. import agents, db, knowledge, tickets
 from .. import timeutil as tu
 from ..config import get_settings
 from .api import _chats, _in
@@ -20,7 +20,7 @@ from .pages import _me, _page
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin")
-CATEGORIES = ["质量", "设备", "物料", "安全", "工艺", "计划", "其他"]  # 群聊识别给工单定的类别，外加计划
+CATEGORIES = list(tickets.CATEGORIES)  # 群聊识别给工单定的类别，外加计划
 APP_STATES = {"none": "用主机器人发言，卡片标题前加助手名字", "missing": "用主机器人发言，卡片标题前加助手名字",
               "partial": "App ID 和 App Secret 只配了一个，先用主机器人发言", "ready": "用自己的机器人发言"}
 
@@ -70,11 +70,27 @@ async def _recent(user: dict) -> dict[str, list[dict]]:
     return out
 
 
+async def _knowledge(user: dict) -> dict[str, dict]:
+    """各助手整理的知识（知识署名）：在用的标准做法、草稿、经验条数和最近几条。全局管理员不限群。"""
+    ids = None if user["chats"] is None else [c["chat_id"] for c in await _chats(user)]
+    out = {}
+    for a in agents.all_agents():
+        d = await knowledge.domain(a["key"], ids, 5)
+        out[a["key"]] = {
+            "standards": [{"id": x["id"], "title": x["title"], "version": x["version"] or 1} for x in d["standards"]],
+            "standard_count": d["standard_count"], "drafts": d["drafts"], "experiences": d["experiences"],
+            "recent": [{"id": x["id"], "title": x["title"], "ticket": x["ticket_id"] or 0,
+                        "what": " · ".join(v for v in (x["equipment"], x["part"]) if v)} for x in d["recent"]]}
+    return out
+
+
 KINDS = {"brief": "每天小结", "breach": "规矩", "recurrence": "复发", "key_person": "关键人", "delivery": "交付风险",
-         "watch": "风险监控", "safety_draft": "安全", "safety_stale": "安全", "consult": "会商"}
+         "watch": "风险监控", "safety_draft": "安全", "safety_stale": "安全", "consult": "会商",
+         "standard": "标准做法", "handoff": "接手"}
 
 
-def _view(a: dict, counts: dict[str, int], recent: dict[str, list[dict]] | None = None) -> dict:
+def _view(a: dict, counts: dict[str, int], recent: dict[str, list[dict]] | None = None,
+          known: dict[str, dict] | None = None) -> dict:
     d = a.get("domains") or {}
     default = agents.builtin_default(a["key"])
     state = agents.app_state(a)
@@ -82,6 +98,7 @@ def _view(a: dict, counts: dict[str, int], recent: dict[str, list[dict]] | None 
         "key": a["key"], "name": a["name"], "role": a.get("role") or "", "enabled": a["enabled"],
         "builtin": a["builtin"], "persona": a.get("persona") or "", "tools": a.get("tools") or [],
         "duties": a.get("duties") or [], "recent": (recent or {}).get(a["key"], []),
+        "knowledge": (known or {}).get(a["key"]),
         "categories": d.get("categories") or [], "keywords": d.get("keywords") or [],
         "equipment": d.get("equipment") or [], "parts": d.get("parts") or [],
         "app_id_env": a.get("app_id_env") or "", "app_secret_env": a.get("app_secret_env") or "",
@@ -101,12 +118,13 @@ def _view(a: dict, counts: dict[str, int], recent: dict[str, list[dict]] | None 
 async def list_agents(user: dict = Depends(current)):
     counts = await _open_counts(user)
     recent = await _recent(user)
+    known = await _knowledge(user)
     s = get_settings()
     return {"user": _me(user), "can_edit": user["role"] == "admin", "bot": s.bot_name,
             "categories": CATEGORIES, "collie_open": counts.get("", 0),
             "duties": [{"key": k, "name": n, "desc": d} for k, (n, d) in agents.DUTIES.items()],
             "brief_time": s.agent_brief_time,
-            "agents": [_view(a, counts, recent) for a in agents.all_agents()]}
+            "agents": [_view(a, counts, recent, known) for a in agents.all_agents()]}
 
 
 @router.get("/api/agents/route")
