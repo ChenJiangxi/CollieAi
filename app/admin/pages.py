@@ -109,10 +109,12 @@ async def ticket_filter(user: dict, chat: str, status: str, assignee: str, q: st
             args_q.append(int(m[1]))
         hit = await db.fetchall(f"SELECT DISTINCT open_id FROM members WHERE name LIKE ? ESCAPE '\\' "
                                 f"AND chat_id IN ({_in(ids)})", [_like(q), *ids])
-        if hit:  # 人名：负责人或提出人
+        if hit:  # 人名：负责人、提出人或协办人
             people_ids = [r["open_id"] for r in hit]
             conds.append(f"assignee_open_id IN ({_in(people_ids)}) OR reporter_open_id IN ({_in(people_ids)})")
             args_q += people_ids * 2
+            conds += ["collaborators LIKE ?"] * len(people_ids)
+            args_q += [f'%"{x}"%' for x in people_ids]
         where.append("(" + " OR ".join(conds) + ")")
         args += args_q
     return " AND ".join(where), args, chats
@@ -393,11 +395,13 @@ async def chat_settings(chat_id: str, user: dict = Depends(current)) -> dict:
                                           "war_room", "auto_dispatch")},
                      "meetings": minutes.keywords(c),
                      "signoff_rules": signoff.rules_of(c),
+                     "approval_chains": approvals.chains_of(c),
                      "roles": chat_roles},
         "members": members,
         "global_roles": {r: [await people.name_of(x) for x in ids] for r, ids in (await roles.in_chat(roles.GLOBAL)).items()},
         **_role_names(),
-        "defaults": {"report_time": get_settings().daily_report_time, "knowledge_scope": "private" if external else "shared"},
+        "defaults": {"report_time": get_settings().daily_report_time, "knowledge_scope": "private" if external else "shared",
+                     "approval_chains": approvals.DEFAULT_CHAINS, "snooze_hours": get_settings().approval_snooze_hours},
         "can_share": not external or user["role"] == "admin",
     }
 
@@ -434,6 +438,7 @@ class ChatSettings(BaseModel):
     auto_dispatch: str | None = None
     meetings: list[str] | None = None  # 会议标题关键字的完整名单
     signoff_rules: list[dict] | None = None  # 会签规则的完整名单
+    approval_chains: dict[str, list[str]] | None = None  # 审批链的完整名单（类型 -> 逐级角色），没出现的类型算去掉
 
 
 @router.put("/api/chats/{chat_id}")
@@ -495,6 +500,11 @@ async def save_chat_settings(chat_id: str, body: ChatSettings, user: dict = Depe
         if rules is None:
             raise HTTPException(400, err)
         changes["signoff_rules"] = rules
+    if body.approval_chains is not None:
+        chains, err = approvals.clean_chains(body.approval_chains)
+        if chains is None:
+            raise HTTPException(400, err)
+        changes["approval_chains"] = chains
     changes = {k: v for k, v in changes.items() if v != old.get(k)}
     if changes:
         await people.update_settings(chat_id, changes)

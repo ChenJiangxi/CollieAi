@@ -34,6 +34,7 @@
   .rule { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px; }
   .rule .w { font-size: 13px; color: var(--ink-3); }
   .rule .grow { flex: 1; }
+  .rule .kname { font-size: 13px; font-weight: 600; min-width: 3em; }
   .groups .sep { height: 1px; background: var(--line-2); margin: 6px 4px; }
   .inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .save { display: flex; gap: 12px; align-items: center; padding-top: 14px; border-top: 1px solid var(--line-2); }
@@ -47,7 +48,7 @@
 <header>
   <div class="bar">
     <b>管理者看板</b>
-    <nav class="tabs" aria-label="看板页面"><a href="/admin">总览</a><a href="/admin/tickets">工单</a><a href="/admin/knowledge">知识</a><a href="/admin/chats" aria-current="page">群设置</a></nav>
+    <nav class="tabs" aria-label="看板页面"><a href="/admin">总览</a><a href="/admin/tickets">工单</a><a href="/admin/collab">协作</a><a href="/admin/knowledge">知识</a><a href="/admin/chats" aria-current="page">群设置</a></nav>
     <span class="grow"></span>
     <span class="who" id="who"></span>
   </div>
@@ -166,6 +167,31 @@ function signoffBlock() {
     ${unset.length ? `；<b>${esc(unset.join("、"))}</b> 本群和全厂都没设，由群负责人代签` : ""}</div>`;
 }
 
+function approvalBlock() {
+  const chains = draft.approval_chains || {};
+  const kinds = Object.keys(chains);
+  const known = [...new Set([...cur.builtin_roles, ...Object.keys(draft.roles), ...Object.keys(cur.global_roles || {}), REPORTER])];
+  const rows = kinds.map((kind, i) => {
+    const rs = chains[kind], rest = known.filter((x) => !rs.includes(x));
+    return `<div class="rule"><span class="kname">${esc(kind)}</span>
+      ${rs.map((x, j) => `${j ? '<span class="w">→</span>' : ""}<span class="pick">${esc(x)}<button data-ap-rdel="${i}" data-role="${esc(x)}" aria-label="「${esc(kind)}」去掉 ${esc(x)}">×</button></span>`).join("")
+        || '<span class="w">还没设谁批，保存时不留这一类</span>'}
+      <select data-ap-radd="${i}" aria-label="「${esc(kind)}」添加下一级审批角色"><option value="">${rs.length ? "加一级…" : "添加角色…"}</option>${rest.map((x) => `<option>${esc(x)}</option>`).join("")}</select>
+      <span class="grow"></span><button type="button" class="btn" data-ap-del="${i}" aria-label="删除「${esc(kind)}」">删除</button></div>`;
+  }).join("");
+  const isDefault = JSON.stringify(chains) === JSON.stringify(cur.defaults.approval_chains);
+  const unset = [...new Set(Object.values(chains).flat())].filter((x) => x !== REPORTER && !(draft.roles[x] || []).length && !((cur.global_roles || {})[x] || []).length);
+  const hint = kinds.length
+    ? `按顺序逐级审批，一级同意才轮到下一级，有人驳回就结束；没列的类型按「其他」${kinds.includes("其他") ? "" : "，「其他」也没设由群负责人批"}`
+      + (kinds.includes("延期") ? `。「延期」指截止往后推超过 ${esc(cur.defaults.snooze_hours)} 小时` : "。没设「延期」时改截止不用审批")
+    : "没设审批：改截止不用审批，其他申请都由群负责人批";
+  return `<div class="rules">${rows || '<span class="none">没设审批链</span>'}
+    <div class="inline"><input type="text" id="ap-new" maxlength="8" placeholder="审批类型，比如 返工" aria-label="新的审批类型">
+      <button type="button" class="btn" id="ap-add">添加类型</button>
+      ${isDefault ? "" : '<button type="button" class="btn" id="ap-reset">恢复默认</button>'}</div></div>
+    <div class="hint">${hint}${unset.length ? `；<b>${esc(unset.join("、"))}</b> 本群和全厂都没设，由群负责人代批` : ""}</div>`;
+}
+
 function renderGlobal() {
   $("#form").innerHTML = `<h2>全厂通用的角色</h2>
     <div class="owner">所有群都算。群里自己设了同一个角色时，找人先找本群的；${esc(cur.manager_roles.join("、"))}在所有群都有管理权限</div>
@@ -191,6 +217,7 @@ function render() {
   html.push(`<div class="field"><label for="role">群是做什么的</label><div><textarea id="role" maxlength="300" placeholder="比如：冲压 B 线夜班，设备故障和质量问题在这里协同">${esc(s.role)}</textarea></div></div>`);
   html.push(`<div class="field"><div class="label">角色</div>${rolesBlock()}</div>`);
   html.push(`<div class="field"><div class="label">会签</div><div>${signoffBlock()}</div></div>`);
+  html.push(`<div class="field"><div class="label">审批</div><div>${approvalBlock()}</div></div>`);
   html.push(`<div class="field"><div class="label">自动建单</div><div>${seg("level", LEVELS, level)}</div></div>`);
   html.push(`<div class="field"><div class="label">经验共享</div><div>${seg("scope", [["", `按群类型（${df.knowledge_scope === "shared" ? "互通" : "只用本群"}）`], ["shared", "和其他内部群互通"], ["private", "只用本群"]],
       s.knowledge_scope, cur.can_share ? {} : { shared: "外部群改成互通要全局管理员来改" })}
@@ -236,6 +263,31 @@ function bindRoles() {
   $("#role-pick").onchange = (e) => addRole(e.target.value);
   $("#role-add").onclick = () => { const v = $("#role-custom").value; if (v.trim()) addRole(v); else $("#role-custom").focus(); };
   $("#role-custom").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); $("#role-add").click(); } };
+}
+
+function bindApprovals() {
+  const chains = () => (draft.approval_chains = draft.approval_chains || {});
+  const kindAt = (i) => Object.keys(chains())[+i];
+  const focus = (sel) => document.querySelector(sel)?.focus();
+  const addKind = () => {
+    const v = $("#ap-new").value.replace(/\s+/g, "").replace(/^(申请|要求|请求)/, "").replace(/(申请|审批)$/, "");
+    if (!v) { $("#ap-new").focus(); return; }
+    if (!(v in chains())) chains()[v] = [];
+    render(); focus(`[data-ap-radd="${Object.keys(chains()).indexOf(v)}"]`);
+  };
+  $("#ap-add").onclick = addKind;
+  $("#ap-new").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); addKind(); } };
+  if ($("#ap-reset")) $("#ap-reset").onclick = () => { draft.approval_chains = structuredClone(cur.defaults.approval_chains); render(); focus("#ap-new"); };
+  document.querySelectorAll("[data-ap-del]").forEach((b) => b.onclick = () => { delete chains()[kindAt(b.dataset.apDel)]; render(); focus("#ap-new"); });
+  document.querySelectorAll("[data-ap-radd]").forEach((sel) => sel.onchange = () => {
+    if (sel.value) chains()[kindAt(sel.dataset.apRadd)].push(sel.value);
+    render(); focus(`[data-ap-radd="${sel.dataset.apRadd}"]`);
+  });
+  document.querySelectorAll("[data-ap-rdel]").forEach((b) => b.onclick = () => {
+    const k = kindAt(b.dataset.apRdel);
+    chains()[k] = chains()[k].filter((x) => x !== b.dataset.role);
+    render(); focus(`[data-ap-radd="${b.dataset.apRdel}"]`);
+  });
 }
 
 function bindSave() {
@@ -296,6 +348,7 @@ function bind() {
     render(); focusSr(`[data-sr-radd="${b.dataset.srRdel}"]`);
   });
   $("#mt-new").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); addMt(); } };
+  bindApprovals();
   bindSave();
 }
 

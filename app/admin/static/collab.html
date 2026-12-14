@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>协作 · 管理者看板 · Collie</title>
+<link rel="stylesheet" href="/admin/assets/base.css">
+<style>
+  a.go { text-decoration: none; }
+  a.go:hover { text-decoration: underline; }
+  .s { font-size: 12px; color: var(--ink-3); }
+  .nowrap { white-space: nowrap; }
+  .code { color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .steps { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 4px; font-size: 12px; color: var(--ink-3); }
+  .step { border: 1px solid var(--line); border-radius: 10px; padding: 0 7px; line-height: 18px; color: var(--ink-2); white-space: nowrap; }
+  .step.done { background: #e8f5e9; border-color: #e8f5e9; color: var(--green); }
+  .step.now { border-color: var(--ink); color: var(--ink); font-weight: 600; }
+  .wait { display: grid; gap: 2px; }
+  .wait .role { color: var(--ink-2); }
+  .stand { color: #a35a00; }
+  td.late, .late { color: var(--red); }
+  .zero { color: var(--ink-3); }
+  .away { background: #fff1e0; color: #a35a00; }
+  .acting { background: #e8f0fe; color: #1f5fcc; }
+  .toggle { border: 0; background: none; padding: 0; text-align: left; font-weight: 600; }
+  .toggle::before { content: "▸"; display: inline-block; width: 14px; color: var(--ink-3); font-weight: 400; transition: transform .15s; }
+  .toggle[aria-expanded="true"]::before { transform: rotate(90deg); }
+  tr.more td { background: var(--bg); padding: 8px 12px; }
+  .todo { display: grid; grid-template-columns: 40px 64px 1fr auto; gap: 4px 10px; font-size: 13px; align-items: baseline; }
+  .todo .k { font-size: 12px; color: var(--ink-3); }
+  .todo .n { font-size: 12px; color: var(--ink-3); text-align: right; }
+  .todo .n.late { color: var(--red); }
+  .tl { overflow-wrap: anywhere; }
+  .cut { margin-top: 4px; }
+  .msg.ok { color: var(--green); }
+  .msg:empty { display: none; }
+  @media (max-width: 760px) {
+    .hide-sm { display: none; }
+    .todo { grid-template-columns: 40px 1fr; }
+    .todo .code, .todo .n { grid-column: 2; text-align: left; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <b>管理者看板</b>
+    <nav class="tabs" aria-label="看板页面"><a href="/admin">总览</a><a href="/admin/tickets">工单</a><a href="/admin/collab" aria-current="page">协作</a><a href="/admin/knowledge">知识</a><a href="/admin/chats">群设置</a></nav>
+    <span class="grow"></span>
+    <select id="f-chat" aria-label="群"><option value="">全部群</option></select>
+    <span class="who" id="who"></span>
+  </div>
+</header>
+<main id="main" aria-live="polite"><div class="empty">加载中……</div></main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const params = new URLSearchParams(location.search);
+let chat = params.get("chat") || "", filled = false;
+const open = new Set();  // 展开了的人
+
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  if (r.status === 401) { location.href = "/admin/login"; throw new Error("没登录"); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || "加载失败");
+  return data;
+}
+
+const ticket = (t) => t ? `<a class="go" href="/admin/tickets?id=${t.id}">#${t.id}「${esc(t.title)}」</a>` : "";
+const count = (n, unit) => `<small>${n ? `${n} ${unit}` : ""}</small>`;
+
+async function load() {
+  history.replaceState(null, "", "/admin/collab" + (chat ? "?chat=" + encodeURIComponent(chat) : ""));
+  let d;
+  try { d = await api(`/admin/api/collab?chat=${encodeURIComponent(chat)}`); }
+  catch (e) { $("#main").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  $("#who").innerHTML = `${esc(d.user.name)} · ${d.user.role === "admin" ? "全局管理员" : "群负责人"}<a href="/admin/logout">退出</a>`;
+  if (!filled) {
+    $("#f-chat").insertAdjacentHTML("beforeend", d.chats.map((c) => `<option value="${esc(c.chat_id)}">${esc(c.name)}</option>`).join(""));
+    $("#f-chat").value = chat; filled = true;
+  }
+  $("#main").innerHTML = [approvalsBlock(d), signoffBlock(d), delegationsBlock(d), peopleBlock(d)].join("");
+  bind();
+}
+
+function approvalsBlock(d) {
+  const rows = d.approvals.map((a) => `<tr>
+    <td class="code">${esc(a.code)}</td>
+    <td><b>${esc(a.kind)}</b>：${esc(a.title)}${a.detail ? `<div class="s">${esc(a.detail)}</div>` : ""}
+      ${a.ticket ? `<div class="s">关联 ${ticket(a.ticket)}</div>` : ""}
+      <div class="steps">${a.steps.map((x, i) => `${i ? "→" : ""}<span class="step ${x.state === "approved" ? "done" : i + 1 === a.step ? "now" : ""}"
+        title="${esc(x.by ? x.by + (x.comment ? "：" + x.comment : "") : "")}">${esc(x.role)}${x.state === "approved" ? " ✓" : ""}</span>`).join("")}</div></td>
+    <td class="hide-sm">${esc(a.chat)}</td>
+    <td class="nowrap hide-sm">${esc(a.requester)}</td>
+    <td><div class="wait"><span class="role">${esc(a.role)}（第 ${a.step}/${a.steps_total} 级）</span>
+      <span>${esc(a.waiting.join("、") || "没人")}</span>${a.stand_in ? `<span class="s stand">没人担任${esc(a.role)}，群负责人代批</span>` : ""}</div></td>
+    <td class="n nowrap ${a.slow ? "late" : ""}" title="${esc(a.since)} 起">${esc(a.waited)}</td></tr>`).join("");
+  return `<section aria-labelledby="h-ap"><h2 id="h-ap">待审批 ${count(d.approvals.length, "条")}</h2>
+    ${rows ? `<table><tr><th>编号</th><th>事项</th><th class="hide-sm">群</th><th class="hide-sm">发起人</th><th>等谁批</th><th class="n">已等</th></tr>${rows}</table>`
+      : '<div class="empty">没有在等审批的事。</div>'}</section>`;
+}
+
+function signoffBlock(d) {
+  const rows = d.signoffs.map((x) => {
+    const done = x.steps.filter((s) => s.signed), todo = x.steps.filter((s) => !s.signed);
+    return `<tr>
+      <td>${ticket(x.ticket)}${x.priority === "高" ? '<span class="tag hi">高</span>' : ""}<div class="s">${esc([x.category, "负责人 " + x.assignee].filter(Boolean).join(" · "))}</div></td>
+      <td class="hide-sm">${esc(x.chat)}</td>
+      <td>${done.map((s) => `<div title="${esc(s.at)}">${esc(s.role)} <span class="s">${esc(s.by)}${s.comment ? "：" + esc(s.comment) : ""}</span></div>`).join("") || '<span class="zero">还没人签</span>'}</td>
+      <td><div class="wait">${todo.map((s) => `<span><span class="role">${esc(s.role)}</span> ${esc(s.waiting.join("、") || "没人")}${s.stand_in ? ' <span class="s stand">（代签）</span>' : ""}</span>`).join("")}</div></td>
+      <td class="n nowrap ${x.slow ? "late" : ""}" title="${esc(x.since)} 处理完">${esc(x.waited)}</td></tr>`;
+  }).join("");
+  return `<section aria-labelledby="h-so"><h2 id="h-so">待会签 ${count(d.signoffs.length, "张")}</h2>
+    ${rows ? `<table><tr><th>工单</th><th class="hide-sm">群</th><th>已签</th><th>还差</th><th class="n">处理完</th></tr>${rows}</table>`
+      : '<div class="empty">没有在等会签的单。</div>'}</section>`;
+}
+
+function delegationsBlock(d) {
+  const rows = d.delegations.map((x) => {
+    const tks = [...x.tickets.map((t) => ticket(t)), ...x.collab.map((t) => ticket(t) + '<span class="s">（协办）</span>')];
+    return `<tr>
+      <td class="nowrap"><b>${esc(x.who)}</b>${x.on ? "" : '<span class="tag">未开始</span>'}${x.reason ? `<div class="s">${esc(x.reason)}</div>` : ""}</td>
+      <td class="nowrap">${esc(x.delegate)}</td>
+      <td class="nowrap" title="${esc(x.start)} 到 ${esc(x.end)}">${esc(x.span)}</td>
+      <td class="hide-sm">${esc(x.scope)}<div class="s">${x.by === "本人" ? "本人设的" : esc(x.by) + " 设的"}</div></td>
+      <td>${tks.length ? tks.map((t) => `<div>${t}</div>`).join("") : '<span class="zero">名下没有在办的单</span>'}
+        ${x.on && x.acts ? `<div class="s">代理人已经在这些单上操作 ${x.acts} 次</div>` : ""}</td>
+      <td class="n">${x.can_cancel ? `<button class="btn" data-cancel="${x.id}" data-who="${esc(x.who)}">取消</button>` : ""}</td></tr>`;
+  }).join("");
+  return `<section aria-labelledby="h-dg"><h2 id="h-dg">代理中 ${count(d.delegations.length, "条")}</h2>
+    ${rows ? `<table><tr><th>请假的人</th><th>代理人</th><th>时间</th><th class="hide-sm">范围</th><th>名下在办</th><th></th></tr>${rows}</table>`
+      : '<div class="empty">没有人请假。群里 @Collie「我明天到周五请假，单子交给李明」就能设代理。</div>'}
+    <div class="msg s" id="dg-msg" role="status"></div></section>`;
+}
+
+const num = (n, late) => n ? `<span class="${late ? "late" : ""}">${n}</span>` : '<span class="zero">0</span>';
+
+function peopleBlock(d) {
+  const rows = d.people.map((p) => {
+    const parts = [["审批", p.approve], ["会签", p.sign], ["验收", p.accept]].filter(([, n]) => n).map(([k, n]) => `${k} ${n}`);
+    const expanded = open.has(p.open_id);
+    const tags = (p.away ? `<span class="tag away">请假，${esc(p.away)}代理</span>` : "") + (p.acting ? `<span class="tag acting">代 ${esc(p.acting)}</span>` : "");
+    const more = `<tr class="more" id="more-${esc(p.open_id)}" ${expanded ? "" : "hidden"}><td colspan="5"><div class="todo">
+      ${p.items.map((x) => `<span class="k">${esc(x.kind)}</span>
+        <span class="code">${x.code ? esc(x.code) : "#" + x.id}</span>
+        <span class="tl">${x.id ? `<a class="go" href="/admin/tickets?id=${x.id}">${esc(x.title)}</a>` : esc(x.title)} <span class="s hide-sm">${esc(x.chat)}</span></span>
+        <span class="n ${x.late ? "late" : ""}">${esc(x.note)}</span>`).join("")}</div>
+      ${p.more ? `<div class="s cut">还有 ${p.more} 条没列出</div>` : ""}</td></tr>`;
+    return `<tr>
+      <td><button class="toggle" data-person="${esc(p.open_id)}" aria-expanded="${expanded}" aria-controls="more-${esc(p.open_id)}">${esc(p.name)}</button>${tags}</td>
+      <td class="n">${num(p.own)}${p.overdue ? `<div class="s late">${p.overdue} 张超时</div>` : ""}</td>
+      <td class="n">${num(p.collab)}</td>
+      <td class="n">${num(p.decide, false)}${parts.length ? `<div class="s">${esc(parts.join(" · "))}</div>` : ""}</td>
+      <td class="n hide-sm">${num(p.late, true)}</td></tr>${more}`;
+  }).join("");
+  return `<section aria-labelledby="h-pp"><h2 id="h-pp">每个人手上的活 <small>点名字看明细</small></h2>
+    ${rows ? `<table><tr><th>人</th><th class="n">负责在办</th><th class="n">协办</th><th class="n">等他拍板</th><th class="n hide-sm" title="已超时，或者等了超过 ${esc(d.slow)}">超时或久等</th></tr>${rows}</table>`
+      : '<div class="empty">现在没有在办的单。</div>'}</section>`;
+}
+
+function bind() {
+  document.querySelectorAll("[data-person]").forEach((b) => b.onclick = () => {
+    const id = b.dataset.person, row = document.getElementById("more-" + id);
+    const on = row.hidden;
+    row.hidden = !on; b.setAttribute("aria-expanded", on);
+    on ? open.add(id) : open.delete(id);
+  });
+  document.querySelectorAll("[data-cancel]").forEach((b) => b.onclick = async () => {
+    if (!confirm(`取消${b.dataset.who}的代理？他的单子交回本人，提醒和审批不再找代理人，两边都会收到私信。`)) return;
+    b.disabled = true;
+    try {
+      const r = await api(`/admin/api/delegations/${b.dataset.cancel}/cancel`, { method: "POST" });
+      await load();
+      $("#dg-msg").textContent = r.message; $("#dg-msg").classList.add("ok");
+    } catch (e) { b.disabled = false; $("#dg-msg").textContent = e.message; $("#dg-msg").className = "msg s bad"; }
+  });
+}
+
+$("#f-chat").onchange = (e) => { chat = e.target.value; load(); };
+load();
+</script>
+</body>
+</html>

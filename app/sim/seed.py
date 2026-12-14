@@ -386,3 +386,80 @@ async def run() -> None:
     # 一篇点检规范（演示「文档接入」，真实环境是群里分享飞书文档链接后自动读）
     from .. import docs
     await docs.save(STAMPING, "sim-doc-1", "docx", "", "冲压车间模具与设备点检规范", DOC_TEXT, "ou_sim_zhang")
+    await _seed_collab(now)
+
+
+def _j(x) -> str:
+    return json.dumps(x, ensure_ascii=False)
+
+
+async def _event(tid: int, actor: str, kind: str, detail: dict, at: int) -> None:
+    await db.execute("INSERT INTO ticket_events(ticket_id, actor, kind, detail, created_at) VALUES(?,?,?,?,?)",
+                     (tid, actor, kind, _j(detail), at))
+
+
+async def _seed_collab(now: int) -> None:
+    """看板「协作」页的演示数据：一张等班长会签的单、两条走到一半的审批、何振华请假交给张建国、一张带协办人的单。
+    都是写好的历史，不发卡片、不触发提醒（会签单 remind_state=4，审批步骤 reminded=true，代理 started=1）。"""
+    h = 3600
+    # 冲压：R 角开裂复发，处理完了，质量王强签了，等班长张建国签
+    crack = await db.execute(
+        "INSERT INTO tickets(chat_id, status, source, title, detail, priority, category, equipment, part, process,"
+        " assignee_open_id, reporter_open_id, due_at, result, cause, created_at, confirmed_at, resolved_at, updated_at,"
+        " remind_state, signoff) VALUES(?, 'resolved', 'chat', '左门内板 R 角开裂复发', '夜班首件 R 角细裂纹，已隔离 20 件',"
+        " '高', '质量', '冲压 B 线', '左门内板', '拉延', 'ou_sim_li', 'ou_sim_wang', ?, ?, ?, ?, ?, ?, ?, 4, ?)",
+        (STAMPING, now - 6 * h, "模具间隙重新调到 +0.05 mm，R 角抛光，首件复检合格", "模具间隙磨损变小",
+         now - 9 * h, now - 9 * h + 300, now - 5 * h, now - 3 * h,
+         _j([{"role": "质量", "who": ["ou_sim_wang"], "status": "signed", "by": "ou_sim_wang", "at": now - 3 * h,
+              "comment": "首件复检合格"},
+             {"role": "班长", "who": ["ou_sim_zhang"], "status": "pending", "by": "", "at": 0, "comment": ""}])))
+    await _event(crack, "ou_sim_wang", "create", {"source": "chat"}, now - 9 * h)
+    await _event(crack, "ou_sim_li", "resolve", {"result": "模具间隙重新调到 +0.05 mm，R 角抛光，首件复检合格",
+                                                  "cause": "模具间隙磨损变小"}, now - 5 * h)
+    await _event(crack, "bot", "signoff", {"roles": ["质量", "班长"], "who": {"质量": ["ou_sim_wang"], "班长": ["ou_sim_zhang"]},
+                                           "round": 1}, now - 5 * h)
+    await _event(crack, "ou_sim_wang", "sign", {"roles": ["质量"], "ok": True, "comment": "首件复检合格"}, now - 3 * h)
+    # 冲压：开裂件报废，质量同意了，等主管何振华（他请假，张建国代批）
+    scrap = await db.execute(
+        "INSERT INTO approvals(chat_id, ticket_id, kind, title, detail, requester, steps, status, source, post_chat,"
+        " created_at) VALUES(?,?,?,?,?,?,?, 'pending', 'chat', ?, ?)",
+        (STAMPING, crack, "报废", "左门内板开裂件 20 件报废", "R 角开裂，返修不了", "ou_sim_li",
+         _j([{"role": "质量", "who": ["ou_sim_wang"], "status": "approved", "by": "ou_sim_wang", "at": now - 5 * h,
+              "comment": "确认开裂，不能返修", "since": now - 8 * h, "reminded": True},
+             {"role": "主管", "who": ["ou_sim_zhang"], "proxy": {"ou_sim_zhang": ["ou_sim_he"]}, "status": "pending",
+              "by": "", "at": 0, "comment": "", "since": now - 5 * h, "reminded": True}]),
+         STAMPING, now - 8 * h))
+    for actor, detail, at in (("ou_sim_li", {"action": "request", "chain": ["质量", "主管"]}, now - 8 * h),
+                              ("ou_sim_wang", {"action": "step", "role": "质量", "ok": True, "comment": "确认开裂，不能返修"},
+                               now - 5 * h)):
+        await _event(crack, actor, "approval", {"approval": scrap, "kind": "报废", "title": "左门内板开裂件 20 件报废",
+                                                **detail}, at)
+    # 何振华去供应商现场，冲压群的事交给张建国（只管冲压群）
+    day = tu.day_start(now)
+    await db.execute(
+        "INSERT INTO delegations(open_id, delegate, chat_id, start_at, end_at, reason, created_by, created_in, created_at,"
+        " started) VALUES('ou_sim_he', 'ou_sim_zhang', ?, ?, ?, '去供应商现场', 'ou_sim_he', ?, ?, 1)",
+        (STAMPING, day - 86400, day + 3 * 86400, STAMPING, day - 86400 - h))
+    # 总装：M8 螺母来料问题，孙浩负责，王强、陈静协办；加急采购主管同意了，等厂长（没人担任，群主陈静代批）
+    nut = await db.execute(
+        "INSERT INTO tickets(chat_id, status, source, title, detail, priority, category, part, process, assignee_open_id,"
+        " reporter_open_id, collaborators, due_at, created_at, confirmed_at, updated_at, remind_state)"
+        " VALUES(?, 'open', 'chat', 'M8 螺母来料扭矩衰减', '新批次 M8 螺母拧紧后扭矩衰减，这批料已停用', '高', '物料', 'M8 螺母', '拧紧',"
+        " 'ou_sim_sun', 'ou_sim_zhou', ?, ?, ?, ?, ?, 0)",
+        (ASSEMBLY, _j(["ou_sim_wang", "ou_sim_chen"]), now + 6 * h, now - 3 * h, now - 3 * h + 120, now - 2 * h))
+    await _event(nut, "ou_sim_zhou", "create", {"source": "chat"}, now - 3 * h)
+    await _event(nut, "ou_sim_chen", "collab", {"add": ["ou_sim_wang", "ou_sim_chen"],
+                                                "quote": "王强一起看下来料，我这边调排产"}, now - 3 * h + 600)
+    buy = await db.execute(
+        "INSERT INTO approvals(chat_id, ticket_id, kind, title, detail, requester, steps, status, source, post_chat,"
+        " created_at) VALUES(?,?,?,?,?,?,?, 'pending', 'ask', ?, ?)",
+        (ASSEMBLY, nut, "采购", "加急采购 M8 螺母 5000 件", "换另一家供应商，空运，明早到", "ou_sim_sun",
+         _j([{"role": "主管", "who": ["ou_sim_he"], "status": "approved", "by": "ou_sim_he", "at": now - h,
+              "comment": "同意，先走加急", "since": now - 2 * h, "reminded": False},
+             {"role": "厂长", "who": ["ou_sim_chen"], "status": "pending", "by": "", "at": 0, "comment": "",
+              "since": now - h, "reminded": False}]),
+         ASSEMBLY, now - 2 * h))
+    for actor, detail, at in (("ou_sim_sun", {"action": "request", "chain": ["主管", "厂长"]}, now - 2 * h),
+                              ("ou_sim_he", {"action": "step", "role": "主管", "ok": True, "comment": "同意，先走加急"}, now - h)):
+        await _event(nut, actor, "approval", {"approval": buy, "kind": "采购", "title": "加急采购 M8 螺母 5000 件",
+                                              **detail}, at)
