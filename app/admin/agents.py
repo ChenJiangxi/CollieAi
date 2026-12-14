@@ -1,4 +1,5 @@
-"""看板的岗位助手页：每个助手管哪些事（类别、关键字、设备、件号）、岗位说明、用哪个飞书应用发言，能改、能停用。
+"""看板的岗位助手页：每个助手管哪些事（类别、关键字、设备、件号）、管哪几项巡检、岗位说明、用哪个飞书应用发言，
+能改、能停用；还能看到它最近说过的话（巡检提醒和每天小结，只列看板范围里的群）。
 
 岗位助手是全厂通用的：谁能打开看板谁就能看，改动只给全局管理员。
 飞书应用只显示环境变量名和有没有配上，不显示值。
@@ -11,6 +12,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from .. import agents, db
+from .. import timeutil as tu
 from ..config import get_settings
 from .api import _chats, _in
 from .auth import current
@@ -43,13 +45,43 @@ async def _open_counts(user: dict) -> dict[str, int]:
     return {r["agent"] or "": r["n"] for r in rows}
 
 
-def _view(a: dict, counts: dict[str, int]) -> dict:
+RECENT_DAYS = 7
+RECENT_LIMIT = 8
+
+
+async def _recent(user: dict) -> dict[str, list[dict]]:
+    """各助手最近 7 天说过的话：巡检提醒和每天小结（没事没发的小结不列），新的在前，每个最多 8 条。"""
+    chats = await _chats(user)
+    ids = [c["chat_id"] for c in chats]
+    if not ids:
+        return {}
+    names = {c["chat_id"]: c.get("name") or "" for c in chats}
+    since = tu.now() - RECENT_DAYS * 86400
+    rows = await db.fetchall(
+        f"SELECT agent, chat_id, kind, summary AS text, created_at FROM agent_findings WHERE created_at>=? "
+        f"AND chat_id IN ({_in(ids)}) UNION ALL SELECT agent, chat_id, 'brief' AS kind, text, created_at FROM agent_briefs "
+        f"WHERE created_at>=? AND text!='' AND chat_id IN ({_in(ids)}) ORDER BY created_at DESC", [since, *ids, since, *ids])
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        xs = out.setdefault(r["agent"] or "", [])
+        if len(xs) < RECENT_LIMIT:
+            xs.append({"kind": r["kind"], "label": KINDS.get(r["kind"], r["kind"]), "text": r["text"],
+                       "chat": names.get(r["chat_id"], ""), "at": tu.fmt(r["created_at"])})
+    return out
+
+
+KINDS = {"brief": "每天小结", "breach": "规矩", "recurrence": "复发", "key_person": "关键人", "delivery": "交付风险",
+         "watch": "风险监控", "safety_draft": "安全", "safety_stale": "安全"}
+
+
+def _view(a: dict, counts: dict[str, int], recent: dict[str, list[dict]] | None = None) -> dict:
     d = a.get("domains") or {}
     default = agents.builtin_default(a["key"])
     state = agents.app_state(a)
     return {
         "key": a["key"], "name": a["name"], "role": a.get("role") or "", "enabled": a["enabled"],
         "builtin": a["builtin"], "persona": a.get("persona") or "", "tools": a.get("tools") or [],
+        "duties": a.get("duties") or [], "recent": (recent or {}).get(a["key"], []),
         "categories": d.get("categories") or [], "keywords": d.get("keywords") or [],
         "equipment": d.get("equipment") or [], "parts": d.get("parts") or [],
         "app_id_env": a.get("app_id_env") or "", "app_secret_env": a.get("app_secret_env") or "",
@@ -60,16 +92,21 @@ def _view(a: dict, counts: dict[str, int]) -> dict:
                                        or (a.get("persona") or "") != default["persona"]
                                        or {k: d.get(k) or [] for k in ("categories", "keywords")} !=
                                        {k: default["domains"].get(k) or [] for k in ("categories", "keywords")}
-                                       or bool(d.get("equipment")) or bool(d.get("parts"))),
+                                       or bool(d.get("equipment")) or bool(d.get("parts"))
+                                       or (a.get("duties") or []) != default.get("duties", [])),
     }
 
 
 @router.get("/api/agents")
 async def list_agents(user: dict = Depends(current)):
     counts = await _open_counts(user)
-    return {"user": _me(user), "can_edit": user["role"] == "admin", "bot": get_settings().bot_name,
+    recent = await _recent(user)
+    s = get_settings()
+    return {"user": _me(user), "can_edit": user["role"] == "admin", "bot": s.bot_name,
             "categories": CATEGORIES, "collie_open": counts.get("", 0),
-            "agents": [_view(a, counts) for a in agents.all_agents()]}
+            "duties": [{"key": k, "name": n, "desc": d} for k, (n, d) in agents.DUTIES.items()],
+            "brief_time": s.agent_brief_time,
+            "agents": [_view(a, counts, recent) for a in agents.all_agents()]}
 
 
 @router.get("/api/agents/route")
@@ -91,6 +128,7 @@ class AgentBody(BaseModel):
     equipment: list[str] | None = None
     parts: list[str] | None = None
     tools: list[str] | None = None
+    duties: list[str] | None = None
     app_id_env: str | None = None
     app_secret_env: str | None = None
 

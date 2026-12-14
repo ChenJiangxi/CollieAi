@@ -28,6 +28,8 @@ PAGE_SIZE = 50
 SOURCES = {"chat": "群聊里识别", "meeting": "会议纪要", "alarm": "系统告警", "ask": "@机器人 建的"}
 REMINDS = {1: "快到期了，提醒负责人", 2: "到期了，提醒负责人", 3: "超时没处理完，找了群负责人",
            4: "处理完一直没人验收，提醒提出人（要会签的提醒没签字的人）"}
+PATROL_REMINDS = {"safety_draft": "安全类的事半小时没人确认，催了群负责人", "safety_stale": "安全类的单一天没进展，催了负责人",
+                  "delivery": "按以往同类用时可能赶不上截止，提前提醒了负责人"}
 SEARCH_FIELDS = ("title", "detail", "result", "cause", "equipment", "part", "process", "category")
 
 
@@ -190,6 +192,9 @@ async def _describe(e: dict, names: dict, chat_names: dict) -> str:
     if kind == "undo":
         return "撤销了一次改动"
     if kind == "remind":
+        if d.get("patrol"):  # 岗位助手巡检时催的（patrol.py）
+            who = agents.name_of(d.get("agent") or "") or "Collie"
+            return f"{who}巡检：" + PATROL_REMINDS.get(d["patrol"], "提醒了一次")
         return REMINDS.get(d.get("state"), "提醒")
     if kind == "bitable_pull":
         editor = (d.get("editor") or {}).get("name") or ""
@@ -393,8 +398,8 @@ async def chat_settings(chat_id: str, user: dict = Depends(current)) -> dict:
     return {
         "chat_id": chat_id, "name": c["name"], "external": external,
         "owner": await people.name_of(c["owner_open_id"]) if c.get("owner_open_id") else "",
-        "settings": {**{k: s[k] for k in ("role", "report_time", "auto_extract", "extract_level", "knowledge_scope", "shifts",
-                                          "war_room", "auto_dispatch")},
+        "settings": {**{k: s[k] for k in ("role", "report_time", "agent_brief", "auto_extract", "extract_level",
+                                          "knowledge_scope", "shifts", "war_room", "auto_dispatch")},
                      "meetings": minutes.keywords(c),
                      "signoff_rules": signoff.rules_of(c),
                      "approval_chains": approvals.chains_of(c),
@@ -402,7 +407,8 @@ async def chat_settings(chat_id: str, user: dict = Depends(current)) -> dict:
         "members": members,
         "global_roles": {r: [await people.name_of(x) for x in ids] for r, ids in (await roles.in_chat(roles.GLOBAL)).items()},
         **_role_names(),
-        "defaults": {"report_time": get_settings().daily_report_time, "knowledge_scope": "private" if external else "shared",
+        "defaults": {"report_time": get_settings().daily_report_time, "agent_brief": get_settings().agent_brief_time,
+                     "knowledge_scope": "private" if external else "shared",
                      "approval_chains": approvals.DEFAULT_CHAINS, "snooze_hours": get_settings().approval_snooze_hours},
         "can_share": not external or user["role"] == "admin",
     }
@@ -432,6 +438,7 @@ class ChatSettings(BaseModel):
     role: str | None = None
     roles: dict[str, list[str]] | None = None  # 改完后本群完整的角色名单
     report_time: str | None = None
+    agent_brief: str | None = None  # 岗位助手每天小结的时间；空串用全局默认，off 不发
     auto_extract: bool | None = None
     extract_level: str | None = None
     knowledge_scope: str | None = None
@@ -466,6 +473,13 @@ async def save_chat_settings(chat_id: str, body: ChatSettings, user: dict = Depe
             if not rt:
                 raise HTTPException(400, "日报时间要写成 HH:MM")
         changes["report_time"] = rt
+    if body.agent_brief is not None:
+        ab = body.agent_brief.strip()
+        if ab not in ("", "off"):
+            ab = _hhmm(ab)
+            if not ab:
+                raise HTTPException(400, "岗位助手小结时间要写成 HH:MM")
+        changes["agent_brief"] = ab
     if body.auto_extract is not None:
         changes["auto_extract"] = body.auto_extract
     if body.extract_level is not None:

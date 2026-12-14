@@ -9,7 +9,8 @@
                "max_rows": 200}],
   "watches": [{"name": "本周交付风险", "source": "mes", "chat": "oc_xxx", "every_minutes": 60,
                "sql": "SELECT ……", "hint": "这条监控在看什么",
-               "alarm": false}]   # true：查出来的是设备告警（比如测点超阈值），不发风险预警卡，按群设置自动派单（alarms.py）
+               "alarm": false,    # true：查出来的是设备告警（比如测点超阈值），不发风险预警卡，按群设置自动派单（alarms.py）
+               "agent": "plan"}]  # 由哪个岗位助手发（agents 的 key）；不写就在管交付风险、库存监控的助手里按名字归
 }
 
 安全：
@@ -30,7 +31,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from . import cards, db, feishu, llm, people, usage
+from . import agents, cards, db, feishu, llm, people, usage
 from . import timeutil as tu
 from .config import ROOT
 
@@ -248,10 +249,15 @@ async def run_watches() -> None:
                 points = [str(x) for x in (data.get("points") or [])][:3]
             except llm.LLMError as e:
                 log.warning("监控 %s 写摘要失败：%s", name, e)
+        owner = agents.watch_owner(w)  # 交付类归计划助手，库存类归物料助手（见 agents.watch_owner）
         try:
-            await feishu.send_card(w["chat"], cards.watch_card(name, points, rows, name))
+            with feishu.speaking_as(owner):
+                await feishu.send_card(w["chat"], cards.watch_card(name, points, rows, name))
         except feishu.FeishuError as e:
             log.warning("监控 %s 发送失败：%s", name, e)
+            continue
+        from . import patrol
+        await patrol.record(owner, w["chat"], "watch", name, None, f"「{name}」查出 {len(rows)} 条")
 
 
 async def ticket_from_alert(name: str, chat_id: str, actor: str) -> tuple[bool, str]:

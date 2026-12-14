@@ -5,8 +5,8 @@ import logging
 import re
 
 from . import (agents, alarms, approvals, bitable, datasources, db, decisions, delegations, digest, docs, entities,
-               expertise, feishu, handover, knowledge, learning, links, llm, mentoring, minutes, onboarding, people, prompts,
-               report, roles, signoff, tickets, transfer, warroom)
+               expertise, feishu, handover, knowledge, learning, links, llm, mentoring, minutes, onboarding, patrol, people,
+               prompts, report, roles, signoff, tickets, transfer, warroom)
 from . import timeutil as tu
 from .cards import STATUS, status_label
 from .config import get_settings
@@ -93,6 +93,9 @@ TOOLS = [
         "mentor": {"type": "string", "description": "带的人"}, "mentee": {"type": "string", "description": "学的人"},
         "topic": {"type": "string", "description": "学什么，比如 540T"}}, ["mentor", "mentee", "topic"]),
     _fn("daily_report", "生成本群现在的日报", {}),
+    _fn("agent_duties", "岗位助手的分工和今天的情况：每个助手管哪些巡检（规矩、复发、关键人、交付风险、库存监控、安全），"
+        "今天在本群跟进和巡检发现了什么（就是它每天小结会说的话）", {
+        "agent": {"type": "string", "description": "助手名字，比如「质量助手」；不填列出全部"}}),
     _fn("stats", "统计本群最近几天的工单：新建、结案、平均处理用时、超时率、反复出现的问题", {
         "days": {"type": "integer", "description": "统计最近几天，默认 7"}}),
     _fn("whoami", "查提问人的飞书 open_id、本群 chat_id 和权限（配置管理员、接告警时要用）", {}),
@@ -108,6 +111,7 @@ TOOLS = [
     _fn("update_chat_settings", "改本群设置（需要群主、群负责人或管理员）。负责人、验收人这些用 set_role 设", {
         "role": {"type": "string", "description": "这个群是做什么的，比如「冲压车间夜班协同群」"},
         "report_time": {"type": "string", "description": "日报时间 HH:MM，off 表示不发"},
+        "agent_brief": {"type": "string", "description": "岗位助手每天一句话小结的时间 HH:MM；off 表示本群不发；空串恢复默认"},
         "auto_extract": {"type": "boolean", "description": "是否从群聊里自动识别工单"},
         "shifts": {"type": "array", "items": {"type": "string"}, "description": "交班时间 HH:MM 列表，比如 [\"08:00\", \"20:00\"]；空数组表示不倒班"},
         "extract_level": {"type": "string", "enum": ["strict", "normal", "loose"],
@@ -594,6 +598,21 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         text, has = await handover.build(ctx.chat_id, since, tu.now())
         return {"交接班摘要": re.sub(r"<[^>]+>", "", text) if has else "这一班还没有可交接的内容"}
 
+    if name == "agent_duties":
+        want = str(args.get("agent") or "").strip()
+        rows = [a for a in agents.enabled() if not want or want in a["name"] or a["name"] in want]
+        if not rows:
+            return {"说明": f"没有在用的「{want}」" if want else "岗位助手都停用了，巡检和小结都没有在跑"}
+        chat = await people.ensure_chat(ctx.chat_id) if ctx.chat_type != "p2p" else None
+        out = []
+        for a in rows:
+            item = {"助手": a["name"], "巡检": "、".join(agents.duty_names(a)) or "没有分巡检"}
+            if chat:
+                item["今天在本群"] = await patrol.brief_now(a["key"], ctx.chat_id) or "今天没什么要说的"
+            out.append(item)
+        when = patrol.brief_time(chat) if chat else ""
+        return {"岗位助手": out, "小结时间": ("本群不发" if when == "off" else f"每天 {when}") if chat else "在群里问才有"}
+
     if name == "daily_report":
         text, has = await report.build(ctx.chat_id)
         return {"日报": re.sub(r"<[^>]+>", "", text) if has else "本群还没有工单"}
@@ -611,6 +630,11 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             if rt != "off" and not re.fullmatch(r"\d{1,2}:\d{2}", rt):
                 return {"error": "日报时间要 HH:MM 或 off"}
             changes["report_time"] = rt
+        if "agent_brief" in args:
+            ab = str(args["agent_brief"] or "").strip()
+            if ab and ab != "off" and not re.fullmatch(r"\d{1,2}:\d{2}", ab):
+                return {"error": "岗位助手小结时间要 HH:MM 或 off"}
+            changes["agent_brief"] = ab
         if "auto_extract" in args:
             changes["auto_extract"] = bool(args["auto_extract"])
         if args.get("knowledge_scope") in ("shared", "private"):

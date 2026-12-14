@@ -6,7 +6,7 @@
 import json
 import logging
 
-from . import cards, db, entities, feishu, knowledge, people
+from . import agents, cards, db, entities, feishu, knowledge, people
 from . import timeutil as tu
 from .expertise import same
 
@@ -188,7 +188,8 @@ async def line(d: dict) -> str:
 
 
 async def breach(did: int, chat_id: str, note: str, message_ids: list[str], reply_to: str = "") -> None:
-    """有人没按规矩做：在那条消息下面温和地提醒一句，记一笔（看板上能看到每条规矩被提醒过几次）。"""
+    """有人没按规矩做：在那条消息下面温和地提醒一句，记一笔（看板上能看到每条规矩被提醒过几次）。
+    提醒由管「规矩」巡检的岗位助手说（内置是质量助手），没人管就是 Collie。"""
     d = await get(did)
     if not d or d["status"] != "active":
         return
@@ -200,10 +201,16 @@ async def breach(did: int, chat_id: str, note: str, message_ids: list[str], repl
         return
     why = f"（{d['reason']}）" if d.get("reason") else ""
     text = f"提醒一下，按规矩 D-{did}：{d['content']}{why}"
+    owner = agents.duty_owner("rules")
     try:
-        await (feishu.reply_text(reply_to, text) if reply_to else feishu.send_text(chat_id, text))
+        with feishu.speaking_as(owner):
+            await (feishu.reply_text(reply_to, text) if reply_to else feishu.send_text(chat_id, text))
     except feishu.FeishuError as e:
         log.warning("发规矩提醒失败：%s", e)
+        return
+    from . import patrol
+    content = d["content"] if len(d["content"]) <= 16 else d["content"][:15] + "…"
+    await patrol.record(owner, chat_id, "breach", str(did), None, f"D-{did}「{content}」")
 
 
 async def breach_counts(chat_ids: list[str] | None, since: int) -> dict[int, int]:

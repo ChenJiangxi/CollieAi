@@ -25,6 +25,7 @@ PULL_ERRORS = {
 DEFAULT_SETTINGS = {
     "role": "",            # 这个群是做什么的，给模型看（同一套记忆，不同群不同说明）
     "report_time": "",     # 日报时间 HH:MM；为空用全局 DAILY_REPORT_TIME；"off" 不发
+    "agent_brief": "",     # 岗位助手每天一句话小结的时间 HH:MM；为空用全局 AGENT_BRIEF_TIME；"off" 不发
     "auto_extract": True,  # 是否从群聊里自动识别工单
     # 经验库共享范围：shared 和其他共享群互通；private 只看本群自己的经验，本群经验也不给别的群看。
     # 为空时：外部群（有企业外的人）按 private，内部群按 shared

@@ -211,6 +211,7 @@ function render() {
   const level = s.auto_extract === false ? "off" : (s.extract_level || "normal");
   const scopeNow = s.knowledge_scope || df.knowledge_scope;
   const rtMode = s.report_time === "off" ? "off" : s.report_time ? "custom" : "default";
+  const abMode = s.agent_brief === "off" ? "off" : s.agent_brief ? "custom" : "default";
   const html = [];
   html.push(`<h2>${esc(cur.name)}${cur.external ? '<span class="tag ext">外部群</span>' : ""}</h2>
     <div class="owner">群主 ${esc(cur.owner || "未知")}</div>`);
@@ -237,6 +238,9 @@ function render() {
   html.push(`<div class="field"><div class="label">日报</div><div class="inline">${seg("rt", [["default", `默认 ${df.report_time}`], ["custom", "指定时间"], ["off", "不发"]], rtMode)}
     ${rtMode === "custom" ? `<input type="time" id="rt" value="${esc(s.report_time)}" aria-label="日报时间">` : ""}
     ${s.shifts.length && rtMode === "default" ? '<div class="hint" style="flex-basis:100%">倒班的群默认不发日报，用交接班摘要代替</div>' : ""}</div></div>`);
+  if (!cur.external) html.push(`<div class="field"><div class="label">岗位助手小结</div><div class="inline">${seg("ab", [["default", df.agent_brief === "off" ? "默认不发" : `默认 ${df.agent_brief}`], ["custom", "指定时间"], ["off", "不发"]], abMode)}
+    ${abMode === "custom" ? `<input type="time" id="ab" value="${esc(s.agent_brief)}" aria-label="岗位助手小结时间">` : ""}
+    ${abMode !== "off" ? '<div class="hint" style="flex-basis:100%">每个岗位助手说一句今天在本群跟了什么、巡检发现了什么；没事不说</div>' : ""}</div></div>`);
   html.push(`<div class="save"><button class="btn primary" id="save" ${dirty() ? "" : "disabled"}>保存</button><button class="btn" id="undo" ${dirty() ? "" : "disabled"}>还原</button><span class="msg" id="msg"></span></div>`);
   $("#form").innerHTML = html.join("");
   bind();
@@ -304,11 +308,13 @@ function bind() {
     if (b.dataset.seg === "scope") draft.knowledge_scope = v;
     if (b.dataset.seg === "war") draft.war_room = v;
     if (b.dataset.seg === "dispatch") draft.auto_dispatch = v;
+    if (b.dataset.seg === "ab") draft.agent_brief = v === "off" ? "off" : v === "custom" ? (draft.agent_brief && draft.agent_brief !== "off" ? draft.agent_brief : (cur.defaults.agent_brief !== "off" ? cur.defaults.agent_brief : "17:30")) : "";
     if (b.dataset.seg === "rt") draft.report_time = v === "off" ? "off" : v === "custom" ? (draft.report_time && draft.report_time !== "off" ? draft.report_time : cur.defaults.report_time) : "";
     render();
     document.querySelector(`[data-seg="${b.dataset.seg}"][data-v="${v}"]`)?.focus();
   });
   if ($("#rt")) $("#rt").onchange = (e) => { draft.report_time = e.target.value; changed(); };
+  if ($("#ab")) $("#ab").onchange = (e) => { draft.agent_brief = e.target.value; changed(); };
   document.querySelectorAll("[data-shift]").forEach((b) => b.onclick = () => { draft.shifts = draft.shifts.filter((x) => x !== b.dataset.shift); render(); $("#shift-new").focus(); });
   $("#shift-add").onclick = () => {
     const v = $("#shift-new").value;

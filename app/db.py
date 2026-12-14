@@ -414,6 +414,7 @@ CREATE TABLE IF NOT EXISTS agents (
   domains TEXT DEFAULT '{}',
   persona TEXT DEFAULT '',
   tools TEXT DEFAULT '[]',
+  duties TEXT DEFAULT '',
   app_id_env TEXT DEFAULT '',
   app_secret_env TEXT DEFAULT '',
   enabled INTEGER DEFAULT 1,
@@ -428,6 +429,33 @@ CREATE TABLE IF NOT EXISTS agent_messages (
   message_id TEXT PRIMARY KEY,
   agent TEXT NOT NULL,
   created_at INTEGER NOT NULL
+);
+
+-- 岗位助手巡检发现的事（见 patrol.py）：去重、每天的一句话小结、看板统计都读它。
+-- kind：breach 规矩提醒、recurrence 复发、key_person 关键人、delivery 可能赶不上截止、watch 风险监控、
+-- safety_draft 安全单没人确认、safety_stale 安全单没进展
+CREATE TABLE IF NOT EXISTS agent_findings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent TEXT NOT NULL DEFAULT '',
+  chat_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  key TEXT NOT NULL DEFAULT '',
+  ticket_id INTEGER,
+  summary TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_findings_chat ON agent_findings(chat_id, created_at);
+CREATE INDEX IF NOT EXISTS agent_findings_key ON agent_findings(kind, key, chat_id);
+
+-- 岗位助手每天给群里的一句话小结：同一个助手、同一个群、同一天只说一次；没事不发的也记一行（text 为空）
+CREATE TABLE IF NOT EXISTS agent_briefs (
+  agent TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  day INTEGER NOT NULL,
+  text TEXT NOT NULL DEFAULT '',
+  message_id TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (agent, chat_id, day)
 );
 
 -- 主机器人命名空间的 open_id 对应的 user_id、union_id（岗位助手自己的应用 @ 人、收按钮回调时换算用）
@@ -487,6 +515,8 @@ MIGRATIONS = [
     ("tickets", "signoff", "TEXT DEFAULT ''"),
     # 岗位助手：这张单归哪个助手跟（agents.key），空表示 Collie 自己
     ("tickets", "agent", "TEXT DEFAULT ''"),
+    # 岗位助手的巡检职责（JSON 列表，见 agents.DUTIES）；空串表示还没设过，启动时给内置助手补默认
+    ("agents", "duties", "TEXT DEFAULT ''"),
 ]
 
 

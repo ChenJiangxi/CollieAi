@@ -171,7 +171,7 @@ async def open_for(tid: int, actor: str, reason: str = "", tell_origin: bool = T
     # 经验共享范围跟原群一样，群里的单不再拉抢修群
     await people.update_settings(chat_id, {
         "role": f"#{tid}「{t['title']}」的临时抢修群，从「{(origin or {}).get('name') or ''}」拉出来的",
-        "report_time": "off", "knowledge_scope": people.knowledge_scope(origin), "war_room": "off",
+        "report_time": "off", "agent_brief": "off", "knowledge_scope": people.knowledge_scope(origin), "war_room": "off",
         "war_room_of": tid})
     await tickets.log_event(tid, actor, "war_room", {"chat_id": chat_id, "name": name, "members": members,
                                                       "reason": reason})

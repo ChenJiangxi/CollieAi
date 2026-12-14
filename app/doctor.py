@@ -774,15 +774,21 @@ async def check_datasources(r: Report) -> None:
             r.add(FAIL, f"数据源 {name}", f"缺驱动：{e}", "PostgreSQL 装 asyncpg，MySQL 装 aiomysql（.venv/bin/pip install ...）")
         except Exception as e:  # 连接失败的异常类型因驱动而异
             r.add(FAIL, f"数据源 {name}", f"连不上：{e.__class__.__name__} {str(e)[:150]}", "核对地址、账号和网络；建议用只读账号")
+    agent_names = {a["key"]: (a["name"], a.get("enabled")) for a in _agent_rows()}
     for w in cfg.get("watches") or []:
         label = f"监控「{w.get('name') or ''}」"
+        who = agent_names.get(str(w.get("agent") or ""))
         if w.get("source") not in names:
             r.add(FAIL, label, f"数据源 {w.get('source')} 不存在", "source 要写 sources 里的 name")
         elif not w.get("chat"):
             r.add(WARN, label, "没写 chat，查到风险不知道发到哪个群", "填上要发的群 ID")
+        elif w.get("agent") and not who:
+            r.add(WARN, label, f"agent 写的 {w['agent']} 不是岗位助手的 key，查到风险由 Collie 发",
+                  "写 plan、quality、equipment、material、safety 或看板上自定义助手的 key；不写就按监控名字自动归")
         else:
             r.add(OK, label, f"每 {w.get('every_minutes') or 60} 分钟一次，发到 {w['chat']}"
-                  + ("，查到的数据按设备告警派单" if w.get("alarm") else ""))
+                  + ("，查到的数据按设备告警派单" if w.get("alarm") else "")
+                  + (f"，由{who[0]}发" + ("" if who[1] else "（已停用，由 Collie 发）") if who else ""))
 
 
 # ---------- 服务 ----------

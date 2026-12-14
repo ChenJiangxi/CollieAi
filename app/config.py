@@ -62,6 +62,8 @@ class Settings:
     remind_before_minutes: int = field(default_factory=lambda: _int("REMIND_BEFORE_MINUTES", 30))
     escalate_after_minutes: int = field(default_factory=lambda: _int("ESCALATE_AFTER_MINUTES", 60))
     daily_report_time: str = field(default_factory=lambda: _env("DAILY_REPORT_TIME", default="18:00"))
+    # 岗位助手每天给负责的群说一句小结的时间；群设置 agent_brief 可以单独改；off 不发
+    agent_brief_time: str = field(default_factory=lambda: _env("AGENT_BRIEF_TIME", default="17:30"))
     # 每人的早间待办私信时间；off 不发
     personal_digest_time: str = field(default_factory=lambda: _env("PERSONAL_DIGEST_TIME", default="08:30"))
     # 待确认的草稿多少小时没人确认就自动收起

@@ -1,4 +1,5 @@
-"""每 30 秒一轮：到期前提醒、到期提醒、超时找群负责人；到点发群日报；每天备份数据库；代理到点开始、到期结束。
+"""每 30 秒一轮：到期前提醒、到期提醒、超时找群负责人；到点发群日报；每天备份数据库；代理到点开始、到期结束；
+岗位助手的巡检和每天一句话小结（patrol.py）。
 提醒要 @ 的人在请假时改 @ 代理人（「@李明（代 孙浩）」，见 delegations.py）。
 
 remind_state：0 还没提醒；1 发过到期前提醒；2 发过到期提醒；3 已找群负责人；4 已提醒提出人验收。
@@ -9,8 +10,8 @@ import asyncio
 import logging
 import time
 
-from . import (agents, approvals, backup, cards, datasources, db, delegations, digest, feishu, handover, people, report,
-               review, tickets, usage, warroom)
+from . import (agents, approvals, backup, cards, datasources, db, delegations, digest, feishu, handover, patrol, people,
+               report, review, tickets, usage, warroom)
 from . import timeutil as tu
 from .config import get_settings
 
@@ -50,6 +51,7 @@ async def tick() -> None:
         await weekly_reports()
         await review.due()
         await datasources.run_watches()
+        await patrol.due()  # 岗位助手的巡检和每天小结，放在风险监控后面：当天监控查出的事能写进小结
         await cleanup()
 
 
@@ -143,24 +145,14 @@ async def _remind_one(tid: int) -> None:
 
 async def _estimate_hint(t: dict, left: int) -> str:
     """按以往同类问题（同设备，没有就同件号、同类别）的处理用时中位数，看现在的进度会不会来不及。"""
-    scope = await people.knowledge_chats(t["chat_id"])
-    for field in ("equipment", "part", "category"):
-        if not t.get(field):
-            continue
-        rows = await db.fetchall(
-            f"SELECT confirmed_at, created_at, resolved_at, closed_at FROM tickets WHERE status='closed' AND {field}=? "
-            f"AND id!=? AND chat_id IN ({','.join('?' * len(scope))}) ORDER BY closed_at DESC LIMIT 30",
-            [t[field], t["id"], *scope])
-        spans = sorted(((r["resolved_at"] or r["closed_at"]) - (r["confirmed_at"] or r["created_at"])) for r in rows)
-        if len(spans) < 3:
-            continue
-        median = spans[len(spans) // 2]
-        elapsed = tu.now() - (t.get("confirmed_at") or t["created_at"])
-        if median - elapsed > left:
-            return (f"以往同类问题处理一般要 {tu.duration(median)}，按现在的进度可能来不及，"
-                    f"需要的话早点调整截止时间或者找人帮忙。")
-        return f"以往同类问题处理一般要 {tu.duration(median)}。"
-    return ""
+    median = await report.typical_span(t)
+    if median is None:
+        return ""
+    elapsed = tu.now() - (t.get("confirmed_at") or t["created_at"])
+    if median - elapsed > left:
+        return (f"以往同类问题处理一般要 {tu.duration(median)}，按现在的进度可能来不及，"
+                f"需要的话早点调整截止时间或者找人帮忙。")
+    return f"以往同类问题处理一般要 {tu.duration(median)}。"
 
 
 async def _remind_accept(tid: int) -> None:

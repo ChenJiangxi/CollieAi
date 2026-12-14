@@ -31,6 +31,15 @@
   .cats label { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 14px; padding: 1px 10px; font-size: 13px; cursor: pointer; }
   .cats input { margin: 0; }
   .cats label:has(input:checked) { border-color: var(--ink); background: var(--ink); color: #fff; }
+  .duties { display: grid; gap: 6px; }
+  .duties label { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; align-items: baseline; font-size: 13px; cursor: pointer; }
+  .duties input { margin: 0; }
+  .duties small { grid-column: 2; color: var(--ink-3); font-size: 12px; }
+  .said { display: grid; gap: 8px; font-size: 13px; }
+  .said li { list-style: none; display: grid; gap: 2px; }
+  .said ul { margin: 0; padding: 0; display: grid; gap: 8px; }
+  .said .meta { font-size: 12px; color: var(--ink-3); }
+  .said .kind { display: inline-block; font-size: 12px; color: var(--ink-2); border: 1px solid var(--line); border-radius: 10px; padding: 0 6px; margin-right: 6px; }
   .switch { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
   .state { font-size: 13px; }
   .state.ready { color: var(--green); }
@@ -47,7 +56,7 @@
   .try input { border: 1px solid #d0d3d6; border-radius: 6px; padding: 4px 8px; font-size: 13px; flex: 1; min-width: 14em; }
   .try-out { font-size: 13px; margin-top: 8px; color: var(--ink-2); }
   .try-out b { color: var(--ink); }
-  .readonly .field input, .readonly .field textarea, .readonly .cats input { pointer-events: none; }
+  .readonly .field input, .readonly .field textarea, .readonly .cats input, .readonly .duties input { pointer-events: none; }
   @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } .field { grid-template-columns: 1fr; gap: 6px; } }
 </style>
 </head>
@@ -124,7 +133,7 @@ function renderList() {
 
 function blank() {
   return { key: NEW, name: "", role: "", enabled: true, builtin: false, persona: "", categories: [], keywords: [],
-           equipment: [], parts: [], app_id_env: "", app_secret_env: "", app_state: "none", app_text: "", open: 0 };
+           equipment: [], parts: [], duties: [], recent: [], app_id_env: "", app_secret_env: "", app_state: "none", app_text: "", open: 0 };
 }
 
 function renderForm() {
@@ -133,6 +142,15 @@ function renderForm() {
   const isNew = a.key === NEW;
   const cats = data.categories.map((c) => `<label><input type="checkbox" name="cat" value="${esc(c)}" ${a.categories.includes(c) ? "checked" : ""}>${esc(c)}</label>`).join("");
   const stateCls = a.app_down ? "down" : a.app_state;
+  const others = (k) => data.agents.filter((x) => x.key !== a.key && x.enabled && x.duties.includes(k)).map((x) => x.name);
+  const duties = data.duties.map((d) => {
+    const also = others(d.key);
+    return `<label><input type="checkbox" name="duty" value="${esc(d.key)}" ${a.duties.includes(d.key) ? "checked" : ""}>
+      <span>${esc(d.name)}${also.length ? `<span class="msg">（${esc(also.join("、"))}也管）</span>` : ""}</span><small>${esc(d.desc)}</small></label>`;
+  }).join("");
+  const said = a.recent.length ? `<ul>${a.recent.map((x) => `<li><span><span class="kind">${esc(x.label)}</span>${esc(x.text)}</span>
+      <span class="meta">${esc(x.at)}${x.chat ? " · " + esc(x.chat) : ""}</span></li>`).join("")}</ul>`
+    : `<span class="msg">最近 7 天没有巡检提醒，也没发过小结</span>`;
   $("#form").className = "form" + (canEdit ? "" : " readonly");
   $("#form").innerHTML = `
     <h2>${isNew ? "加一个助手" : esc(a.name)}${a.builtin ? '<span class="tag">内置</span>' : ""}</h2>
@@ -159,6 +177,9 @@ function renderForm() {
     <div class="field"><label for="f-part">件号</label>
       <div><input id="f-part" type="text" class="wide" value="${esc(a.parts.join("、"))}" placeholder="写开头就行，比如 5801">
         <div class="hint">件号以这些开头的单归它。</div></div></div>
+    <div class="field"><span class="label">巡检</span>
+      <div><div class="duties" role="group" aria-label="巡检职责">${duties}</div>
+        <div class="hint">勾上的由它主动盯着、由它在群里说。每天 ${esc(data.brief_time === "off" ? "（已关掉）" : data.brief_time)} 它会给跟着单的群说一句小结，没事不说；群设置里可以改时间或关掉。</div></div></div>
     <div class="field"><label for="f-persona">岗位说明</label>
       <div><textarea id="f-persona" rows="4" maxlength="600">${esc(a.persona)}</textarea>
         <div class="hint">回答问题时先讲什么、提醒什么。所有助手查的是同一套工单、经验、标准做法和规矩。</div></div></div>
@@ -169,6 +190,7 @@ function renderForm() {
           <div><span>App Secret 变量</span><input id="f-secenv" class="env" type="text" value="${esc(a.app_secret_env)}" placeholder="AGENT_QUALITY_APP_SECRET"></div>
         </div>
         <div class="hint">想让它用自己的头像和名字在群里说话：单独建一个飞书应用，把凭据放进这两个环境变量，重启后生效；看板只显示变量名。不配就由 ${esc(data.bot)} 替它说话。</div></div></div>
+    ${isNew ? "" : `<div class="field"><span class="label">最近说过的</span><div class="said">${said}</div></div>`}
     ${canEdit ? `<div class="save">
       <button class="btn primary" id="save">${isNew ? "加上" : "保存"}</button>
       ${a.builtin && a.modified ? '<button class="btn" id="reset">恢复默认</button>' : ""}
@@ -179,7 +201,7 @@ function renderForm() {
     return;
   }
   $("#save").onclick = () => save(a);
-  if ($("#reset")) $("#reset").onclick = () => act(`/admin/api/agents/${encodeURIComponent(a.key)}/reset`, "POST", "恢复默认？名字、岗位、管哪些单和岗位说明会回到出厂设置。");
+  if ($("#reset")) $("#reset").onclick = () => act(`/admin/api/agents/${encodeURIComponent(a.key)}/reset`, "POST", "恢复默认？名字、岗位、管哪些单、巡检和岗位说明会回到出厂设置。");
   if ($("#del")) $("#del").onclick = () => act(`/admin/api/agents/${encodeURIComponent(a.key)}`, "DELETE", `删除「${a.name}」？它在跟的单改由 ${data.bot} 跟。`);
 }
 
@@ -187,6 +209,7 @@ function collect() {
   const body = {
     name: $("#f-name").value.trim(), role: $("#f-role").value.trim(), persona: $("#f-persona").value.trim(),
     categories: [...document.querySelectorAll('input[name="cat"]:checked')].map((x) => x.value),
+    duties: [...document.querySelectorAll('input[name="duty"]:checked')].map((x) => x.value),
     keywords: words($("#f-kw").value), equipment: words($("#f-eq").value), parts: words($("#f-part").value),
     app_id_env: $("#f-idenv").value.trim(), app_secret_env: $("#f-secenv").value.trim(),
   };

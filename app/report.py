@@ -51,6 +51,23 @@ async def build(chat_id: str) -> tuple[str, bool]:
     return "\n".join(out), True
 
 
+async def typical_span(t: dict) -> int | None:
+    """以往同类问题（同设备，没有就同件号、同类别）从确认到处理完的用时中位数；同类结案不到 3 张返回 None。
+    worker 的到期前提醒和 patrol 的交付风险巡检都用它判断「按现在的进度会不会来不及」。"""
+    scope = await people.knowledge_chats(t["chat_id"])
+    for field in ("equipment", "part", "category"):
+        if not t.get(field):
+            continue
+        rows = await db.fetchall(
+            f"SELECT confirmed_at, created_at, resolved_at, closed_at FROM tickets WHERE status='closed' AND {field}=? "
+            f"AND id!=? AND chat_id IN ({','.join('?' * len(scope))}) ORDER BY closed_at DESC LIMIT 30",
+            [t[field], t["id"], *scope])
+        spans = sorted(((r["resolved_at"] or r["closed_at"]) - (r["confirmed_at"] or r["created_at"])) for r in rows)
+        if len(spans) >= 3:
+            return spans[len(spans) // 2]
+    return None
+
+
 def _median(xs: list[int]) -> int | None:
     xs = sorted(x for x in xs if x is not None and x >= 0)
     if not xs:

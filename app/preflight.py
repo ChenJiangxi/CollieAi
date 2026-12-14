@@ -27,7 +27,8 @@ INT_VARS = [
 ]
 # （环境变量, Settings 字段, 管什么）；写 off 表示不做
 TIME_VARS = [("DAILY_REPORT_TIME", "daily_report_time", "群日报"), ("WEEKLY_REPORT_TIME", "weekly_report_time", "周一周报"),
-             ("PERSONAL_DIGEST_TIME", "personal_digest_time", "早间待办私信"), ("BACKUP_TIME", "backup_time", "每天备份")]
+             ("PERSONAL_DIGEST_TIME", "personal_digest_time", "早间待办私信"), ("BACKUP_TIME", "backup_time", "每天备份"),
+             ("AGENT_BRIEF_TIME", "agent_brief_time", "岗位助手每天小结")]
 FEISHU_DOMAINS = ("https://open.feishu.cn", "https://open.larksuite.com")
 
 

@@ -326,7 +326,15 @@ CREATE TABLE production (day TEXT, line TEXT, model TEXT, planned INTEGER, actua
             "hint": "7 天内到期、完成不到八成的在产订单",
             "sql": "SELECT order_no AS 订单号, customer AS 客户, model AS 车型, qty AS 数量, done_qty AS 已完成, "
                    "due_date AS 交期 FROM orders WHERE status='在产' AND due_date <= date('now', '+7 day') "
-                   "AND done_qty * 1.0 / qty < 0.8 ORDER BY due_date"}],
+                   "AND done_qty * 1.0 / qty < 0.8 ORDER BY due_date",
+            "agent": "plan"}, {
+            # 物料助手的库存监控（不写 agent 也会按名字归给物料助手，这里写明给配置的人看）
+            "name": "低于安全库存的物料", "source": "mes", "chat": ASSEMBLY, "every_minutes": 240,
+            "hint": "现有库存低于安全库存的物料，按还能用几天排",
+            "sql": "SELECT part AS 物料号, part_name AS 物料, on_hand AS 现有库存, safety_stock AS 安全库存, "
+                   "daily_use AS 每天用量, ROUND(on_hand * 1.0 / daily_use, 1) AS 还能用天数 FROM inventory "
+                   "WHERE on_hand < safety_stock ORDER BY on_hand * 1.0 / daily_use",
+            "agent": "material"}],
     }
     (data / "sim_datasources.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 

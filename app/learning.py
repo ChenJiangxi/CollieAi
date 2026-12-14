@@ -162,8 +162,10 @@ async def check_recurrence(t: dict) -> None:
         std = [x for x in await search_standards(value, scope, 5) if same(value, x[kind])]
         targets = await people.escalation_targets(t["chat_id"])
         card = cards.recurrence_card(label, value, hits, std[0] if std else None, t["id"])
+        # 复发提醒由管复发巡检的岗位助手说（设备反复出问题找设备助手，件号找质量助手；这张单的助手管复发就它说）
+        speaker = agents.recurrence_speaker(t, kind)
         try:
-            with agents.speaking(t):  # 复发提醒由这张单的岗位助手说
+            with feishu.speaking_as(speaker):
                 mid = await (feishu.reply_card(t["card_message_id"], card) if t.get("card_message_id")
                              else feishu.send_card(t["chat_id"], card))
                 if targets:
@@ -171,6 +173,10 @@ async def check_recurrence(t: dict) -> None:
                                             + f" {label}「{value}」{RECUR_DAYS} 天内第 {len(hits)} 次出问题，请看一下要不要安排根治。")
         except feishu.FeishuError as e:
             log.warning("发复发提醒失败：%s", e)
+            return
+        from . import patrol
+        await patrol.record(speaker, t["chat_id"], "recurrence", key, t["id"],
+                            f"{label}「{value}」{RECUR_DAYS} 天内第 {len(hits)} 次出问题")
         return  # 一张单只提醒一次
 
 
