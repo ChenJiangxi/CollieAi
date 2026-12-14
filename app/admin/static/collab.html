@@ -23,7 +23,8 @@
   .away { background: #fff1e0; color: #a35a00; }
   .acting { background: #e8f0fe; color: #1f5fcc; }
   .toggle { border: 0; background: none; padding: 0; text-align: left; font-weight: 600; }
-  .toggle::before { content: "▸"; display: inline-block; width: 14px; color: var(--ink-3); font-weight: 400; transition: transform .15s; }
+  .toggle::before { content: ""; display: inline-block; width: 0; height: 0; margin: 0 8px 1px 1px; border-left: 6px solid var(--ink-3);
+                    border-top: 4px solid transparent; border-bottom: 4px solid transparent; transition: transform .15s; }
   .toggle[aria-expanded="true"]::before { transform: rotate(90deg); }
   tr.more td { background: var(--bg); padding: 8px 12px; }
   .todo { display: grid; grid-template-columns: 40px 64px 1fr auto; gap: 4px 10px; font-size: 13px; align-items: baseline; }
@@ -95,7 +96,7 @@ function approvalsBlock(d) {
     <td class="hide-sm">${esc(a.chat)}</td>
     <td class="nowrap hide-sm">${esc(a.requester)}</td>
     <td><div class="wait"><span class="role">${esc(a.role)}（第 ${a.step}/${a.steps_total} 级）</span>
-      <span>${esc(a.waiting.join("、") || "没人")}</span>${a.stand_in ? `<span class="s stand">没人担任${esc(a.role)}，群负责人代批</span>` : ""}</div></td>
+      <span>${esc(a.waiting.join("、") || "没人")}</span>${a.stand_in ? `<span class="s stand">没人担任${esc(a.role)}，由群主、负责人或主管代批</span>` : ""}</div></td>
     <td class="n nowrap ${a.slow ? "late" : ""}" title="${esc(a.since)} 起">${esc(a.waited)}</td></tr>`).join("");
   return `<section aria-labelledby="h-ap"><h2 id="h-ap">待审批 ${count(d.approvals.length, "条")}</h2>
     ${rows ? `<table><tr><th>编号</th><th>事项</th><th class="hide-sm">群</th><th class="hide-sm">发起人</th><th>等谁批</th><th class="n">已等</th></tr>${rows}</table>`
@@ -109,7 +110,7 @@ function signoffBlock(d) {
       <td>${ticket(x.ticket)}${x.priority === "高" ? '<span class="tag hi">高</span>' : ""}<div class="s">${esc([x.category, "负责人 " + x.assignee].filter(Boolean).join(" · "))}</div></td>
       <td class="hide-sm">${esc(x.chat)}</td>
       <td>${done.map((s) => `<div title="${esc(s.at)}">${esc(s.role)} <span class="s">${esc(s.by)}${s.comment ? "：" + esc(s.comment) : ""}</span></div>`).join("") || '<span class="zero">还没人签</span>'}</td>
-      <td><div class="wait">${todo.map((s) => `<span><span class="role">${esc(s.role)}</span> ${esc(s.waiting.join("、") || "没人")}${s.stand_in ? ' <span class="s stand">（代签）</span>' : ""}</span>`).join("")}</div></td>
+      <td><div class="wait">${todo.map((s) => `<span><span class="role">${esc(s.role)}</span> ${esc(s.waiting.join("、") || "没人")}${s.stand_in ? ' <span class="s stand" title="没人担任这个角色，由群主、负责人或主管代签">（代签）</span>' : ""}</span>`).join("")}</div></td>
       <td class="n nowrap ${x.slow ? "late" : ""}" title="${esc(x.since)} 处理完">${esc(x.waited)}</td></tr>`;
   }).join("");
   return `<section aria-labelledby="h-so"><h2 id="h-so">待会签 ${count(d.signoffs.length, "张")}</h2>

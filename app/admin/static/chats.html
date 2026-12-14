@@ -182,14 +182,14 @@ function approvalBlock() {
   const isDefault = JSON.stringify(chains) === JSON.stringify(cur.defaults.approval_chains);
   const unset = [...new Set(Object.values(chains).flat())].filter((x) => x !== REPORTER && !(draft.roles[x] || []).length && !((cur.global_roles || {})[x] || []).length);
   const hint = kinds.length
-    ? `按顺序逐级审批，一级同意才轮到下一级，有人驳回就结束；没列的类型按「其他」${kinds.includes("其他") ? "" : "，「其他」也没设由群负责人批"}`
+    ? `按顺序逐级审批，一级同意才轮到下一级，有人驳回就结束；没列的类型按「其他」${kinds.includes("其他") ? "" : "，「其他」也没设由群主、负责人或主管批"}`
       + (kinds.includes("延期") ? `。「延期」指截止往后推超过 ${esc(cur.defaults.snooze_hours)} 小时` : "。没设「延期」时改截止不用审批")
-    : "没设审批：改截止不用审批，其他申请都由群负责人批";
+    : "没设审批：改截止不用审批，其他申请都由群主、负责人或主管批";
   return `<div class="rules">${rows || '<span class="none">没设审批链</span>'}
     <div class="inline"><input type="text" id="ap-new" maxlength="8" placeholder="审批类型，比如 返工" aria-label="新的审批类型">
       <button type="button" class="btn" id="ap-add">添加类型</button>
       ${isDefault ? "" : '<button type="button" class="btn" id="ap-reset">恢复默认</button>'}</div></div>
-    <div class="hint">${hint}${unset.length ? `；<b>${esc(unset.join("、"))}</b> 本群和全厂都没设，由群负责人代批` : ""}</div>`;
+    <div class="hint">${hint}${unset.length ? `；<b>${esc(unset.join("、"))}</b> 本群和全厂都没设，由群主、负责人或主管代批` : ""}</div>`;
 }
 
 function renderGlobal() {
