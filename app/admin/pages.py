@@ -206,6 +206,14 @@ async def _describe(e: dict, names: dict, chat_names: dict) -> str:
         else:
             text = f"{via}报警，没找到处理人，请班长指定"
         return text + (f"；处置要求依据 {d['basis']}" if d.get("basis") else "")
+    if kind == "collab":  # 加、去协办人
+        bits = []
+        if d.get("add"):
+            bits.append("加协办人 " + "、".join(_who(names, x) or "?" for x in d["add"]))
+        if d.get("remove"):
+            bits.append("去掉协办人 " + "、".join(_who(names, x) or "?" for x in d["remove"]))
+        text = "；".join(bits) or "协办人没变"
+        return text + (f"。依据：{d['quote']}" if d.get("quote") else "")
     if kind == "pull_in":  # 派给不在群里的人：拉进群，或者拉不进私信通知
         who = _who(names, d.get("open_id") or "")
         out = []
@@ -272,6 +280,7 @@ async def ticket_detail(tid: int, user: dict = Depends(current)) -> dict:
             "chat": chat["name"], "chat_id": t["chat_id"],
             "external": bool(chat.get("external")), "source": SOURCES.get(t["source"], t["source"] or "手动"),
             "assignee": _who(names, t["assignee_open_id"]) or "未定", "reporter": _who(names, t["reporter_open_id"]),
+            "collaborators": [_who(names, x) for x in tickets.collaborators_of(t)],
             "followers": [_who(names, x) for x in json.loads(t.get("followers") or "[]")],
             "due": _stamp(t["due_at"]), "overdue": t["status"] == "open" and bool(t["due_at"]) and t["due_at"] < now,
             "created": _stamp(t["created_at"]), "confirmed": _stamp(t["confirmed_at"]),

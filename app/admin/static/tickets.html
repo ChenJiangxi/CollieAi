@@ -149,7 +149,7 @@ async function open(id, from) {
   const t = d.ticket;
   const html = [];
   html.push(`<dl class="facts">${fact("群", t.chat + (t.external ? "（外部群）" : ""))}${fact("来源", t.source)}
-    ${fact("负责人", t.assignee)}${fact("提出人", t.reporter)}
+    ${fact("负责人", t.assignee)}${fact("协办", t.collaborators.join("、"))}${fact("提出人", t.reporter)}
     ${t.due ? `<dt>截止</dt><dd class="${t.overdue ? "bad" : ""}">${esc(t.due)}${t.overdue ? " 已超时" : ""}</dd>` : ""}${fact("类别", t.category)}
     ${fact("设备", t.equipment)}${fact("件号", t.part)}${fact("工序", t.process)}${fact("跟学", t.followers.join("、"))}
     ${fact("建单", t.created)}${fact("确认", t.confirmed)}${fact("处理完", t.resolved)}${fact("结案", t.closed)}</dl>`);

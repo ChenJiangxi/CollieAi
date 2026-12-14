@@ -87,7 +87,7 @@ async def _members(t: dict, actor: str) -> list[str]:
     from . import tickets
 
     ids = [t.get("assignee_open_id") or "", t.get("reporter_open_id") or ""]
-    ids += json.loads(t.get("collaborators") or "[]")  # 协办人（第 13 项加的列，还没有时是空）
+    ids += tickets.collaborators_of(t)  # 协办人
     for role in PULL_ROLES:
         ids += await roles.holders(t["chat_id"], role)
     ids.append(tickets.person(actor))  # 点按钮或 @Collie 要求拉群的人

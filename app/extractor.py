@@ -56,7 +56,9 @@ async def _retry_later(chat_id: str, delay: int = 60) -> None:
 def _ticket_line(t: dict, code_of: dict) -> str:
     def person(oid: str) -> str:
         return code_of.get(oid, "未定") if oid else "未定"
+    collab = "、".join(code_of.get(x, "?") for x in tickets.collaborators_of(t))
     return (f"#{t['id']} [{STATUS[t['status']][0]}] {t['title']}｜负责人 {person(t['assignee_open_id'])}"
+            + (f"｜协办 {collab}" if collab else "") +
             f"｜截止 {tu.fmt_model(t.get('due_at'))}｜级别 {t.get('priority') or '中'}"
             f"｜提出 {person(t['reporter_open_id'])}"
             + (f"｜处理结果 {t['result'][:60]}" if t.get("result") else ""))
@@ -105,7 +107,7 @@ async def run(chat_id: str) -> None:
         if m["sender_open_id"] and m["sender_open_id"] not in involved:
             involved.append(m["sender_open_id"])
     for t in active:
-        for oid in (t["assignee_open_id"], t["reporter_open_id"]):
+        for oid in (t["assignee_open_id"], t["reporter_open_id"], *tickets.collaborators_of(t)):
             if oid and oid not in involved:
                 involved.append(oid)
     for mem in all_members:
@@ -230,6 +232,15 @@ def _future(due: int | None) -> int | None:
     return due if due and due > tu.now() - 300 else None
 
 
+def _people(codes, oid_of: dict) -> list[str]:
+    """模型给的 P 编号（数组或单个）换成 open_id，认不出的丢掉。"""
+    if isinstance(codes, str):
+        codes = [codes]
+    if not isinstance(codes, list):
+        return []
+    return [oid_of[str(c)] for c in codes if str(c) in oid_of]
+
+
 def _tid(a: dict) -> int | None:
     try:
         return int(str(a.get("ticket", "")).lstrip("#"))
@@ -309,6 +320,7 @@ async def _apply(cx: dict, a: dict) -> None:
             category=str(a.get("category") or ""), equipment=str(a.get("equipment") or ""),
             part=str(a.get("part") or ""), process=str(a.get("process") or ""),
             assignee=oid_of.get(str(a.get("assignee") or ""), ""), reporter=reporter,
+            collaborators=_people(a.get("collaborators"), oid_of),
             due_at=_future(tu.parse(a.get("due"))), status="draft", source="chat",
             source_message_ids=[m["message_id"] for m in refs],
             reply_to=refs[-1]["message_id"] if refs else "")
@@ -338,6 +350,12 @@ async def _apply(cx: dict, a: dict) -> None:
         if changes:
             await tickets.update(tid, changes, "bot", str(a.get("reason") or ""), notify=t["status"] != "draft",
                                  quote=await _quote(refs, cx["new_ids"], chat_id))
+        add, remove = _people(a.get("collaborators"), oid_of), _people(a.get("remove_collaborators"), oid_of)
+        if add or remove:  # 「@赵磊 你也一起看下」「我来配合」「赵磊不用跟了」
+            ok, msg = await tickets.set_collaborators(tid, add, remove, "bot",
+                                                      quote=await _quote(refs, cx["new_ids"], chat_id))
+            if not ok:
+                log.info("#%s 协办人没改：%s", tid, msg)
         if a.get("note"):
             await tickets.add_note(tid, str(a["note"]))
         await _notify(cx, tid, a)

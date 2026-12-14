@@ -48,6 +48,16 @@ def _due_text(t: dict) -> str:
     return text
 
 
+def collaborators(t: dict) -> list[str]:
+    """协办人（open_id 列表）。现任负责人不算在里面：协办人被改成负责人后不重复显示，撤销改派又会回到协办里。"""
+    try:
+        ids = json.loads(t.get("collaborators") or "[]")
+    except ValueError:
+        return []
+    owner = t.get("assignee_open_id") or ""
+    return [x for x in ids if isinstance(x, str) and x and x != owner]
+
+
 def ticket_card(t: dict, footer: str = "", in_war_room: bool = False, war_room_button: bool = False) -> dict:
     """in_war_room：发在抢修群里的那份（按钮照常能点）；原群那份在拉了抢修群以后写一句「进展在抢修群同步」。
     war_room_button：放不放「拉抢修群」按钮，由调用方按 warroom.offer_button 判断（外部群、抢修群里的单不放）。
@@ -70,6 +80,9 @@ def ticket_card(t: dict, footer: str = "", in_war_room: bool = False, war_room_b
             _field("级别", t.get("priority") or "中"),
             _field("提出", card_at(t.get("reporter_open_id") or "") if t.get("reporter_open_id") else "—"),
         ]})
+    collab = collaborators(t)
+    if collab:
+        els.append(_md("**协办**　" + " ".join(card_at(x) for x in collab)))
     followers = json.loads(t.get("followers") or "[]")
     if followers:
         els.append(_md("**跟学**　" + " ".join(card_at(x) for x in followers)))

@@ -1,5 +1,5 @@
 """主动私信：
-- 每人早间待办（PERSONAL_DIGEST_TIME，默认 08:30）：你负责的单、等你验收的、你在跟学的。没有就不发。
+- 每人早间待办（PERSONAL_DIGEST_TIME，默认 08:30）：你负责的单、你协办的、等你验收的、你在跟学的。没有就不发。
 - 管理者组织体检（每周一 WEEKLY_REPORT_TIME）：管的群这一周的关键数字，加模型写的「最该关注的 3 件事」，
   以及等批准的标准做法；配了 PUBLIC_BASE_URL 就附看板链接。
 私信要求对方在应用的可用范围里；发不出去只记日志。
@@ -9,7 +9,7 @@ import json
 import logging
 from collections import defaultdict
 
-from . import cards, db, feishu, llm, people, roles
+from . import cards, db, feishu, llm, people, roles, tickets
 from . import timeutil as tu
 from .config import get_settings
 
@@ -49,10 +49,13 @@ async def personal_due() -> None:
     open_rows = await db.fetchall("SELECT * FROM tickets WHERE status='open' ORDER BY CASE WHEN due_at IS NULL THEN 1 "
                                   "ELSE 0 END, due_at")
     waiting = await db.fetchall("SELECT * FROM tickets WHERE status='resolved'")
-    people_items: dict[str, dict[str, list[dict]]] = defaultdict(lambda: {"mine": [], "accept": [], "follow": []})
+    people_items: dict[str, dict[str, list[dict]]] = defaultdict(
+        lambda: {"mine": [], "collab": [], "accept": [], "follow": []})
     for t in open_rows:
         if t["assignee_open_id"]:
             people_items[t["assignee_open_id"]]["mine"].append(t)
+        for c in tickets.collaborators_of(t):
+            people_items[c]["collab"].append(t)
         for f in json.loads(t.get("followers") or "[]"):
             people_items[f]["follow"].append(t)
     for t in waiting:
@@ -62,6 +65,12 @@ async def personal_due() -> None:
         sections = []
         if items["mine"]:
             sections.append("**今天要处理的**\n" + "\n".join([await _line(t) for t in items["mine"][:10]]))
+        if items["collab"]:
+            lines = []
+            for t in items["collab"][:10]:
+                owner = await people.name_of(t["assignee_open_id"], t["chat_id"]) if t["assignee_open_id"] else "未定"
+                lines.append(f"{await _line(t)}｜负责人 {owner}")
+            sections.append("**你协办的**\n" + "\n".join(lines))
         if items["accept"]:
             sections.append("**等你验收的**\n" + "\n".join([await _line(t) for t in items["accept"][:10]]))
         if items["follow"]:

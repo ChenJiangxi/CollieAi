@@ -23,6 +23,14 @@ async def get(tid: int) -> dict | None:
     return await db.fetchone("SELECT * FROM tickets WHERE id=?", (tid,))
 
 
+collaborators_of = cards.collaborators  # 协办人 open_id 列表（不含现任负责人），卡片和这里共用一份判断
+
+
+def at_collaborators(t: dict) -> str:
+    """文本消息里 @ 全部协办人（到期提醒、退回、交给你了这些地方和负责人一起 @）。"""
+    return " ".join(feishu.at(x) for x in collaborators_of(t))
+
+
 async def active_in_chat(chat_id: str) -> list[dict]:
     return await db.fetchall(
         "SELECT * FROM tickets WHERE chat_id=? AND status IN ('draft','open','resolved') ORDER BY id", (chat_id,))
@@ -75,7 +83,7 @@ async def _say(t: dict, text: str, origin: bool = False) -> None:
 
 async def bring_in(t: dict, open_id: str, what: str = "负责人", actor: str = "bot") -> tuple[str, bool]:
     """派给的人不在工单所在的群里（原群；拉了抢修群的，抢修群也算）就拉进来，拉不进来就私信告诉本人。
-    what 是这个人在单上的身份：负责人，第 13 项的协办人也走这里。
+    what 是这个人在单上的身份：负责人或协办人。
     返回（写在卡片或通知里的一句话, 是不是都进群了）；本来都在群里返回 ("", True)。"""
     if not open_id or open_id in SYSTEM_ACTORS:
         return "", True
@@ -129,33 +137,118 @@ async def _dm_stuck(t: dict, open_id: str, what: str, stuck: list[dict]) -> bool
         return False
 
 
+def _collab_clause(t: dict) -> str:
+    """「交给你了，@赵磊 协办」里的后半句；没有协办人是空串。"""
+    ats = at_collaborators(t)
+    return f"，{ats} 协办" if ats else ""
+
+
+async def _bring_team(t: dict, actor: str) -> str:
+    """负责人和协办人不在群里的拉进来（拉不进私信），返回合在一起的说明，都在群里返回空串。"""
+    parts = []
+    if t.get("assignee_open_id"):
+        text, _ = await bring_in(t, t["assignee_open_id"], actor=actor)
+        if text:
+            parts.append(text)
+    for oid in collaborators_of(t):
+        text, _ = await bring_in(t, oid, what="协办人", actor=actor)
+        if text:
+            parts.append(text)
+    return "；".join(parts)
+
+
+async def set_collaborators(tid: int, add: list[str] | None = None, remove: list[str] | None = None,
+                            actor: str = "bot", quote: str = "", notify: bool = True) -> tuple[bool, str]:
+    """加、去协办人。协办人能记进展、能点「处理完了」，到期提醒和负责人一起 @，责任仍在负责人。
+    真人操作：负责人、提出人、现有协办人、群负责人能改别人；谁都能只加、去自己（「我来配合」「我不跟了」）。
+    群聊自动识别（actor=bot）不查权限，加错了可以说一声或 @Collie 去掉。
+    处理中的单加的人不在群里就拉进来；待确认的单等确认时再拉、再通知。返回（是否改了, 一句说明）。"""
+    t = await get(tid)
+    if not t or t["status"] not in ACTIVE:
+        return False, "这张单已经结束，不能改协办人"
+    owner = t.get("assignee_open_id") or ""
+    current = collaborators_of(t)
+    raw = json.loads(t.get("collaborators") or "[]")
+    want_add = [x for x in dict.fromkeys(add or []) if x and x not in SYSTEM_ACTORS]
+    want_remove = [x for x in dict.fromkeys(remove or []) if x]
+    if actor not in SYSTEM_ACTORS and not set(want_add + want_remove) <= {actor} \
+            and actor not in (owner, t.get("reporter_open_id")) and actor not in current \
+            and not await people.is_manager(t["chat_id"], actor):
+        return False, "负责人、提出人、协办人或群负责人才能改别人的协办；自己要一起处理直接说「我来配合」"
+    skipped = []
+    for x in want_add:
+        if x == owner:
+            skipped.append(f"{await people.name_of(x, t['chat_id'])} 是负责人")
+        elif x in current:
+            skipped.append(f"{await people.name_of(x, t['chat_id'])} 已经在协办")
+    added = [x for x in want_add if x != owner and x not in current]
+    removed = [x for x in want_remove if x in current]
+    if not added and not removed:
+        return False, "；".join(skipped) or "协办人没有变化"
+    new = [x for x in raw if x not in removed and x not in added] + added
+    await db.execute("UPDATE tickets SET collaborators=?, updated_at=? WHERE id=?", (json.dumps(new), tu.now(), tid))
+    t = await get(tid)
+    detail: dict = {"add": added, "remove": removed, "quote": quote}
+    pulls = []
+    if t["status"] != "draft":  # 待确认的单等确认时再拉
+        for oid in added:
+            text, _ = await bring_in(t, oid, what="协办人", actor=actor)
+            if text:
+                pulls.append(text)
+    if pulls:
+        detail["pulled"] = "；".join(pulls)
+    await log_event(tid, actor, "collab", detail)
+    await refresh(t)
+    if notify and added and t["status"] != "draft":
+        lead = f"负责人 {await people.name_of(owner, t['chat_id'])}，" if owner else "还没定负责人，"
+        await _say(t, " ".join(feishu.at(x) for x in added) + f" #{tid}「{t['title']}」请你一起协办（{lead}"
+                      f"截止 {tu.fmt(t.get('due_at'))}）。有进展直接在群里说，处理完也可以点「处理完了」。" +
+                   (f"{'；'.join(pulls)}。" if pulls else ""))
+    out = []
+    if added:
+        out.append("已加协办人 " + "、".join([await people.name_of(x, t["chat_id"]) for x in added]))
+    if removed:
+        out.append("已去掉协办人 " + "、".join([await people.name_of(x, t["chat_id"]) for x in removed]))
+    if pulls:
+        out += pulls
+    if skipped:
+        out += skipped
+    return True, "；".join(out)
+
+
 async def create(chat_id: str, *, title: str, detail: str = "", priority: str = "中", category: str = "",
                  equipment: str = "", part: str = "", process: str = "", assignee: str = "", reporter: str = "",
                  due_at: int | None = None, status: str = "draft", source: str = "chat",
                  source_message_ids: list[str] | None = None, actor: str = "bot", reply_to: str = "",
-                 post: bool = True, instructions: str = "") -> dict:
+                 post: bool = True, instructions: str = "", collaborators: list[str] | None = None) -> dict:
     """post=False：先不发单张卡片（会议待办在汇总卡上确认，确认时 confirm 再发）。
-    instructions：设备告警自动派单时的处置要求，有它的单卡片按维修工单的样式画（见 alarms.py）。"""
+    instructions：设备告警自动派单时的处置要求，有它的单卡片按维修工单的样式画（见 alarms.py）。
+    collaborators：协办人 open_id（「@赵磊 你也一起看下」），去掉负责人本人和重复的。"""
     now = tu.now()
     priority = priority if priority in ("高", "中", "低") else "中"
     equipment = await entities.canonical("设备", equipment)  # 同一台设备不同写法，统一成标准名
     part = await entities.canonical("件号", part)
+    collabs = [x for x in dict.fromkeys(collaborators or []) if x and x not in SYSTEM_ACTORS and x != assignee]
     tid = await db.execute(
         "INSERT INTO tickets(chat_id, status, source, title, detail, priority, category, equipment, part, process,"
-        " assignee_open_id, reporter_open_id, due_at, source_message_ids, instructions, created_at, confirmed_at,"
-        " updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " assignee_open_id, reporter_open_id, due_at, source_message_ids, instructions, collaborators, created_at,"
+        " confirmed_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (chat_id, status, source, title[:80], detail, priority, category, equipment, part, process, assignee,
-         reporter, due_at, json.dumps(source_message_ids or []), instructions, now, now if status == "open" else None,
-         now))
+         reporter, due_at, json.dumps(source_message_ids or []), instructions, json.dumps(collabs), now,
+         now if status == "open" else None, now))
     await log_event(tid, actor, "create", {"status": status, "source": source, "msgs": source_message_ids or []})
     t = await get(tid)
     if post:
         await post_card(t, reply_to)
         t = await get(tid)
-    if status == "open" and assignee:
-        pulled, _ = await bring_in(t, assignee, actor=actor)
-        await _say(t, f"{feishu.at(assignee)} #{tid}「{t['title']}」交给你了，截止 {tu.fmt(due_at)}。" +
-                   (f"{pulled}。" if pulled else ""))
+    if status == "open" and (assignee or collabs):
+        pulled = await _bring_team(t, actor)
+        if assignee:
+            await _say(t, f"{feishu.at(assignee)} #{tid}「{t['title']}」交给你了{_collab_clause(t)}，截止 {tu.fmt(due_at)}。" +
+                       (f"{pulled}。" if pulled else ""))
+        else:
+            await _say(t, f"{at_collaborators(t)} #{tid}「{t['title']}」请你们一起协办，还没定负责人，"
+                          f"截止 {tu.fmt(due_at)}。" + (f"{pulled}。" if pulled else ""))
     bg.spawn(_add_similar(tid), f"similar_{tid}")  # 找以前类似的要调模型，不挡着发卡片
     bg.spawn(bitable.sync_ticket(t), f"sync_ticket_{tid}")
     if status == "open":
@@ -316,14 +409,14 @@ async def confirm(tid: int, actor: str, announce: bool = True) -> tuple[bool, st
     if t.get("due_at") and announce:
         from .worker import _estimate_hint  # 按以往同类问题的用时，看会不会来不及
         hint = await _estimate_hint(t, t["due_at"] - tu.now())
-    pulled = ""
+    pulled = await _bring_team(t, actor)  # 待确认时定的负责人、协办人可能不在群里
     if t.get("assignee_open_id"):
-        pulled, _ = await bring_in(t, t["assignee_open_id"], actor=actor)  # 待确认时定的人可能不在群里
         if announce:
-            await _say(t, f"{feishu.at(t['assignee_open_id'])} #{tid}「{t['title']}」交给你了，截止 {tu.fmt(t.get('due_at'))}。"
-                          f"{hint}" + (f"{pulled}。" if pulled else ""))
+            await _say(t, f"{feishu.at(t['assignee_open_id'])} #{tid}「{t['title']}」交给你了{_collab_clause(t)}，"
+                          f"截止 {tu.fmt(t.get('due_at'))}。{hint}" + (f"{pulled}。" if pulled else ""))
     elif announce:
-        await _say(t, f"#{tid} 已建单，还没定负责人。谁接手在群里说一声，我来改。")
+        collab = f"{at_collaborators(t)} 已在协办；" if collaborators_of(t) else ""
+        await _say(t, f"#{tid} 已建单，{collab}还没定负责人。谁接手在群里说一声，我来改。" + (f"{pulled}。" if pulled else ""))
     bg.spawn(warroom.maybe_auto(tid), f"war_room_{tid}")  # 停线、高优先级设备单：按群设置拉抢修群
     return True, "已建单" if announce else pulled
 
@@ -449,8 +542,9 @@ async def reject(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:
     name = await actor_name(actor, t["chat_id"])
     await add_note(tid, f"{name} 退回" + (f"：{reason}" if reason else ""), actor)
     t = await get(tid)
-    if t.get("assignee_open_id"):
-        await _say(t, f"{feishu.at(t['assignee_open_id'])} #{tid} 验收没通过，请继续处理。")
+    if t.get("assignee_open_id") or collaborators_of(t):
+        await _say(t, f"{feishu.at(t.get('assignee_open_id') or '')} {at_collaborators(t)}".strip() +
+                   f" #{tid} 验收没通过，请继续处理。")
     return True, "已退回"
 
 

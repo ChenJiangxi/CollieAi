@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   bitable_record_id TEXT DEFAULT '',
   war_room TEXT DEFAULT '',
   instructions TEXT DEFAULT '',
+  collaborators TEXT DEFAULT '[]',
   created_at INTEGER NOT NULL,
   confirmed_at INTEGER,
   resolved_at INTEGER,
@@ -395,6 +396,8 @@ MIGRATIONS = [
     ("tickets", "war_room", "TEXT DEFAULT ''"),
     # 设备告警自动派单：处置要求（有它的单卡片按维修工单样式画）
     ("tickets", "instructions", "TEXT DEFAULT ''"),
+    # 协办人：open_id 列表，和跟学（followers）分开。能记进展、点「处理完了」，到期提醒一起 @，责任仍在负责人
+    ("tickets", "collaborators", "TEXT DEFAULT '[]'"),
 ]
 
 

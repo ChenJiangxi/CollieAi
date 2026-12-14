@@ -110,13 +110,18 @@ async def _remind_one(tid: int) -> None:
     t = await tickets.get(tid)
     if not t or t["remind_state"] != new_state or t["due_at"] != due or t["status"] != "open":
         return
+    # 到期前、到期提醒负责人和协办人一起 @；责任仍在负责人，超时找人时写的还是负责人
     who = feishu.at(t["assignee_open_id"]) if t["assignee_open_id"] else "（还没定负责人）"
+    if tickets.collaborators_of(t):
+        who += " " + tickets.at_collaborators(t)
     if new_state == 3:
         targets = await people.escalation_targets(t["chat_id"])
         mention = " ".join(feishu.at(x) for x in targets) or "大家"
         owner = await people.name_of(t["assignee_open_id"], t["chat_id"]) if t["assignee_open_id"] else "未定"
+        collab = "、".join([await people.name_of(x, t["chat_id"]) for x in tickets.collaborators_of(t)])
         await _reply(t, f"{mention} #{tid}「{t['title']}」已超时 {tu.duration(now - due)}，"
-                        f"负责人 {owner}，截止 {tu.fmt(due)}。请看一下要不要换人或调整时间。", origin=True)
+                        f"负责人 {owner}{f'（协办 {collab}）' if collab else ''}，截止 {tu.fmt(due)}。"
+                        f"请看一下要不要换人或调整时间。", origin=True)
     elif new_state == 2:
         await _reply(t, f"{who} #{tid}「{t['title']}」到期了（{tu.fmt(due)}）。处理完在单子上点「处理完了」，"
                         f"要延后点「延后」或在群里说一声。")

@@ -24,7 +24,7 @@ PERSON = {"type": "string", "description": "人名；说「我」就填「我」
 TOOLS = [
     _fn("list_tickets", "查工单列表", {
         "scope": {"type": "string", "enum": ["this_chat", "mine", "person", "all_chats"],
-                  "description": "this_chat 本群；mine 提问人负责的；person 某人负责的；all_chats 所有群"},
+                  "description": "this_chat 本群；mine 提问人负责或协办的；person 某人负责或协办的；all_chats 所有群"},
         "person": PERSON,
         "status": {"type": "string", "enum": ["active", "overdue", "closed", "all"],
                    "description": "active 未结束（默认）；overdue 处理中且已过截止时间（问超时的单用这个）"},
@@ -32,12 +32,19 @@ TOOLS = [
     _fn("get_ticket", "看一张工单的详情和处理记录", {"id": {"type": "integer"}}, ["id"]),
     _fn("create_ticket", "建一张工单（直接进入处理中）", {
         "title": {"type": "string", "description": "15 字以内"}, "detail": {"type": "string"},
-        "assignee": PERSON, "due": {"type": "string", "description": "YYYY-MM-DD HH:MM"},
+        "assignee": PERSON,
+        "collaborators": {"type": "array", "items": {"type": "string"}, "description": "协办人的名字（负责人之外一起处理的人）"},
+        "due": {"type": "string", "description": "YYYY-MM-DD HH:MM"},
         "priority": {"type": "string", "enum": ["高", "中", "低"]},
         "equipment": {"type": "string"}, "part": {"type": "string"}, "process": {"type": "string"}}, ["title"]),
     _fn("update_ticket", "改工单的负责人、截止时间、级别，或记一条进展", {
         "id": {"type": "integer"}, "assignee": PERSON, "due": {"type": "string", "description": "YYYY-MM-DD HH:MM"},
         "priority": {"type": "string", "enum": ["高", "中", "低"]}, "note": {"type": "string"}}, ["id"]),
+    _fn("collaborators", "加或去掉工单的协办人（负责人之外一起处理的人，能记进展、点「处理完了」，到期提醒一起 @，责任仍在负责人）。"
+        "「@赵磊 你也一起看下 #12」「#12 加李明协办」「我来配合」「去掉 #12 的协办人李明」。换负责人用 update_ticket", {
+        "id": {"type": "integer", "description": "工单号；没说而本群只有一张处理中的单时可以不填"},
+        "add": {"type": "array", "items": {"type": "string"}, "description": "要加的人名；说「我」就填「我」"},
+        "remove": {"type": "array", "items": {"type": "string"}, "description": "要去掉的人名"}}),
     _fn("resolve_ticket", "标记工单处理完（会请提出人验收）", {
         "id": {"type": "integer"}, "result": {"type": "string"}, "cause": {"type": "string"}}, ["id"]),
     _fn("drop_ticket", "撤掉一张工单", {"id": {"type": "integer"}, "reason": {"type": "string"}}, ["id"]),
@@ -183,9 +190,24 @@ async def resolve_person(ctx: Ctx, name: str | None) -> str | None:
     return None
 
 
+async def _people_list(ctx: Ctx, names) -> tuple[list[str], list[str]]:
+    """一组人名换成 open_id，返回（找到的, 没找到的名字）。"""
+    if isinstance(names, str):
+        names = [x for x in re.split(r"[、，,\s]+", names) if x]
+    found, unknown = [], []
+    for n in names or []:
+        oid = await resolve_person(ctx, str(n))
+        if oid:
+            found.append(oid)
+        else:
+            unknown.append(str(n))
+    return found, unknown
+
+
 async def _brief(t: dict) -> dict:
     return {"id": t["id"], "状态": STATUS[t["status"]][0], "标题": t["title"],
             "负责人": await people.name_of(t["assignee_open_id"], t["chat_id"]) if t["assignee_open_id"] else "未定",
+            "协办": [await people.name_of(x, t["chat_id"]) for x in tickets.collaborators_of(t)],
             "截止": tu.fmt_model(t.get("due_at")),
             "超时": bool(t.get("due_at") and t["status"] == "open" and t["due_at"] < tu.now()),
             "群": (await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (t["chat_id"],)) or {}).get("name", "")}
@@ -197,7 +219,7 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         cond = {"active": "status IN ('draft','open','resolved')", "closed": "status='closed'",
                 "all": "status!='dropped'", "overdue": "status='open' AND due_at>0 AND due_at<?"
                 }.get(status, "status IN ('draft','open','resolved')")
-        scope = args.get("scope") or "this_chat"
+        scope = args.get("scope") or "this_chat"  # mine / person 包括协办的单
         params: list = [tu.now()] if status == "overdue" else []
         if scope == "this_chat":  # 本群的，加上从别的群同步过来的
             cond += " AND (chat_id=? OR id IN (SELECT ticket_id FROM ticket_links WHERE chat_id=?))"
@@ -206,8 +228,8 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             oid = ctx.asker if scope == "mine" else await resolve_person(ctx, args.get("person"))
             if not oid:
                 return {"error": f"没找到「{args.get('person')}」这个人"}
-            cond += " AND assignee_open_id=?"
-            params.append(oid)
+            cond += " AND (assignee_open_id=? OR collaborators LIKE ?)"
+            params += [oid, f'%"{oid}"%']
         if scope != "this_chat":
             extra, extra_params = ctx.scope_sql()
             cond += extra
@@ -240,17 +262,44 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         if ctx.chat_type == "p2p":
             return {"error": "私聊里不能建单：卡片、提醒都要发在群里。请到对应的群里 @我 建单"}
         assignee = await resolve_person(ctx, args.get("assignee")) or ""
+        collabs, unknown = await _people_list(ctx, args.get("collaborators"))
         due = tu.parse(args.get("due"))
         late = _past_due(due)
         t = await tickets.create(
             ctx.chat_id, title=str(args.get("title") or "")[:40], detail=str(args.get("detail") or ""),
             priority=str(args.get("priority") or "中"), equipment=str(args.get("equipment") or ""),
             part=str(args.get("part") or ""), process=str(args.get("process") or ""), assignee=assignee,
-            reporter=ctx.asker, due_at=None if late else due, status="open", source="ask", actor=ctx.asker)
+            reporter=ctx.asker, due_at=None if late else due, status="open", source="ask", actor=ctx.asker,
+            collaborators=collabs)
         missing = [x for x, v in (("负责人", assignee), ("截止时间", t.get("due_at"))) if not v]
         return {"ok": True, "id": t["id"], "缺": missing,
                 "说明": "卡片已经发到群里" + ("" if not args.get("assignee") or assignee else f"；没找到「{args['assignee']}」")
-                + (f"；{late}" if late else "")}
+                + (f"；没找到协办人「{'、'.join(unknown)}」" if unknown else "") + (f"；{late}" if late else "")}
+
+    if name == "collaborators":
+        if ctx.chat_type == "p2p" and not args.get("id"):
+            return {"error": "私聊里要说清是哪张单（工单号）"}
+        tid = int(args.get("id") or 0)
+        if not tid:  # 没说单号：本群只有一张处理中的单就是它
+            rows = await db.fetchall("SELECT id FROM tickets WHERE chat_id=? AND status IN ('draft','open','resolved')",
+                                     (ctx.chat_id,))
+            if len(rows) != 1:
+                return {"error": "本群有不止一张没结束的单（或者没有），请说工单号"}
+            tid = rows[0]["id"]
+        t = await tickets.get(tid)
+        if not t or not await ctx.sees_ticket(t):
+            return {"error": "没有这张单，或者它不在你所在的群里"}
+        add, unknown = await _people_list(ctx, args.get("add"))
+        remove, unknown2 = await _people_list(ctx, args.get("remove"))
+        unknown += unknown2
+        if not add and not remove:
+            return {"error": f"没找到「{'、'.join(unknown)}」" if unknown else "没说要加或去掉谁"}
+        quote = f"{await people.name_of(ctx.asker, ctx.chat_id)}：{ctx.text[:120]}" if ctx.text else ""
+        ok, msg = await tickets.set_collaborators(tid, add, remove, ctx.asker, quote=quote)
+        out = {"ok": ok, "工单": tid, "说明": msg}
+        if unknown:
+            out["没找到"] = unknown
+        return out
 
     if name == "update_ticket":
         tid = int(args["id"])
