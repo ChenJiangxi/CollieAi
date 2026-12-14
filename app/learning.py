@@ -9,7 +9,7 @@
 import json
 import logging
 
-from . import bg, cards, db, entities, feishu, knowledge, llm, people
+from . import agents, bg, cards, db, entities, feishu, knowledge, llm, people
 from . import timeutil as tu
 from .expertise import norm, same
 
@@ -163,11 +163,12 @@ async def check_recurrence(t: dict) -> None:
         targets = await people.escalation_targets(t["chat_id"])
         card = cards.recurrence_card(label, value, hits, std[0] if std else None, t["id"])
         try:
-            mid = await (feishu.reply_card(t["card_message_id"], card) if t.get("card_message_id")
-                         else feishu.send_card(t["chat_id"], card))
-            if targets:
-                await feishu.reply_text(mid, " ".join(feishu.at(x) for x in targets)
-                                        + f" {label}「{value}」{RECUR_DAYS} 天内第 {len(hits)} 次出问题，请看一下要不要安排根治。")
+            with agents.speaking(t):  # 复发提醒由这张单的岗位助手说
+                mid = await (feishu.reply_card(t["card_message_id"], card) if t.get("card_message_id")
+                             else feishu.send_card(t["chat_id"], card))
+                if targets:
+                    await feishu.reply_text(mid, " ".join(feishu.at(x) for x in targets)
+                                            + f" {label}「{value}」{RECUR_DAYS} 天内第 {len(hits)} 次出问题，请看一下要不要安排根治。")
         except feishu.FeishuError as e:
             log.warning("发复发提醒失败：%s", e)
         return  # 一张单只提醒一次

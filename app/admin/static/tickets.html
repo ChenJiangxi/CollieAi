@@ -71,7 +71,7 @@
 <header>
   <div class="bar">
     <b>管理者看板</b>
-    <nav class="tabs" aria-label="看板页面"><a href="/admin">总览</a><a href="/admin/tickets" aria-current="page">工单</a><a href="/admin/collab">协作</a><a href="/admin/knowledge">知识</a><a href="/admin/chats">群设置</a></nav>
+    <nav class="tabs" aria-label="看板页面"><a href="/admin">总览</a><a href="/admin/tickets" aria-current="page">工单</a><a href="/admin/collab">协作</a><a href="/admin/knowledge">知识</a><a href="/admin/agents">岗位助手</a><a href="/admin/chats">群设置</a></nav>
     <span class="grow"></span>
     <span class="who" id="who"></span>
   </div>
@@ -169,7 +169,7 @@ async function open(id, from) {
   const html = [];
   html.push(`<dl class="facts">${fact("群", t.chat + (t.external ? "（外部群）" : ""))}${fact("来源", t.source)}
     ${fact("负责人", t.assignee)}${fact("协办", t.collaborators.join("、"))}${fact("提出人", t.reporter)}
-    ${t.due ? `<dt>截止</dt><dd class="${t.overdue ? "bad" : ""}">${esc(t.due)}${t.overdue ? " 已超时" : ""}</dd>` : ""}${fact("类别", t.category)}
+    ${t.due ? `<dt>截止</dt><dd class="${t.overdue ? "bad" : ""}">${esc(t.due)}${t.overdue ? " 已超时" : ""}</dd>` : ""}${fact("类别", t.category)}${fact("跟进的助手", t.agent)}
     ${fact("设备", t.equipment)}${fact("件号", t.part)}${fact("工序", t.process)}${fact("跟学", t.followers.join("、"))}
     ${fact("建单", t.created)}${fact("确认", t.confirmed)}${fact("处理完", t.resolved)}${fact("结案", t.closed)}</dl>`);
   if (t.detail) html.push(`<div><h3>${t.instructions ? "故障" : "描述"}</h3><p class="text">${esc(t.detail)}</p></div>`);

@@ -23,7 +23,7 @@ os.environ.setdefault("DATASOURCES_FILE", str(ROOT / "data" / "sim_datasources.j
 os.environ.setdefault("BACKUP_TIME", "off")  # 演示数据不备份
 os.environ.setdefault("CALENDAR_SYNC", "1")  # 会议待办写日程：演示里显示成「私信（演示）」里的飞书日历邀请
 
-from .. import db, events, llm, preflight, roles, worker  # noqa: E402  环境变量要先于配置读取
+from .. import agents, db, events, llm, preflight, roles, worker  # noqa: E402  环境变量要先于配置读取
 from ..config import get_settings  # noqa: E402
 from ..webhook import app  # noqa: E402
 from . import backend, seed, web  # noqa: E402
@@ -48,6 +48,7 @@ async def amain() -> None:
     events.MAIN_LOOP = asyncio.get_running_loop()
     seed.prepare_files()
     await seed.run()
+    await agents.init()  # 种子写完再补归属：种子里的单直接写库，没走 tickets.create
     app.include_router(web.router)
     worker_task = asyncio.create_task(worker.loop(), name="worker")
     logging.info("演示页面：http://%s:%s/sim", s.http_host, s.http_port)

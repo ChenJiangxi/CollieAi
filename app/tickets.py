@@ -2,13 +2,15 @@
 
 actor 是飞书 open_id，机器人按群聊自动做的记 "bot"，在多维表里改了、定时拉回来的记 "bitable"（事件里另记是谁改的）。
 派给请假的人照常派，同时 @ 代理人（delegations.on_assign）；提醒、验收找请假的人时改找代理人，代理人能替他验收。
+每张单建的时候按类别、设备、件号、关键字归给一个岗位助手（tickets.agent，见 agents.py）；
+卡片和关于这张单的话由它来说（agents.speaking），没有归属就是 Collie 自己说。
 """
 
 import json
 import logging
 
-from . import (bg, bitable, cards, db, delegations, entities, feishu, knowledge, learning, links, people, roles, signoff,
-               transfer, warroom)
+from . import (agents, bg, bitable, cards, db, delegations, entities, feishu, knowledge, learning, links, people, roles,
+               signoff, transfer, warroom)
 from . import timeutil as tu
 from .config import get_settings
 
@@ -60,8 +62,9 @@ async def refresh(t: dict, footer: str = "") -> None:
     """把群里那张卡片改成最新状态，并同步多维表。"""
     if t.get("card_message_id"):
         try:
-            await feishu.patch_card(t["card_message_id"], cards.ticket_card(
-                t, footer, war_room_button=await warroom.offer_button(t), proxy=await delegations.for_ticket(t)))
+            with agents.speaking(t):
+                await feishu.patch_card(t["card_message_id"], cards.ticket_card(
+                    t, footer, war_room_button=await warroom.offer_button(t), proxy=await delegations.for_ticket(t)))
         except feishu.FeishuError as e:
             log.warning("更新 #%s 卡片失败：%s", t["id"], e)
     bg.spawn(bitable.sync_ticket(t), f"sync_ticket_{t['id']}")
@@ -75,10 +78,11 @@ async def _say(t: dict, text: str, origin: bool = False) -> None:
     拉了抢修群的单说在抢修群里；origin=True 时（比如超时找群负责人）仍说在原群。"""
     mid, chat_id = (t.get("card_message_id") or "", t["chat_id"]) if origin else await warroom.target(t)
     try:
-        if mid:
-            await feishu.reply_text(mid, text)
-        else:
-            await feishu.send_text(chat_id, text)
+        with agents.speaking(t):
+            if mid:
+                await feishu.reply_text(mid, text)
+            else:
+                await feishu.send_text(chat_id, text)
     except feishu.FeishuError as e:
         log.warning("在 #%s 下发消息失败：%s", t["id"], e)
 
@@ -238,14 +242,16 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
     equipment = await entities.canonical("设备", equipment)  # 同一台设备不同写法，统一成标准名
     part = await entities.canonical("件号", part)
     collabs = [x for x in dict.fromkeys(collaborators or []) if x and x not in SYSTEM_ACTORS and x != assignee]
+    agent = agents.route(category, title, detail, equipment, part, process)  # 归哪个岗位助手跟，空是 Collie 自己
     tid = await db.execute(
         "INSERT INTO tickets(chat_id, status, source, title, detail, priority, category, equipment, part, process,"
-        " assignee_open_id, reporter_open_id, due_at, source_message_ids, instructions, collaborators, created_at,"
-        " confirmed_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " assignee_open_id, reporter_open_id, due_at, source_message_ids, instructions, collaborators, agent, created_at,"
+        " confirmed_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (chat_id, status, source, title[:80], detail, priority, category, equipment, part, process, assignee,
-         reporter, due_at, json.dumps(source_message_ids or []), instructions, json.dumps(collabs), now,
+         reporter, due_at, json.dumps(source_message_ids or []), instructions, json.dumps(collabs), agent, now,
          now if status == "open" else None, now))
-    await log_event(tid, actor, "create", {"status": status, "source": source, "msgs": source_message_ids or []})
+    await log_event(tid, actor, "create", {"status": status, "source": source, "msgs": source_message_ids or [],
+                                           **({"agent": agent} if agent else {})})
     t = await get(tid)
     if post:
         await post_card(t, reply_to)
@@ -271,13 +277,14 @@ async def post_card(t: dict, reply_to: str = "") -> bool:
     card = cards.ticket_card(t, war_room_button=await warroom.offer_button(t), proxy=await delegations.for_ticket(t))
     mid = ""
     try:
-        if reply_to:
-            try:
-                mid = await feishu.reply_card(reply_to, card)
-            except feishu.FeishuError:
+        with agents.speaking(t):
+            if reply_to:
+                try:
+                    mid = await feishu.reply_card(reply_to, card)
+                except feishu.FeishuError:
+                    mid = await feishu.send_card(t["chat_id"], card)
+            else:
                 mid = await feishu.send_card(t["chat_id"], card)
-        else:
-            mid = await feishu.send_card(t["chat_id"], card)
     except feishu.FeishuError as e:
         log.error("发 #%s 卡片失败：%s", t["id"], e)
     if mid:
@@ -310,8 +317,9 @@ async def _add_similar(tid: int) -> None:
         await mentoring.attach(t)
 
 
-async def _update_footer(actor: str, chat_id: str) -> str:
-    bot = get_settings().bot_name
+async def _update_footer(actor: str, chat_id: str, t: dict | None = None) -> str:
+    """工单更新卡片底部的来源小字；单归了岗位助手的，用助手的名字（「质量助手 · 已读群聊 · 自动更新工单」）。"""
+    bot = agents.name_of((t or {}).get("agent") or "") or get_settings().bot_name
     if actor == "bot":
         return f"{bot} · 已读群聊 · 自动更新工单"
     if actor == "bitable":
@@ -329,7 +337,7 @@ async def update_card_for(event_id: int, undone_by: str = "") -> dict | None:
         return None
     d = json.loads(ev["detail"] or "{}")
     return cards.update_card(t, d.get("before") or {}, d.get("after") or {}, d.get("quote") or d.get("reason") or "",
-                             await _update_footer(ev["actor"], t["chat_id"]), event_id, undone_by,
+                             await _update_footer(ev["actor"], t["chat_id"], t), event_id, undone_by,
                              pulled=d.get("pulled") or "", pulled_ok=d.get("pulled_ok", True))
 
 
@@ -377,14 +385,15 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
             await db.execute("UPDATE ticket_events SET detail=? WHERE id=?", (json.dumps(detail, ensure_ascii=False), eid))
     await refresh(t)
     if notify and t["status"] != "draft":
-        notice = cards.update_card(t, before, changes, quote or reason, await _update_footer(actor, t["chat_id"]), eid,
+        notice = cards.update_card(t, before, changes, quote or reason, await _update_footer(actor, t["chat_id"], t), eid,
                                    pulled=pulled, pulled_ok=pulled_ok)
         mid, chat_id = await warroom.target(t)  # 拉了抢修群就发在抢修群里
         try:
-            if mid:
-                await feishu.reply_card(mid, notice)
-            else:
-                await feishu.send_card(chat_id, notice)
+            with agents.speaking(t):
+                if mid:
+                    await feishu.reply_card(mid, notice)
+                else:
+                    await feishu.send_card(chat_id, notice)
         except feishu.FeishuError as e:
             log.warning("发改动说明失败：%s", e)
         new_owner = changes.get("assignee_open_id") or ""

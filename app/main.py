@@ -9,7 +9,7 @@ import sys
 
 import uvicorn
 
-from . import bitable, db, events, feishu, llm, preflight, roles, worker
+from . import agents, bitable, db, events, feishu, llm, preflight, roles, worker
 from .config import get_settings
 from .webhook import app
 
@@ -36,6 +36,7 @@ async def amain() -> None:
         logging.warning("配置提醒：%s", w)
     await db.connect()
     await roles.migrate()  # 旧群设置里的负责人、验收人迁成角色（只在第一次有事做）
+    await agents.init()  # 岗位助手：补内置的、读进内存，旧工单第一次补归属
     try:
         bot = await feishu.bot_info()
     except feishu.FeishuError as e:
@@ -43,6 +44,7 @@ async def amain() -> None:
         await db.close()
         sys.exit(_feishu_failed(e))
     logging.info("机器人：%s（%s）", bot.get("app_name"), bot.get("open_id"))
+    await agents.probe_apps()  # 配了自己飞书应用的岗位助手：查凭据、记下机器人名字；不行的先用主机器人发
     server = uvicorn.Server(uvicorn.Config(app, host=s.http_host, port=s.http_port, log_level="warning"))
     dead = {"ws": False}
 

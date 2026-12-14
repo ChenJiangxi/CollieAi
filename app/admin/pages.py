@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from .. import alarms, approvals, db, minutes, people, roles, signoff, tickets, transfer, warroom
+from .. import agents, alarms, approvals, db, minutes, people, roles, signoff, tickets, transfer, warroom
 from .. import timeutil as tu
 from ..cards import STATUS, status_label
 from ..config import get_settings
@@ -166,7 +166,8 @@ async def _describe(e: dict, names: dict, chat_names: dict) -> str:
     kind = e["kind"]
     if kind == "create":
         text = f"建单（{SOURCES.get(d.get('source'), d.get('source') or '手动')}）"
-        return text + ("，等人确认" if d.get("status") == "draft" else "")
+        who = agents.name_of(d.get("agent") or "")
+        return text + ("，等人确认" if d.get("status") == "draft" else "") + (f"，归{who}跟进" if who else "")
     if kind == "confirm":
         return "确认建单"
     if kind == "update":
@@ -324,6 +325,7 @@ async def ticket_detail(tid: int, user: dict = Depends(current)) -> dict:
         "ticket": {
             "id": t["id"], "title": t["title"], "detail": t["detail"], "status": t["status"],
             "status_label": status_label(t), "priority": t["priority"], "category": t["category"],
+            "agent": agents.name_of(t.get("agent") or ""),
             "equipment": t["equipment"], "part": t["part"], "process": t["process"],
             "result": t["result"], "cause": t["cause"], "instructions": t.get("instructions") or "",
             "chat": chat["name"], "chat_id": t["chat_id"],

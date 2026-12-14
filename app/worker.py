@@ -9,8 +9,8 @@ import asyncio
 import logging
 import time
 
-from . import (approvals, backup, cards, datasources, db, delegations, digest, feishu, handover, people, report, review,
-               tickets, usage, warroom)
+from . import (agents, approvals, backup, cards, datasources, db, delegations, digest, feishu, handover, people, report,
+               review, tickets, usage, warroom)
 from . import timeutil as tu
 from .config import get_settings
 
@@ -57,10 +57,11 @@ async def _reply(t: dict, text: str, origin: bool = False) -> None:
     """提醒回在工单卡片下面；拉了抢修群的单提醒发在抢修群里，origin=True（超时找群负责人）仍发在原群。"""
     mid, chat_id = (t.get("card_message_id") or "", t["chat_id"]) if origin else await warroom.target(t)
     try:
-        if mid:
-            await feishu.reply_text(mid, text)
-        else:
-            await feishu.send_text(chat_id, text)
+        with agents.speaking(t):  # 提醒由这张单的岗位助手说
+            if mid:
+                await feishu.reply_text(mid, text)
+            else:
+                await feishu.send_text(chat_id, text)
     except feishu.FeishuError as e:
         log.warning("#%s 提醒发送失败：%s", t["id"], e)
 

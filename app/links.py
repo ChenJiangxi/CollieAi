@@ -7,7 +7,7 @@
 
 import logging
 
-from . import cards, db, delegations, feishu, people
+from . import agents, cards, db, delegations, feishu, people
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -49,7 +49,8 @@ async def link(ticket_id: int, chat_id: str, reason: str = "", actor: str = "bot
     await db.execute("INSERT INTO ticket_links(ticket_id, chat_id, reason, created_by, created_at) VALUES(?,?,?,?,?)",
                      (ticket_id, chat_id, reason[:200], actor, tu.now()))
     try:
-        mid = await feishu.send_card(chat_id, cards.linked_card(t, (origin or {}).get("name") or "", reason))
+        with agents.speaking(t):  # 同步卡片也由这张单的岗位助手发
+            mid = await feishu.send_card(chat_id, cards.linked_card(t, (origin or {}).get("name") or "", reason))
         await db.execute("UPDATE ticket_links SET card_message_id=? WHERE ticket_id=? AND chat_id=?",
                          (mid, ticket_id, chat_id))
     except feishu.FeishuError as e:
@@ -92,7 +93,8 @@ async def refresh(t: dict, footer: str = "") -> None:
         if t["status"] == "dropped" and r.get("kind") != "war_room":  # 原群标记不建单：同步卡片收成一行
             card = cards.plain_card(f"<font color='grey'>#{t['id']}「{t['title']}」原群标记为不建单，已撤销同步</font>")
         try:
-            await feishu.patch_card(r["card_message_id"], card)
+            with agents.speaking(t):
+                await feishu.patch_card(r["card_message_id"], card)
         except feishu.FeishuError as e:
             log.warning("更新同步卡片失败：%s", e)
 
@@ -102,7 +104,8 @@ async def announce_closed(t: dict) -> None:
     for r in await linked(t["id"]):
         if r.get("card_message_id") and r.get("kind") != "war_room":
             try:
-                await feishu.reply_text(r["card_message_id"],
-                                        f"#{t['id']}「{t['title']}」已经在原群结案：{t.get('result') or '已处理'}")
+                with agents.speaking(t):
+                    await feishu.reply_text(r["card_message_id"],
+                                            f"#{t['id']}「{t['title']}」已经在原群结案：{t.get('result') or '已处理'}")
             except feishu.FeishuError:
                 pass

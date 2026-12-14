@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   instructions TEXT DEFAULT '',
   collaborators TEXT DEFAULT '[]',
   signoff TEXT DEFAULT '',
+  agent TEXT DEFAULT '',
   created_at INTEGER NOT NULL,
   confirmed_at INTEGER,
   resolved_at INTEGER,
@@ -403,6 +404,42 @@ CREATE TABLE IF NOT EXISTS delegations (
 CREATE INDEX IF NOT EXISTS delegations_open_id ON delegations(open_id, end_at);
 CREATE INDEX IF NOT EXISTS delegations_delegate ON delegations(delegate, end_at);
 
+-- 岗位助手（见 agents.py）：内置计划、质量、设备、物料、安全五个，可以改、停用，也能加自定义的。
+-- domains 是归属规则 {categories, keywords, equipment, parts}；tools 是问答时能用的工具（空表示全部）；
+-- app_id_env / app_secret_env 是它自己飞书应用的凭据放在哪两个环境变量里（都有值才用它自己的机器人发言）
+CREATE TABLE IF NOT EXISTS agents (
+  key TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  role TEXT DEFAULT '',
+  domains TEXT DEFAULT '{}',
+  persona TEXT DEFAULT '',
+  tools TEXT DEFAULT '[]',
+  app_id_env TEXT DEFAULT '',
+  app_secret_env TEXT DEFAULT '',
+  enabled INTEGER DEFAULT 1,
+  builtin INTEGER DEFAULT 0,
+  sort INTEGER DEFAULT 0,
+  updated_by TEXT DEFAULT '',
+  updated_at INTEGER DEFAULT 0
+);
+
+-- 岗位助手用自己的飞书应用发出的消息：卡片只能由发它的机器人更新，patch 时照这里找回应用
+CREATE TABLE IF NOT EXISTS agent_messages (
+  message_id TEXT PRIMARY KEY,
+  agent TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+-- 主机器人命名空间的 open_id 对应的 user_id、union_id（岗位助手自己的应用 @ 人、收按钮回调时换算用）
+CREATE TABLE IF NOT EXISTS user_ids (
+  open_id TEXT PRIMARY KEY,
+  user_id TEXT DEFAULT '',
+  union_id TEXT DEFAULT '',
+  updated_at INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS user_ids_user ON user_ids(user_id);
+CREATE INDEX IF NOT EXISTS user_ids_union ON user_ids(union_id);
+
 CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -448,6 +485,8 @@ MIGRATIONS = [
     ("tickets", "collaborators", "TEXT DEFAULT '[]'"),
     # 会签：处理完后本轮要哪些角色签字、谁签了（JSON 列表，见 signoff.py）；空串表示不用会签
     ("tickets", "signoff", "TEXT DEFAULT ''"),
+    # 岗位助手：这张单归哪个助手跟（agents.key），空表示 Collie 自己
+    ("tickets", "agent", "TEXT DEFAULT ''"),
 ]
 
 

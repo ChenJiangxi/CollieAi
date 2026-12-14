@@ -1,4 +1,5 @@
 """飞书长连接：收消息（含其他机器人发的设备告警）、收卡片按钮回调、机器人进群、妙记生成。
+岗位助手配了自己的飞书应用的，在同一个线程里各开一条长连接，只收它自己发的卡片的按钮回调（见 start_ws）。
 
 SDK 的长连接跑在单独的线程里（它有自己的事件循环），这里的回调是同步函数：
 收到事件就转交给主线程的事件循环处理，自己马上返回。卡片按钮要在 3 秒内回应，
@@ -17,7 +18,7 @@ from lark_oapi.api.minutes.v1 import P2MinutesMinuteGeneratedV1
 from lark_oapi.event.callback.model.p2_card_action_trigger import (
     CallBackCard, CallBackToast, P2CardActionTrigger, P2CardActionTriggerResponse)
 
-from . import alarms, assistant, cards, db, extractor, feishu, llm, minutes, people, tickets, usage
+from . import agents, alarms, assistant, cards, db, extractor, feishu, llm, minutes, people, tickets, usage
 from . import timeutil as tu
 from .config import get_settings
 
@@ -141,6 +142,8 @@ async def on_message(ev: dict) -> None:
     sender_open_id = ((sender.get("sender_id") or {}).get("open_id")) or ""
     sender_type = sender.get("sender_type") or "user"
     mentions_bot = any(((m.get("id") or {}).get("open_id")) == BOT_OPEN_ID for m in mentions) if BOT_OPEN_ID else False
+    named = agents.mentioned(mentions) if chat_type != "p2p" else ""  # @ 了某个岗位助手自己的机器人：当成问它
+    mentions_bot = mentions_bot or bool(named)
     text = message_text(msg.get("message_type") or "text", msg.get("content") or "", mentions)
     created = int(int(msg.get("create_time") or 0) / 1000) or tu.now()
 
@@ -164,6 +167,8 @@ async def on_message(ev: dict) -> None:
     others: dict[str, str] = {}
     for m in mentions:
         oid = (m.get("id") or {}).get("open_id") or ""
+        if (m.get("name") or "") in agents.BOT_NAMES:  # 岗位助手的机器人不是人
+            continue
         if oid and oid != BOT_OPEN_ID:
             others[m.get("name") or oid] = oid
             if chat_type != "p2p":
@@ -182,6 +187,10 @@ async def on_message(ev: dict) -> None:
             return
         from . import docs
         await docs.handle(chat_id, message_id, text, sender_open_id)  # 文档链接：读进来建索引（消息照常识别）
+        if sender_type in alarms.BOT_SENDERS and await _from_our_agent(message_id):
+            # 岗位助手用自己的机器人发的话：主机器人也会收到，不当告警、不进识别
+            await db.execute("UPDATE messages SET processed=1 WHERE id=?", (rid,))
+            return
         if sender_type in alarms.BOT_SENDERS and not mentions_bot and (not BOT_OPEN_ID or sender_open_id != BOT_OPEN_ID):
             if await alarms.from_bot_message(chat_id, message_id, text):  # 其他机器人发的设备告警：按群设置直接派单
                 await db.execute("UPDATE messages SET processed=1 WHERE id=?", (rid,))
@@ -189,9 +198,22 @@ async def on_message(ev: dict) -> None:
 
     if mentions_bot or chat_type == "p2p":
         row = await db.fetchone("SELECT * FROM messages WHERE id=?", (rid,))
-        await assistant.handle(row, others)
+        await assistant.handle(row, others, named=named)
     else:
         extractor.schedule(chat_id)
+
+
+async def _from_our_agent(message_id: str) -> bool:
+    """这条机器人消息是不是岗位助手用自己的应用发的。发送接口返回后才记进 agent_messages，
+    事件可能先到，所以没查到时稍等再查两次（只在有助手配了自己应用时才等）。"""
+    if not feishu.OWN_APPS:
+        return False
+    for i in range(3):
+        if await db.fetchone("SELECT 1 FROM agent_messages WHERE message_id=?", (message_id,)):
+            return True
+        if i < 2:
+            await asyncio.sleep(0.6)
+    return False
 
 
 async def on_bot_added(ev: dict) -> None:
@@ -307,7 +329,9 @@ async def on_card_action(value: dict, operator: str, chat_id: str = "") -> tuple
         if ok:
             t = await tickets.get(tid) or {}
             card = await tickets.update_card_for(eid, await tickets.actor_name(operator, t.get("chat_id", "")))
-            return msg, "success", card or cards.plain_card(f"<font color='grey'>#{tid} 这次改动已撤销</font>")
+            # 按钮回调直接回的卡片不经过发送函数：主机器人替岗位助手发的，标题照样带上助手名字
+            return msg, "success", feishu.label_card(card, t.get("agent") or "") or cards.plain_card(
+                f"<font color='grey'>#{tid} 这次改动已撤销</font>")
         return msg, "error", None
     else:
         return "不认识的按钮", "error", None
@@ -360,8 +384,14 @@ def _h_user_added(data: P2ImChatMemberUserAddedV1) -> None:
 
 
 async def _card_action_late_aware(value: dict, operator: str, message_id: str, chat_id: str,
-                                  timed_out: threading.Event) -> tuple[str, str, dict | None]:
-    """按钮处理超过等待时间时，提示已经回过「处理中」；如果最后是失败，在卡片下面补一句原因。"""
+                                  timed_out: threading.Event, ids: dict | None = None) -> tuple[str, str, dict | None]:
+    """按钮处理超过等待时间时，提示已经回过「处理中」；如果最后是失败，在卡片下面补一句原因。
+    ids：岗位助手自己的应用收到的回调里操作人的 user_id、union_id——open_id 每个应用不一样，要换回主机器人的。"""
+    if ids is not None:
+        operator = await feishu.main_open_id(ids.get("user_id") or "", ids.get("union_id") or "")
+        if not operator:
+            return ("没认出你是谁：岗位助手的应用要开通 contact:user.employee_id:readonly，主机器人要能读通讯录",
+                    "error", None)
     text, kind, card = await on_card_action(value, operator, chat_id)
     if timed_out.is_set() and kind == "error" and message_id:
         try:
@@ -371,7 +401,8 @@ async def _card_action_late_aware(value: dict, operator: str, message_id: str, c
     return text, kind, card
 
 
-def _h_card(data: P2CardActionTrigger) -> P2CardActionTriggerResponse:
+def _h_card(data: P2CardActionTrigger, app: feishu.Voice | None = None) -> P2CardActionTriggerResponse:
+    """app：回调是岗位助手自己的应用收到的（它发的卡片）。"""
     ev = _to_dict(data).get("event") or {}
     value = (ev.get("action") or {}).get("value") or {}
     if isinstance(value, str):
@@ -382,11 +413,13 @@ def _h_card(data: P2CardActionTrigger) -> P2CardActionTriggerResponse:
     form = (ev.get("action") or {}).get("form_value")
     if isinstance(form, dict) and isinstance(value, dict):  # 表单提交（审批卡的意见输入框）：输入的内容放进 _form
         value = {**value, "_form": form}
-    operator = (ev.get("operator") or {}).get("open_id") or ""
+    op = ev.get("operator") or {}
+    operator = op.get("open_id") or ""
     message_id = (ev.get("context") or {}).get("open_message_id") or ""
     chat_id = (ev.get("context") or {}).get("open_chat_id") or ""
     timed_out = threading.Event()
-    fut = _submit(_card_action_late_aware(value, operator, message_id, chat_id, timed_out))
+    ids = {"user_id": op.get("user_id") or "", "union_id": op.get("union_id") or ""} if app else None
+    fut = _submit(_card_action_late_aware(value, operator, message_id, chat_id, timed_out, ids))
     resp = P2CardActionTriggerResponse()
     try:
         text, kind, card = fut.result(timeout=CARD_WAIT)
@@ -403,6 +436,27 @@ def _h_card(data: P2CardActionTrigger) -> P2CardActionTriggerResponse:
 
 def ws_alive() -> bool:
     return WS_THREAD is not None and WS_THREAD.is_alive()
+
+
+def _agent_clients(wsc, loop: asyncio.AbstractEventLoop, domain: str) -> None:
+    """岗位助手自己的应用：各开一条长连接，只收按钮回调（消息由主机器人收，群里 @ 它时按名字认）。
+    SDK 的长连接用模块级的事件循环，几条连接不能各开线程，所以和主连接放在同一个循环里：先连上，
+    心跳交给循环，主连接 start() 以后一起跑（用的是 SDK 内部的 _connect、_ping_loop、_reconnect，升级 SDK 时要核对）。
+    连不上或断了就先用主机器人替它说话（agents.app_down），重连上再换回来。"""
+    for v in agents.own_apps():
+        handler = (lark.EventDispatcherHandler.builder("", "")
+                   .register_p2_card_action_trigger(lambda data, v=v: _h_card(data, v))
+                   .build())
+        cli = lark.ws.Client(v.app_id, v.app_secret, event_handler=handler, log_level=lark.LogLevel.INFO, domain=domain)
+        cli.on_reconnecting = lambda k=v.key: loop.call_soon_threadsafe(agents.app_down, k, "长连接断了，在重连")
+        cli.on_reconnected = lambda k=v.key: loop.call_soon_threadsafe(agents.app_up, k)
+        try:
+            wsc.loop.run_until_complete(cli._connect())
+            wsc.loop.create_task(cli._ping_loop())
+            log.info("岗位助手 %s 的长连接已连上", v.name)
+        except Exception as e:
+            loop.call_soon_threadsafe(agents.app_down, v.key, f"长连接没连上：{e}")
+            wsc.loop.create_task(cli._reconnect())
 
 
 def start_ws(loop: asyncio.AbstractEventLoop, bot_open_id: str, on_dead) -> threading.Thread:
@@ -426,6 +480,12 @@ def start_ws(loop: asyncio.AbstractEventLoop, bot_open_id: str, on_dead) -> thre
                        .build())
             cli = lark.ws.Client(s.feishu_app_id, s.feishu_app_secret, event_handler=handler,
                                  log_level=lark.LogLevel.INFO, domain=s.feishu_domain)
+            try:
+                _agent_clients(wsc, loop, s.feishu_domain)
+            except Exception:  # 岗位助手的连接出什么错都不能挡住主连接
+                log.exception("岗位助手的长连接启动出错，先都用主机器人发")
+                for v in agents.own_apps():
+                    loop.call_soon_threadsafe(agents.app_down, v.key, "长连接启动出错")
             cli.start()
             log.critical("飞书长连接意外结束")
         except BaseException:

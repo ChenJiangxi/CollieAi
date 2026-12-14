@@ -4,9 +4,9 @@ import json
 import logging
 import re
 
-from . import (alarms, approvals, bitable, datasources, db, decisions, delegations, digest, docs, entities, expertise, feishu,
-               handover, knowledge, learning, links, llm, mentoring, minutes, onboarding, people, prompts, report, roles,
-               signoff, tickets, transfer, warroom)
+from . import (agents, alarms, approvals, bitable, datasources, db, decisions, delegations, digest, docs, entities,
+               expertise, feishu, handover, knowledge, learning, links, llm, mentoring, minutes, onboarding, people, prompts,
+               report, roles, signoff, tickets, transfer, warroom)
 from . import timeutil as tu
 from .cards import STATUS, status_label
 from .config import get_settings
@@ -294,7 +294,7 @@ async def _brief(t: dict) -> dict:
     if stand_in and t["status"] in tickets.ACTIVE:
         owner += f"（请假，{await people.name_of(stand_in, t['chat_id'])}代理）"
     return {"id": t["id"], "状态": signoff.model_hint(t) or STATUS[t["status"]][0], "标题": t["title"],
-            "负责人": owner,
+            "负责人": owner, "跟进的助手": agents.name_of(t.get("agent") or "") or get_settings().bot_name,
             "协办": [await people.name_of(x, t["chat_id"]) for x in tickets.collaborators_of(t)],
             "截止": tu.fmt_model(t.get("due_at")),
             "超时": bool(t.get("due_at") and t["status"] == "open" and t["due_at"] < tu.now()),
@@ -848,12 +848,24 @@ def _clean(text: str) -> str:
     return text.strip()
 
 
-async def handle(message: dict, mentions: dict[str, str]) -> None:
-    """message 是 messages 表里的一行。"""
+async def _who_answers(ctx: Ctx, named: str) -> dict | None:
+    """该哪个岗位助手答（agents.route_question）：点名的 > 问题里提到的工单归谁 > 关键字；都不是由 Collie 答。"""
+    ids = [int(x) for x in re.findall(r"#(\d{1,6})", ctx.text)][:5]
+    owners = []
+    for tid in ids:
+        t = await tickets.get(tid)
+        if t and await ctx.sees_ticket(t):
+            owners.append(t.get("agent") or "")
+    return agents.get(agents.route_question(ctx.text, owners, named))
+
+
+async def handle(message: dict, mentions: dict[str, str], named: str = "") -> None:
+    """message 是 messages 表里的一行。named：群里 @ 了哪个岗位助手自己的机器人。"""
     chat_id, chat_type, asker = message["chat_id"], message["chat_type"], message["sender_open_id"]
     ctx = await Ctx(chat_id, chat_type, asker, mentions).load()
     ctx.text = (message.get("text") or "").strip()
     ctx.message_id = message.get("message_id") or ""
+    agent = await _who_answers(ctx, named)
     chat = await people.ensure_chat(chat_id) if chat_type != "p2p" else None
     s = people.settings_of(chat)
     members = ""
@@ -882,7 +894,7 @@ async def handle(message: dict, mentions: dict[str, str]) -> None:
         if pending_ap:
             members += "\n本群审批中的：\n" + "\n".join(approvals.model_line(a) for a in pending_ap)
     system = prompts.ASSISTANT_SYSTEM.format(
-        bot=get_settings().bot_name, now=tu.now_for_model(),
+        bot=agent["name"] if agent else get_settings().bot_name, agent=agents.persona_prompt(agent), now=tu.now_for_model(),
         where=f"你在群「{(chat or {}).get('name') or ''}」里。" if chat_type != "p2p" else "这是私聊。",
         role=f"群说明：{s['role']}" if s.get("role") else "",
         asker=await people.name_of(asker, chat_id) if chat_type != "p2p" else "私聊对象", members=members)
@@ -899,11 +911,13 @@ async def handle(message: dict, mentions: dict[str, str]) -> None:
     if mentions:
         user += "\n（这条消息里 @ 到的人：" + "、".join(mentions) + "）"
     msgs: list[dict] = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    allowed = set((agent or {}).get("tools") or [])  # 助手设了能用的工具就只给这些，没设给全部
+    tools = [x for x in TOOLS if x["function"]["name"] in allowed] if allowed else TOOLS
 
     answer = ""
     try:
         for _ in range(MAX_STEPS):
-            res = await llm.chat(msgs, tools=TOOLS, purpose="ask")
+            res = await llm.chat(msgs, tools=tools, purpose="ask")
             calls = res["tool_calls"]
             if not calls:
                 answer = res["content"]
@@ -932,6 +946,7 @@ async def handle(message: dict, mentions: dict[str, str]) -> None:
         from . import privacy
         answer = privacy.mask(answer)
     try:
-        await feishu.reply_text(message["message_id"], answer[:3000])
+        with feishu.speaking_as(agent["key"] if agent else ""):  # 由答这个问题的岗位助手回复
+            await feishu.reply_text(message["message_id"], answer[:3000])
     except feishu.FeishuError as e:
         log.error("回复消息失败：%s", e)

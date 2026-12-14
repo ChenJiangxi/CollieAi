@@ -20,7 +20,8 @@ import json
 import logging
 import re
 
-from . import db, delegations, entities, expertise, feishu, handover, knowledge, learning, llm, people, roles, tickets, usage
+from . import (agents, db, delegations, entities, expertise, feishu, handover, knowledge, learning, llm, people, roles,
+               tickets, usage)
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -176,7 +177,8 @@ async def _repeat(t: dict, summary: str, reply_to: str) -> None:
             + ("这张单已标处理完，验收前请再确认现场。" if t["status"] == "resolved" else ""))
     try:
         if reply_to:  # 其他机器人发的：回在那条告警下面
-            await feishu.reply_text(reply_to, text)
+            with agents.speaking(t):
+                await feishu.reply_text(reply_to, text)
         else:
             await tickets._say(t, text)
     except feishu.FeishuError as e:
@@ -218,7 +220,9 @@ async def receive(chat_id: str, alarm: dict, *, via: str, reply_to: str = "", as
     instructions = f"{action.rstrip('。；;，,. ')}，{phrase}完成"
     if not reply_to:  # 告警接口、风险监控：先在群里说一句告警摘要，卡片回在它下面
         try:
-            reply_to = await feishu.send_text(chat_id, f"⚠️ 设备数据异常：{summary}")
+            # 告警摘要由要接这张单的岗位助手说（一般是设备助手），和随后的维修工单卡片一个口径
+            with feishu.speaking_as(agents.route("设备", title, body, equipment, part, process)):
+                reply_to = await feishu.send_text(chat_id, f"⚠️ 设备数据异常：{summary}")
         except feishu.FeishuError as e:
             log.warning("发告警摘要失败：%s", e)
     t = await tickets.create(chat_id, title=title, detail=body, priority=priority, category="设备",

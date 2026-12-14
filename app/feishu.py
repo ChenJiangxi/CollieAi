@@ -1,8 +1,13 @@
 """飞书开放平台的 REST 调用（异步、只写用到的接口）。收消息和卡片回调走 SDK 的长连接，见 events.py。"""
 
+import copy
 import json
 import logging
+import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 
 import httpx
 
@@ -11,7 +16,7 @@ from .config import get_settings
 log = logging.getLogger(__name__)
 
 _client: httpx.AsyncClient | None = None
-_token: dict = {"value": "", "expires": 0.0}
+_tokens: dict[str, dict] = {}  # app_id -> {value, expires}；主机器人和各岗位助手自己的应用各一份
 TOKEN_ERRORS = {99991661, 99991663, 99991664, 99991665, 99991668}
 
 
@@ -41,26 +46,29 @@ async def close() -> None:
         _client = None
 
 
-async def token(force: bool = False) -> str:
-    if not force and _token["value"] and _token["expires"] > time.time() + 120:
-        return _token["value"]
+async def token(force: bool = False, app: "Voice | None" = None) -> str:
+    """tenant_access_token。app 是岗位助手自己的飞书应用（见下面「发言身份」），不传就是主机器人。"""
     s = get_settings()
+    app_id, secret = (app.app_id, app.app_secret) if app and app.app_id else (s.feishu_app_id, s.feishu_app_secret)
+    cached = _tokens.get(app_id) or {}
+    if not force and cached.get("value") and cached.get("expires", 0) > time.time() + 120:
+        return cached["value"]
     try:
         r = await client().post("/open-apis/auth/v3/tenant_access_token/internal",
-                                json={"app_id": s.feishu_app_id, "app_secret": s.feishu_app_secret})
+                                json={"app_id": app_id, "app_secret": secret})
         data = r.json()
     except (httpx.HTTPError, ValueError) as e:
         raise FeishuError(-1, f"{e.__class__.__name__}: {e}", "tenant_access_token") from e
     if data.get("code") != 0:
         raise FeishuError(data.get("code", -1), data.get("msg", ""), "tenant_access_token")
-    _token["value"] = data["tenant_access_token"]
-    _token["expires"] = time.time() + int(data.get("expire", 7200))
-    return _token["value"]
+    _tokens[app_id] = {"value": data["tenant_access_token"], "expires": time.time() + int(data.get("expire", 7200))}
+    return _tokens[app_id]["value"]
 
 
-async def call(method: str, path: str, params: dict | None = None, body: dict | None = None) -> dict:
+async def call(method: str, path: str, params: dict | None = None, body: dict | None = None,
+               app: "Voice | None" = None) -> dict:
     for attempt in range(2):
-        t = await token(force=attempt > 0)
+        t = await token(force=attempt > 0, app=app)
         try:
             r = await client().request(method, path, params=params, json=body,
                                        headers={"Authorization": f"Bearer {t}"})
@@ -81,8 +89,9 @@ async def call(method: str, path: str, params: dict | None = None, body: dict | 
 
 # ---------- 机器人自己 ----------
 
-async def bot_info() -> dict:
-    t = await token()
+async def bot_info(app: "Voice | None" = None) -> dict:
+    """机器人信息（open_id、app_name、activate_status）；app 是岗位助手自己的应用。"""
+    t = await token(app=app)
     try:
         r = await client().get("/open-apis/bot/v3/info", headers={"Authorization": f"Bearer {t}"})
         data = r.json()
@@ -105,47 +114,229 @@ def card_at(open_id: str) -> str:
     return f"<at id={open_id}></at>" if open_id else "未定"
 
 
+# ---------- 发言身份（岗位助手，见 agents.py） ----------
+# 工单归给某个岗位助手时，关于这张单的话由它来说：agents.speaking(t) 设好 SPEAKER，下面的发消息函数照它发——
+# 助手配了自己的飞书应用，就用它自己的机器人发（文字和卡片里 @ 的人换成 user_id，同一企业里各应用通用）；
+# 没配、或者它的机器人不在这个群、发失败了，就用主机器人发，卡片标题前加「质量助手 · 」，文字前加「【质量助手】」。
+# 卡片只能由发它的机器人更新，所以用助手自己的应用发出的消息记在 agent_messages 表里，patch_card 照着找回同一个应用。
+# 私信一律由主机器人发（岗位助手的应用不一定把所有人都加进了可用范围）。
+
+@dataclass(frozen=True)
+class Voice:
+    key: str
+    name: str             # 「质量助手」
+    app_id: str = ""      # 它自己的飞书应用；空表示没配，用主机器人发
+    app_secret: str = ""
+
+
+VOICES: dict[str, Voice] = {}  # 在用的岗位助手（agents.reload 写入）；自己的应用暂时用不了的，app_id 为空
+OWN_APPS: dict[str, Voice] = {}  # 配了自己飞书应用的助手（不管现在长连接通不通），更新它发过的卡片要用
+SPEAKER: ContextVar[str] = ContextVar("collie_speaker", default="")
+_AT_TEXT = re.compile(r'<at user_id="([^"]+)">')
+_AT_CARD = re.compile(r"<at id=([^>\s]+)>")
+
+
+@contextmanager
+def speaking_as(key: str):
+    """这段代码里发的消息算谁说的（岗位助手的 key；空串是 Collie 自己）。"""
+    tok = SPEAKER.set(key or "")
+    try:
+        yield
+    finally:
+        SPEAKER.reset(tok)
+
+
+def current_voice() -> Voice | None:
+    k = SPEAKER.get()
+    return VOICES.get(k) if k else None
+
+
+def labeled(content: dict, msg_type: str, v: Voice | None) -> dict:
+    """主机器人替岗位助手说话：卡片标题前加「质量助手 · 」，文字前加「【质量助手】」。没有标题的卡片不动。"""
+    if not v:
+        return content
+    if msg_type == "text":
+        text = content.get("text") or ""
+        return content if text.startswith(f"【{v.name}】") else {**content, "text": f"【{v.name}】{text}"}
+    title = ((content.get("header") or {}).get("title") or {})
+    if not title.get("content") or str(title["content"]).startswith(f"{v.name} · "):
+        return content
+    card = copy.deepcopy(content)
+    card["header"]["title"]["content"] = f"{v.name} · {title['content']}"[:100]
+    return card
+
+
+def label_card(card: dict | None, key: str) -> dict | None:
+    """按钮回调直接回的卡片（events 里撤销后回的灰卡）不经过发送函数，在这里补上助手名字。"""
+    v = VOICES.get(key or "")
+    return labeled(card, "interactive", v) if card and v and not v.app_id else card
+
+
+# 主机器人命名空间里的 open_id -> user_id（同一企业里所有应用通用，@ 人时文字和卡片都认）
+_user_ids: dict[str, str] = {}
+
+
+async def user_id_of(open_id: str) -> str:
+    """要主机器人开通讯录读取（contact:contact.base:readonly 等任一）和 contact:user.employee_id:readonly，
+    并且这个人在应用的通讯录权限范围里。查不到抛 FeishuError。"""
+    if open_id in _user_ids:
+        return _user_ids[open_id]
+    from . import db
+    row = await db.fetchone("SELECT user_id FROM user_ids WHERE open_id=?", (open_id,))
+    if row and row["user_id"]:
+        _user_ids[open_id] = row["user_id"]
+        return row["user_id"]
+    d = await call("GET", f"/open-apis/contact/v3/users/{open_id}", {"user_id_type": "open_id"})
+    u = d.get("user") or {}
+    uid = u.get("user_id") or ""
+    if not uid:
+        raise FeishuError(-1, "通讯录接口没返回 user_id（缺 contact:user.employee_id:readonly 权限？）", "contact user")
+    await db.execute("INSERT OR REPLACE INTO user_ids(open_id, user_id, union_id, updated_at) VALUES(?,?,?,?)",
+                     (open_id, uid, u.get("union_id") or "", int(time.time())))
+    _user_ids[open_id] = uid
+    return uid
+
+
+async def main_open_id(user_id: str = "", union_id: str = "") -> str:
+    """岗位助手自己的应用收到的按钮回调：操作人换回主机器人命名空间里的 open_id（系统里记的都是它）。"""
+    from . import db
+    for col, val in (("user_id", user_id), ("union_id", union_id)):
+        if not val:
+            continue
+        row = await db.fetchone(f"SELECT open_id FROM user_ids WHERE {col}=?", (val,))
+        if row:
+            return row["open_id"]
+        try:
+            d = await call("GET", f"/open-apis/contact/v3/users/{val}", {"user_id_type": col})
+        except FeishuError as e:
+            log.warning("按 %s 查主机器人的 open_id 失败：%s", col, e)
+            continue
+        u = d.get("user") or {}
+        if u.get("open_id"):
+            await db.execute("INSERT OR REPLACE INTO user_ids(open_id, user_id, union_id, updated_at) VALUES(?,?,?,?)",
+                             (u["open_id"], u.get("user_id") or user_id, u.get("union_id") or union_id, int(time.time())))
+            return u["open_id"]
+    return ""
+
+
+async def _for_app(content: dict) -> dict:
+    """发给岗位助手自己的应用之前，把 @ 里主机器人的 open_id 换成 user_id。有一个换不了就抛 FeishuError。"""
+    ids: set[str] = set()
+
+    def collect(node) -> None:
+        if isinstance(node, str):
+            ids.update(_AT_TEXT.findall(node))
+            ids.update(_AT_CARD.findall(node))
+        elif isinstance(node, dict):
+            for v in node.values():
+                collect(v)
+        elif isinstance(node, list):
+            for v in node:
+                collect(v)
+
+    collect(content)
+    ids.discard("all")
+    if not ids:
+        return content
+    mapping = {x: await user_id_of(x) for x in ids}
+
+    def swap(node):
+        if isinstance(node, str):
+            node = _AT_TEXT.sub(lambda m: f'<at user_id="{mapping.get(m.group(1), m.group(1))}">', node)
+            return _AT_CARD.sub(lambda m: f"<at id={mapping.get(m.group(1), m.group(1))}>", node)
+        if isinstance(node, dict):
+            return {k: swap(v) for k, v in node.items()}
+        if isinstance(node, list):
+            return [swap(v) for v in node]
+        return node
+
+    return swap(content)
+
+
+async def _sender_app(message_id: str) -> str:
+    """这条消息是哪个岗位助手用自己的应用发的（空串是主机器人）。没有助手配自己的应用时不查库（体检只读）。"""
+    if not OWN_APPS:
+        return ""
+    from . import db
+    row = await db.fetchone("SELECT agent FROM agent_messages WHERE message_id=?", (message_id,))
+    return (row or {}).get("agent") or ""
+
+
+async def _deliver(msg_type: str, content: dict, chat_id: str = "", reply_to: str = "") -> str:
+    v = current_voice()
+    if v and v.app_id:
+        try:
+            body = await _for_app(content)
+            mid = await (reply_message(reply_to, msg_type, body, app=v) if reply_to
+                         else post_message("chat_id", chat_id, msg_type, body, app=v))
+            if mid:
+                from . import db
+                await db.execute("INSERT OR REPLACE INTO agent_messages(message_id, agent, created_at) VALUES(?,?,?)",
+                                 (mid, v.key, int(time.time())))
+            return mid
+        except FeishuError as e:  # 它的机器人不在群里、没权限、查不到 user_id：改用主机器人说
+            log.info("%s 用自己的飞书应用发消息失败（%s），改用主机器人发", v.name, e)
+    body = labeled(content, msg_type, v)
+    return await (reply_message(reply_to, msg_type, body) if reply_to else post_message("chat_id", chat_id, msg_type, body))
+
+
 async def send_text(chat_id: str, text: str) -> str:
-    d = await call("POST", "/open-apis/im/v1/messages", {"receive_id_type": "chat_id"},
-                   {"receive_id": chat_id, "msg_type": "text", "content": json.dumps({"text": text}, ensure_ascii=False)})
-    return d.get("message_id", "")
+    return await _deliver("text", {"text": text}, chat_id=chat_id)
 
 
 async def reply_text(message_id: str, text: str) -> str:
-    d = await call("POST", f"/open-apis/im/v1/messages/{message_id}/reply", None,
-                   {"msg_type": "text", "content": json.dumps({"text": text}, ensure_ascii=False)})
-    return d.get("message_id", "")
+    return await _deliver("text", {"text": text}, reply_to=message_id)
 
 
 async def send_card(chat_id: str, card: dict) -> str:
-    d = await call("POST", "/open-apis/im/v1/messages", {"receive_id_type": "chat_id"},
-                   {"receive_id": chat_id, "msg_type": "interactive", "content": json.dumps(card, ensure_ascii=False)})
-    return d.get("message_id", "")
+    return await _deliver("interactive", card, chat_id=chat_id)
 
 
 async def reply_card(message_id: str, card: dict) -> str:
-    d = await call("POST", f"/open-apis/im/v1/messages/{message_id}/reply", None,
-                   {"msg_type": "interactive", "content": json.dumps(card, ensure_ascii=False)})
-    return d.get("message_id", "")
+    return await _deliver("interactive", card, reply_to=message_id)
 
 
 async def send_text_to_user(open_id: str, text: str) -> str:
     """私信（用户要在应用的可用范围里）。"""
-    d = await call("POST", "/open-apis/im/v1/messages", {"receive_id_type": "open_id"},
-                   {"receive_id": open_id, "msg_type": "text", "content": json.dumps({"text": text}, ensure_ascii=False)})
-    return d.get("message_id", "")
+    return await post_message("open_id", open_id, "text", labeled({"text": text}, "text", current_voice()))
 
 
 async def send_card_to_user(open_id: str, card: dict) -> str:
-    d = await call("POST", "/open-apis/im/v1/messages", {"receive_id_type": "open_id"},
-                   {"receive_id": open_id, "msg_type": "interactive", "content": json.dumps(card, ensure_ascii=False)})
-    return d.get("message_id", "")
+    return await post_message("open_id", open_id, "interactive", labeled(card, "interactive", current_voice()))
 
 
 async def patch_card(message_id: str, card: dict) -> None:
-    """更新机器人发出的卡片（卡片 config 里要有 update_multi=true，所有人看到的都会变）。"""
+    """更新机器人发出的卡片（卡片 config 里要有 update_multi=true，所有人看到的都会变）。
+    只能由发这张卡的机器人更新：岗位助手用自己的应用发的，仍用那个应用改。"""
+    sender = await _sender_app(message_id)
+    if sender:  # 更新卡片走接口，不需要它的长连接通着，所以用 OWN_APPS（长连接断了也照样能改）
+        v = OWN_APPS.get(sender)
+        if not v:
+            raise FeishuError(-1, f"这张卡片是岗位助手 {sender} 用自己的应用发的，它的应用现在没配，改不了", "patch card")
+        await update_message(message_id, await _for_app(card), app=v)
+        return
+    await update_message(message_id, labeled(card, "interactive", current_voice()))
+
+
+# ---------- 发消息的底层接口（演示模式替换的是这三个） ----------
+
+async def post_message(receive_id_type: str, receive_id: str, msg_type: str, content: dict,
+                       app: Voice | None = None) -> str:
+    d = await call("POST", "/open-apis/im/v1/messages", {"receive_id_type": receive_id_type},
+                   {"receive_id": receive_id, "msg_type": msg_type, "content": json.dumps(content, ensure_ascii=False)},
+                   app=app)
+    return d.get("message_id", "")
+
+
+async def reply_message(message_id: str, msg_type: str, content: dict, app: Voice | None = None) -> str:
+    d = await call("POST", f"/open-apis/im/v1/messages/{message_id}/reply", None,
+                   {"msg_type": msg_type, "content": json.dumps(content, ensure_ascii=False)}, app=app)
+    return d.get("message_id", "")
+
+
+async def update_message(message_id: str, content: dict, app: Voice | None = None) -> None:
     await call("PATCH", f"/open-apis/im/v1/messages/{message_id}", None,
-               {"content": json.dumps(card, ensure_ascii=False)})
+               {"content": json.dumps(content, ensure_ascii=False)}, app=app)
 
 
 async def download_resource(message_id: str, file_key: str, kind: str = "image",

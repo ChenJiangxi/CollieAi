@@ -1,0 +1,421 @@
+"""岗位助手：计划、质量、设备、物料、安全五个内置助手，都能改、能停用，也能在看板上加自定义的。
+
+所有助手共用同一套组织记忆（工单、经验、标准做法、规矩、谁懂什么），区别在三处：
+- 归属：每张工单按类别、设备、件号、关键字归给一个助手（tickets.agent），一个都不合适就由 Collie 自己跟；
+- 问答：@Collie 的问题先判断该哪个助手答（点名 > 提到的工单 > 关键字），助手带着自己的岗位说明回答；
+- 发言身份：关于这张单的话由它来说（speaking(t)）。配了自己的飞书应用（app_id_env、app_secret_env 指向的
+  环境变量都有值）就用它自己的机器人发，否则用主机器人发、卡片标题前加「质量助手 · 」（见 feishu.py「发言身份」）。
+
+助手列表很小，启动和每次修改后读进内存（_cache），路由和发消息时直接用，不查库。
+"""
+
+import json
+import logging
+import os
+import re
+
+from . import db, feishu
+from . import timeutil as tu
+from .expertise import norm, same
+
+log = logging.getLogger(__name__)
+
+NAME_LEN = 12
+MAX_KEYWORDS = 40
+MAX_ITEMS = 20  # 设备、件号各最多几个
+PERSONA_LEN = 600
+MIN_SCORE = 2   # 至少命中一个关键字才归给助手
+CATEGORY_SCORE = 10
+EQUIPMENT_SCORE = 8
+KEYWORD_SCORE = 2
+MAX_KEYWORD_HITS = 3
+
+# 内置助手。改过的以库里为准；看板「恢复默认」回到这里的写法
+BUILTIN = [
+    {"key": "plan", "name": "计划助手", "role": "计划",
+     "domains": {"categories": ["计划"], "keywords": ["交付", "交期", "排产", "计划", "订单", "产量", "欠产", "发货",
+                                                    "产能", "节拍", "进度", "插单", "出货", "达成率"]},
+     "persona": "负责交付和排产：订单交期、产量欠产、排产调整、插单、产线节拍。先看交付风险——哪张单、哪批货可能来不及、"
+                "差多少；问到订单、产量、交期用 ask_data 查，说清数据来自哪个系统。建议要落到谁、什么时候之前。"},
+    {"key": "quality", "name": "质量助手", "role": "质量",
+     "domains": {"categories": ["质量", "工艺"], "keywords": ["开裂", "裂纹", "毛刺", "尺寸", "超差", "不良", "返工", "报废",
+                                                          "缺陷", "划伤", "变形", "检验", "首件", "客诉", "外观", "批次",
+                                                          "8D", "让步", "放行", "质量", "扭矩", "合格率"]},
+     "persona": "负责质量：不良、开裂、毛刺、尺寸超差、来料检验、客诉、返工报废。先讲已批准的标准做法，再讲以前的处理经验；"
+                "留意是不是反复出问题、有没有违反本群的规矩。报废、放行这类要上级批准的事，提醒走审批。"},
+    {"key": "equipment", "name": "设备助手", "role": "设备",
+     "domains": {"categories": ["设备"], "keywords": ["故障", "停机", "报警", "告警", "维修", "保养", "润滑", "油压",
+                                                    "液压", "电机", "模具", "压力机", "机器人", "传感器", "温度",
+                                                    "换模", "异响", "漏油", "导轨", "主轴", "伺服", "PLC"]},
+     "persona": "负责设备：故障、停机、报警、保养、模具。先用 profile 查这台设备的档案和历史故障，讲以前怎么修的、谁修过；"
+                "先保证安全再处理，停线、等备件要说清楚影响多大、要多久。"},
+    {"key": "material", "name": "物料助手", "role": "物料",
+     "domains": {"categories": ["物料"], "keywords": ["缺料", "来料", "库存", "供应商", "到货", "备件", "物料", "领料",
+                                                    "螺栓", "螺母", "采购", "断供", "仓库", "收货", "齐套", "替代料"]},
+     "persona": "负责物料：缺料、来料、库存、到货、备件、供应商。先查库存和到货（ask_data），说清还能撑多久、会影响哪些单；"
+                "和外部供应商有关的，注意别把内部信息说出去。"},
+    {"key": "safety", "name": "安全助手", "role": "安全",
+     "domains": {"categories": ["安全"], "keywords": ["安全", "受伤", "工伤", "隐患", "起火", "冒烟", "护栏", "防护", "劳保",
+                                                    "急停", "危化", "泄漏", "触电", "烫伤", "夹手", "叉车", "消防",
+                                                    "安全帽", "光栅"]},
+     "persona": "负责安全：受伤、隐患、防护、劳保、危化品、消防。先提醒停下危险作业、保护现场、需要时送医，再讲以前的处理"
+                "和相关规矩；安全的事不往后拖，该停线就说停线。"},
+]
+BUILTIN_KEYS = [a["key"] for a in BUILTIN]
+
+_cache: list[dict] = []  # 全部助手（含停用的），按 sort 排
+
+
+def _env_names(key: str) -> tuple[str, str]:
+    """内置助手默认从这两个环境变量读它自己的飞书应用凭据，比如 AGENT_QUALITY_APP_ID。"""
+    k = re.sub(r"[^A-Za-z0-9]", "_", key).upper()
+    return f"AGENT_{k}_APP_ID", f"AGENT_{k}_APP_SECRET"
+
+
+def _parse(row: dict) -> dict:
+    a = dict(row)
+    try:
+        a["domains"] = json.loads(a.get("domains") or "{}")
+    except ValueError:
+        a["domains"] = {}
+    try:
+        a["tools"] = json.loads(a.get("tools") or "[]")
+    except ValueError:
+        a["tools"] = []
+    a["enabled"] = bool(a.get("enabled"))
+    a["builtin"] = bool(a.get("builtin"))
+    return a
+
+
+async def init() -> None:
+    """启动时：补上缺的内置助手、读进内存、给还没归属的旧工单补一次归属（只做一次）。"""
+    for i, b in enumerate(BUILTIN):
+        id_env, secret_env = _env_names(b["key"])
+        await db.execute(
+            "INSERT OR IGNORE INTO agents(key, name, role, domains, persona, tools, app_id_env, app_secret_env, enabled,"
+            " builtin, sort, updated_at) VALUES(?,?,?,?,?,?,?,?,1,1,?,?)",
+            (b["key"], b["name"], b["role"], json.dumps(b["domains"], ensure_ascii=False), b["persona"], "[]",
+             id_env, secret_env, i, tu.now()))
+    await reload()
+    if not await db.kv_get("agents_backfill"):
+        await backfill()
+        await db.kv_set("agents_backfill", tu.now())
+
+
+async def reload() -> None:
+    """重读助手列表，登记发言身份。"""
+    global _cache
+    _cache = [_parse(r) for r in await db.fetchall("SELECT * FROM agents ORDER BY sort, key")]
+    _register()
+
+
+_down: dict[str, str] = {}      # 自己的飞书应用暂时用不了的助手 -> 原因（长连接没连上、凭据不对），先用主机器人发
+BOT_NAMES: dict[str, str] = {}  # 助手自己机器人在飞书里的名字 -> key（群里 @ 它时认出是谁）
+
+
+def _register() -> None:
+    """在用的助手登记成发言身份；配了自己飞书应用、而且应用能用的带上凭据。"""
+    voices = {}
+    for a in _cache:
+        if not a["enabled"]:
+            continue
+        app_id, secret = app_credentials(a)
+        ok = bool(app_id and secret) and a["key"] not in _down
+        voices[a["key"]] = feishu.Voice(a["key"], a["name"], app_id if ok else "", secret if ok else "")
+    feishu.VOICES.clear()
+    feishu.VOICES.update(voices)
+    feishu.OWN_APPS.clear()
+    feishu.OWN_APPS.update({v.key: v for v in own_apps()})
+
+
+def app_down(key: str, why: str) -> None:
+    """它自己的飞书应用用不了（长连接断了，按钮回调收不到）：先改用主机器人替它说话。"""
+    if key not in _down:
+        log.warning("岗位助手 %s 自己的飞书应用暂时用不了（%s），先用主机器人发", name_of(key) or key, why)
+    _down[key] = why
+    _register()
+
+
+def app_up(key: str) -> None:
+    if _down.pop(key, None) is not None:
+        log.info("岗位助手 %s 自己的飞书应用恢复了", name_of(key) or key)
+        _register()
+
+
+def own_apps() -> list[feishu.Voice]:
+    """配了自己飞书应用的在用助手（不管现在连没连上），长连接要给它们各开一条收按钮回调。"""
+    out = []
+    for a in enabled():
+        app_id, secret = app_credentials(a)
+        if app_id and secret:
+            out.append(feishu.Voice(a["key"], a["name"], app_id, secret))
+    return out
+
+
+async def probe_apps() -> None:
+    """启动时查一遍各助手自己的应用：凭据对不对、机器人开没开，记下机器人名字（群里 @ 它时认人）。"""
+    BOT_NAMES.clear()
+    for v in own_apps():
+        try:
+            info = await feishu.bot_info(app=v)
+        except feishu.FeishuError as e:
+            app_down(v.key, f"拿不到机器人信息：{e.code} {e.msg}")
+            continue
+        if info.get("app_name"):
+            BOT_NAMES[info["app_name"]] = v.key
+        if info.get("activate_status") not in (None, 2):
+            log.warning("岗位助手 %s 的机器人状态是 %s（2 才是启用），用不了时会自动改用主机器人发",
+                        v.name, info.get("activate_status"))
+        log.info("岗位助手 %s 用自己的机器人「%s」发言", v.name, info.get("app_name") or v.app_id)
+
+
+def mentioned(mentions: list[dict]) -> str:
+    """群消息里 @ 了哪个岗位助手（它自己的机器人，按名字认；也认 @ 助手名字本身）。没有返回空串。"""
+    for m in mentions or []:
+        name = (m.get("name") or "").strip()
+        if name in BOT_NAMES and (a := get(BOT_NAMES[name])) and a["enabled"]:
+            return a["key"]
+        a = next((x for x in enabled() if x["name"] == name), None)
+        if a:
+            return a["key"]
+    return ""
+
+
+def app_credentials(a: dict) -> tuple[str, str]:
+    """（App ID, App Secret），没配是空串。值只在这里读，不写进库、不显示。"""
+    return (os.environ.get(a.get("app_id_env") or "", "").strip() if a.get("app_id_env") else "",
+            os.environ.get(a.get("app_secret_env") or "", "").strip() if a.get("app_secret_env") else "")
+
+
+def app_state(a: dict) -> str:
+    """看板和体检显示用：none 没配环境变量名；missing 配了变量名但没值；partial 只有一个有值；ready 两个都有。"""
+    if not a.get("app_id_env") and not a.get("app_secret_env"):
+        return "none"
+    app_id, secret = app_credentials(a)
+    if app_id and secret:
+        return "ready"
+    return "partial" if app_id or secret else "missing"
+
+
+def all_agents() -> list[dict]:
+    return list(_cache)
+
+
+def enabled() -> list[dict]:
+    return [a for a in _cache if a["enabled"]]
+
+
+def get(key: str) -> dict | None:
+    return next((a for a in _cache if a["key"] == key), None) if key else None
+
+
+def name_of(key: str) -> str:
+    """助手名字；没有归属或助手已删除返回空串（显示成 Collie 的由调用方决定）。"""
+    a = get(key)
+    return a["name"] if a else ""
+
+
+def speaking(t: dict | None):
+    """with agents.speaking(t): 这段里关于这张单发的消息由它的岗位助手说（停用了就是 Collie 说）。"""
+    key = (t or {}).get("agent") or ""
+    return feishu.speaking_as(key if (a := get(key)) and a["enabled"] else "")
+
+
+# ---------- 归属 ----------
+
+def _score(a: dict, category: str, text: str, equipment: str, part: str) -> int:
+    d = a.get("domains") or {}
+    s = 0
+    if category and category in (d.get("categories") or []):
+        s += CATEGORY_SCORE
+    hits = sum(1 for k in d.get("keywords") or [] if k and norm(k) in text)
+    s += min(hits, MAX_KEYWORD_HITS) * KEYWORD_SCORE
+    if equipment and any(same(equipment, x) for x in d.get("equipment") or []):
+        s += EQUIPMENT_SCORE
+    if part and any(x and norm(part).startswith(norm(x)) for x in d.get("parts") or []):
+        s += EQUIPMENT_SCORE
+    return s
+
+
+def ranking(category: str = "", title: str = "", detail: str = "", equipment: str = "", part: str = "",
+            process: str = "") -> list[tuple[int, dict]]:
+    """在用的助手按和这件事的相关程度排（只列够格的，分数从高到低）。第 22 项会商用它找「命中两个以上」。"""
+    text = norm(" ".join(x for x in (title, detail, equipment, part, process) if x))
+    scored = [(_score(a, category or "", text, equipment or "", part or ""), a) for a in enabled()]
+    return sorted([x for x in scored if x[0] >= MIN_SCORE], key=lambda x: -x[0])
+
+
+def route(category: str = "", title: str = "", detail: str = "", equipment: str = "", part: str = "",
+          process: str = "") -> str:
+    """这件事归哪个助手（key）；都不够格返回空串，由 Collie 自己跟。同分时排在前面的优先（看板上的顺序）。"""
+    r = ranking(category, title, detail, equipment, part, process)
+    return r[0][1]["key"] if r else ""
+
+
+def route_ticket(t: dict) -> str:
+    return route(t.get("category") or "", t.get("title") or "", t.get("detail") or "", t.get("equipment") or "",
+                 t.get("part") or "", t.get("process") or "")
+
+
+def route_question(text: str, ticket_agents: list[str] | None = None, named: str = "") -> str:
+    """@Collie 的问题该哪个助手答：
+    1. 点名（@ 了助手自己的机器人，或者话里写了「质量助手」）；
+    2. 话里提到的工单（「#12 怎么样了」）归哪个助手；
+    3. 关键字：得分最高的只有一个才交给它；一个都不沾或者打平，Collie 自己答。"""
+    if named and (a := get(named)) and a["enabled"]:
+        return named
+    for a in enabled():
+        if a["name"] and a["name"] in (text or ""):
+            return a["key"]
+    owners = [k for k in dict.fromkeys(ticket_agents or []) if k and (a := get(k)) and a["enabled"]]
+    if len(owners) == 1:
+        return owners[0]
+    if owners:
+        return ""
+    r = ranking(title=text or "")
+    if not r or (len(r) > 1 and r[0][0] == r[1][0]):
+        return ""
+    return r[0][1]["key"]
+
+
+async def backfill() -> int:
+    """给还没归属的工单补一次归属（升级到有岗位助手的版本后第一次启动，或演示种子写完以后）。"""
+    rows = await db.fetchall("SELECT * FROM tickets WHERE agent='' OR agent IS NULL")
+    n = 0
+    for t in rows:
+        key = route_ticket(t)
+        if key:
+            n += await db.update("UPDATE tickets SET agent=? WHERE id=? AND (agent='' OR agent IS NULL)", (key, t["id"]))
+    if n:
+        log.info("给 %s 张旧工单补上了岗位助手归属", n)
+    return n
+
+
+# ---------- 问答 ----------
+
+def persona_prompt(a: dict | None) -> str:
+    """问答系统提示里的岗位说明；Collie 自己答时列出团队里有哪些助手。"""
+    if a:
+        role = f"（岗位：{a['role']}）" if a.get("role") else ""
+        return (f"你是 Collie 团队里的「{a['name']}」{role}。{a.get('persona') or ''}\n"
+                f"其他领域的问题也照样回答（大家共用同一套工单和经验记录），需要时说明该找哪个助手或哪位同事。")
+    team = [x["name"] for x in enabled()]
+    return (f"团队里还有岗位助手：{'、'.join(team)}，工单按领域归它们跟进；你负责其余的事和整体协调。" if team else "")
+
+
+# ---------- 修改（看板） ----------
+
+def _words(v, limit: int, length: int = 20) -> list[str]:
+    if isinstance(v, str):
+        v = re.split(r"[,，、;；\n]+", v)
+    out = []
+    for x in v or []:
+        x = str(x).strip()[:length]
+        if x and x not in out:
+            out.append(x)
+    return out[:limit]
+
+
+def clean(fields: dict) -> tuple[dict, str]:
+    """校验看板提交的助手设置。返回（要写的列, 错误）。"""
+    out: dict = {}
+    if "name" in fields:
+        name = str(fields.get("name") or "").strip()[:NAME_LEN]
+        if not name:
+            return {}, "名字不能为空"
+        out["name"] = name
+    if "role" in fields:
+        out["role"] = str(fields.get("role") or "").strip()[:NAME_LEN]
+    if "persona" in fields:
+        out["persona"] = str(fields.get("persona") or "").strip()[:PERSONA_LEN]
+    if "domains" in fields:
+        d = fields.get("domains") or {}
+        if not isinstance(d, dict):
+            return {}, "归属规则格式不对"
+        out["domains"] = json.dumps({"categories": _words(d.get("categories"), 10, NAME_LEN),
+                                     "keywords": _words(d.get("keywords"), MAX_KEYWORDS),
+                                     "equipment": _words(d.get("equipment"), MAX_ITEMS, 40),
+                                     "parts": _words(d.get("parts"), MAX_ITEMS, 40)}, ensure_ascii=False)
+    if "tools" in fields:
+        out["tools"] = json.dumps(_words(fields.get("tools"), 60, 40))
+    for col in ("app_id_env", "app_secret_env"):
+        if col in fields:
+            v = str(fields.get(col) or "").strip()
+            if v and not re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", v):
+                return {}, "环境变量名只能用大写字母、数字和下划线（比如 AGENT_QUALITY_APP_ID）"
+            out[col] = v
+    if "enabled" in fields:
+        out["enabled"] = 1 if fields.get("enabled") else 0
+    return out, ""
+
+
+async def update(key: str, fields: dict, actor: str) -> tuple[bool, str]:
+    a = get(key)
+    if not a:
+        return False, "没有这个助手"
+    cols, err = clean(fields)
+    if err:
+        return False, err
+    if "name" in cols and any(x["name"] == cols["name"] and x["key"] != key for x in _cache):
+        return False, f"已经有叫「{cols['name']}」的助手了"
+    if not cols:
+        return True, "没有改动"
+    sets = ", ".join(f"{c}=?" for c in cols)
+    await db.execute(f"UPDATE agents SET {sets}, updated_by=?, updated_at=? WHERE key=?",
+                     (*cols.values(), actor, tu.now(), key))
+    await reload()
+    return True, "已保存" + ("，已停用：它跟的单改由 Collie 发言，新单不再归它" if cols.get("enabled") == 0 else "")
+
+
+async def add(fields: dict, actor: str) -> tuple[bool, str, str]:
+    """加一个自定义助手（比如「工艺助手」），返回（是否成功, 说明, key）。"""
+    cols, err = clean({"enabled": True, **fields})
+    if err:
+        return False, err, ""
+    if not cols.get("name"):
+        return False, "名字不能为空", ""
+    if any(x["name"] == cols["name"] for x in _cache):
+        return False, f"已经有叫「{cols['name']}」的助手了", ""
+    n = 1 + max([int(m.group(1)) for x in _cache if (m := re.fullmatch(r"custom(\d+)", x["key"]))] or [0])
+    key = f"custom{n}"
+    id_env, secret_env = _env_names(key)
+    cols.setdefault("app_id_env", id_env)
+    cols.setdefault("app_secret_env", secret_env)
+    cols.setdefault("domains", json.dumps({"categories": [], "keywords": [], "equipment": [], "parts": []}))
+    sort = 1 + max([x.get("sort") or 0 for x in _cache] or [0])
+    names = ", ".join(cols)
+    await db.execute(f"INSERT INTO agents(key, {names}, builtin, sort, updated_by, updated_at) "
+                     f"VALUES(?, {', '.join('?' * len(cols))}, 0, ?, ?, ?)",
+                     (key, *cols.values(), sort, actor, tu.now()))
+    await reload()
+    return True, f"已加「{cols['name']}」", key
+
+
+async def remove(key: str, actor: str) -> tuple[bool, str]:
+    """删自定义助手（内置的只能停用）。它跟的单改回 Collie 自己跟。"""
+    a = get(key)
+    if not a:
+        return False, "没有这个助手"
+    if a["builtin"]:
+        return False, "内置助手不能删，可以停用"
+    await db.execute("DELETE FROM agents WHERE key=?", (key,))
+    n = await db.update("UPDATE tickets SET agent='' WHERE agent=? AND status IN ('draft','open','resolved')", (key,))
+    log.info("%s 删了岗位助手 %s，%s 张在办的单改回 Collie", actor, key, n)
+    await reload()
+    return True, f"已删「{a['name']}」" + (f"，它在跟的 {n} 张单改由 Collie 跟" if n else "")
+
+
+async def reset(key: str, actor: str) -> tuple[bool, str]:
+    """内置助手恢复默认的名字、岗位、归属规则和说明（停用状态和飞书应用的变量名不动）。"""
+    b = next((x for x in BUILTIN if x["key"] == key), None)
+    if not b:
+        return False, "只有内置助手能恢复默认"
+    await db.execute("UPDATE agents SET name=?, role=?, domains=?, persona=?, tools='[]', updated_by=?, updated_at=? "
+                     "WHERE key=?", (b["name"], b["role"], json.dumps(b["domains"], ensure_ascii=False), b["persona"],
+                                     actor, tu.now(), key))
+    await reload()
+    return True, f"「{b['name']}」已恢复默认"
+
+
+def builtin_default(key: str) -> dict | None:
+    return next((x for x in BUILTIN if x["key"] == key), None)

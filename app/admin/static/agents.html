@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>岗位助手 · 管理者看板 · Collie</title>
+<link rel="stylesheet" href="/admin/assets/base.css">
+<style>
+  .layout { display: grid; grid-template-columns: 260px 1fr; gap: 16px; align-items: start; }
+  .groups { padding: 8px; }
+  .groups button { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 6px; border: 0; background: none;
+                   text-align: left; padding: 8px 10px; border-radius: 6px; font-size: 13px; }
+  .groups button:hover { background: var(--hover); }
+  .groups button[aria-current="true"] { background: var(--ink); color: #fff; }
+  .groups button[aria-current="true"] small { color: rgba(255,255,255,.75); }
+  .groups button small { color: var(--ink-3); font-size: 12px; white-space: nowrap; }
+  .groups button.off span:first-child { color: var(--ink-3); text-decoration: line-through; }
+  .groups button[aria-current="true"].off span:first-child { color: rgba(255,255,255,.7); }
+  .groups .sep { height: 1px; background: var(--line-2); margin: 6px 4px; }
+  .groups .collie { padding: 8px 10px; font-size: 12px; color: var(--ink-3); }
+  .form h2 { font-size: 16px; margin-bottom: 4px; }
+  .form .sub { font-size: 12px; color: var(--ink-3); margin-bottom: 8px; }
+  .field { display: grid; grid-template-columns: 96px 1fr; gap: 12px; padding: 14px 0; border-top: 1px solid var(--line-2); align-items: start; }
+  .field > label, .field > .label { font-size: 13px; color: var(--ink-2); padding-top: 4px; }
+  .field .hint { font-size: 12px; color: var(--ink-3); margin-top: 6px; }
+  .field textarea { width: 100%; min-height: 56px; resize: vertical; }
+  .field input[type="text"] { border: 1px solid #d0d3d6; border-radius: 6px; padding: 4px 8px; font-size: 13px; width: 16em; max-width: 100%; }
+  .field input.wide { width: 22em; }
+  .field input.env { width: 22em; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .cats { display: flex; flex-wrap: wrap; gap: 6px; }
+  .cats label { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 14px; padding: 1px 10px; font-size: 13px; cursor: pointer; }
+  .cats input { margin: 0; }
+  .cats label:has(input:checked) { border-color: var(--ink); background: var(--ink); color: #fff; }
+  .switch { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
+  .state { font-size: 13px; }
+  .state.ready { color: var(--green); }
+  .state.partial, .state.down { color: #a35a00; }
+  .envs { display: grid; gap: 6px; }
+  .envs div { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--ink-3); }
+  .envs span { width: 8.5em; white-space: nowrap; }
+  .save { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding-top: 14px; border-top: 1px solid var(--line-2); }
+  .save .grow { flex: 1; }
+  .msg { font-size: 13px; color: var(--ink-3); }
+  .msg.ok { color: var(--green); }
+  .msg.bad { color: var(--red); }
+  .try { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .try input { border: 1px solid #d0d3d6; border-radius: 6px; padding: 4px 8px; font-size: 13px; flex: 1; min-width: 14em; }
+  .try-out { font-size: 13px; margin-top: 8px; color: var(--ink-2); }
+  .try-out b { color: var(--ink); }
+  .readonly .field input, .readonly .field textarea, .readonly .cats input { pointer-events: none; }
+  @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } .field { grid-template-columns: 1fr; gap: 6px; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <b>管理者看板</b>
+    <nav class="tabs" aria-label="看板页面"><a href="/admin">总览</a><a href="/admin/tickets">工单</a><a href="/admin/collab">协作</a><a href="/admin/knowledge">知识</a><a href="/admin/agents" aria-current="page">岗位助手</a><a href="/admin/chats">群设置</a></nav>
+    <span class="grow"></span>
+    <span class="who" id="who"></span>
+  </div>
+</header>
+<main>
+  <div class="layout">
+    <section class="groups" id="list" aria-label="岗位助手"><div class="empty">加载中……</div></section>
+    <div style="display:grid; gap:16px; min-width:0">
+      <section class="form" id="form" aria-live="polite"></section>
+      <section aria-labelledby="h-try">
+        <h2 id="h-try">试试归属</h2>
+        <div class="try">
+          <select id="try-cat" aria-label="类别"><option value="">不选类别</option></select>
+          <input id="try-text" type="search" placeholder="写一句工单标题，比如「540T 滑块异响」" aria-label="工单标题">
+          <button class="btn" id="try-go">看归谁</button>
+        </div>
+        <div class="try-out" id="try-out" role="status"></div>
+      </section>
+    </div>
+  </div>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const NEW = "__new__";
+let data = null, cur = "", canEdit = false;
+
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  if (r.status === 401) { location.href = "/admin/login"; throw new Error("没登录"); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.detail || "出错了");
+  return d;
+}
+
+const words = (s) => String(s || "").split(/[,，、;；\n]+/).map((x) => x.trim()).filter(Boolean);
+
+async function load(keep) {
+  try { data = await api("/admin/api/agents"); }
+  catch (e) { $("#form").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  canEdit = data.can_edit;
+  $("#who").innerHTML = `${esc(data.user.name)} · ${data.user.role === "admin" ? "全局管理员" : "群负责人"}<a href="/admin/logout">退出</a>`;
+  if ($("#try-cat").options.length === 1) {
+    $("#try-cat").insertAdjacentHTML("beforeend", data.categories.map((c) => `<option>${esc(c)}</option>`).join(""));
+  }
+  const want = keep || cur || new URLSearchParams(location.search).get("key") || "";
+  cur = data.agents.some((a) => a.key === want) || want === NEW ? want : (data.agents[0] || {}).key || "";
+  renderList();
+  renderForm();
+}
+
+function renderList() {
+  const rows = data.agents.map((a) => `<button data-key="${esc(a.key)}" aria-current="${a.key === cur}" class="${a.enabled ? "" : "off"}">
+      <span>${esc(a.name)}</span>
+      <small>${a.enabled ? (a.open ? `在跟 ${a.open} 张` : "") : "已停用"}</small></button>`).join("");
+  $("#list").innerHTML = rows +
+    `<div class="collie">其余的单由 ${esc(data.bot)} 自己跟${data.collie_open ? `（现在 ${data.collie_open} 张）` : ""}</div>` +
+    (canEdit ? `<div class="sep"></div><button data-key="${NEW}" aria-current="${cur === NEW}"><span>＋ 加一个助手</span></button>` : "");
+  $("#list").querySelectorAll("button[data-key]").forEach((b) => b.onclick = () => {
+    cur = b.dataset.key;
+    history.replaceState(null, "", "/admin/agents" + (cur && cur !== NEW ? "?key=" + encodeURIComponent(cur) : ""));
+    renderList(); renderForm();
+  });
+}
+
+function blank() {
+  return { key: NEW, name: "", role: "", enabled: true, builtin: false, persona: "", categories: [], keywords: [],
+           equipment: [], parts: [], app_id_env: "", app_secret_env: "", app_state: "none", app_text: "", open: 0 };
+}
+
+function renderForm() {
+  const a = cur === NEW ? blank() : data.agents.find((x) => x.key === cur);
+  if (!a) { $("#form").innerHTML = '<div class="empty">没有岗位助手。</div>'; return; }
+  const isNew = a.key === NEW;
+  const cats = data.categories.map((c) => `<label><input type="checkbox" name="cat" value="${esc(c)}" ${a.categories.includes(c) ? "checked" : ""}>${esc(c)}</label>`).join("");
+  const stateCls = a.app_down ? "down" : a.app_state;
+  $("#form").className = "form" + (canEdit ? "" : " readonly");
+  $("#form").innerHTML = `
+    <h2>${isNew ? "加一个助手" : esc(a.name)}${a.builtin ? '<span class="tag">内置</span>' : ""}</h2>
+    <div class="sub">${isNew ? "比如「工艺助手」：管哪些事、怎么说话都在下面写清楚。" :
+      `${a.enabled ? (a.open ? `在跟 ${a.open} 张没结束的单` : "现在没有在跟的单") : "已停用：新单不再归它，它在跟的单由 " + esc(data.bot) + " 发言"}`}
+      ${canEdit ? "" : " · 只有全局管理员能改"}</div>
+    <div class="field"><label for="f-name">名字</label>
+      <div><input id="f-name" type="text" maxlength="12" value="${esc(a.name)}">
+        <div class="hint">群里卡片标题前会写「${esc(a.name || "质量助手")} · 」，问题里点它的名字就由它答。</div></div></div>
+    ${isNew ? "" : `<div class="field"><span class="label">状态</span>
+      <label class="switch"><input id="f-on" type="checkbox" ${a.enabled ? "checked" : ""}> 在用</label></div>`}
+    <div class="field"><label for="f-role">岗位</label>
+      <div><input id="f-role" type="text" maxlength="12" value="${esc(a.role)}" placeholder="质量">
+        <div class="hint">对应群里的角色名（「王强是本群的质量」），以后主动巡检、会商时找这个角色的人。</div></div></div>
+    <div class="field"><span class="label">管哪些单</span>
+      <div><div class="cats" role="group" aria-label="类别">${cats}</div>
+        <div class="hint">工单类别命中就归它；没命中的再看下面的关键字、设备和件号。</div></div></div>
+    <div class="field"><label for="f-kw">关键字</label>
+      <div><textarea id="f-kw" rows="2">${esc(a.keywords.join("、"))}</textarea>
+        <div class="hint">用顿号或逗号隔开。标题、描述里出现就加分，@${esc(data.bot)} 的问题也按它判断该谁答。</div></div></div>
+    <div class="field"><label for="f-eq">设备</label>
+      <div><input id="f-eq" type="text" class="wide" value="${esc(a.equipment.join("、"))}" placeholder="比如 冲压 B 线 540T">
+        <div class="hint">这些设备上的单一定归它（按设备档案的标准名比）。</div></div></div>
+    <div class="field"><label for="f-part">件号</label>
+      <div><input id="f-part" type="text" class="wide" value="${esc(a.parts.join("、"))}" placeholder="写开头就行，比如 5801">
+        <div class="hint">件号以这些开头的单归它。</div></div></div>
+    <div class="field"><label for="f-persona">岗位说明</label>
+      <div><textarea id="f-persona" rows="4" maxlength="600">${esc(a.persona)}</textarea>
+        <div class="hint">回答问题时先讲什么、提醒什么。所有助手查的是同一套工单、经验、标准做法和规矩。</div></div></div>
+    <div class="field"><span class="label">飞书机器人</span>
+      <div>${isNew ? "" : `<div class="state ${stateCls}">${esc(a.app_down ? "自己的机器人暂时用不了（" + a.app_down + "），先用主机器人发言" : a.app_text)}</div>`}
+        <div class="envs" style="margin-top:6px">
+          <div><span>App ID 变量</span><input id="f-idenv" class="env" type="text" value="${esc(a.app_id_env)}" placeholder="AGENT_QUALITY_APP_ID"></div>
+          <div><span>App Secret 变量</span><input id="f-secenv" class="env" type="text" value="${esc(a.app_secret_env)}" placeholder="AGENT_QUALITY_APP_SECRET"></div>
+        </div>
+        <div class="hint">想让它用自己的头像和名字在群里说话：单独建一个飞书应用，把凭据放进这两个环境变量，重启后生效；看板只显示变量名。不配就由 ${esc(data.bot)} 替它说话。</div></div></div>
+    ${canEdit ? `<div class="save">
+      <button class="btn primary" id="save">${isNew ? "加上" : "保存"}</button>
+      ${a.builtin && a.modified ? '<button class="btn" id="reset">恢复默认</button>' : ""}
+      ${!isNew && !a.builtin ? '<button class="btn" id="del">删除</button>' : ""}
+      <span class="msg" id="msg" role="status"></span></div>` : ""}`;
+  if (!canEdit) {
+    $("#form").querySelectorAll("input, textarea").forEach((x) => x.disabled = true);
+    return;
+  }
+  $("#save").onclick = () => save(a);
+  if ($("#reset")) $("#reset").onclick = () => act(`/admin/api/agents/${encodeURIComponent(a.key)}/reset`, "POST", "恢复默认？名字、岗位、管哪些单和岗位说明会回到出厂设置。");
+  if ($("#del")) $("#del").onclick = () => act(`/admin/api/agents/${encodeURIComponent(a.key)}`, "DELETE", `删除「${a.name}」？它在跟的单改由 ${data.bot} 跟。`);
+}
+
+function collect() {
+  const body = {
+    name: $("#f-name").value.trim(), role: $("#f-role").value.trim(), persona: $("#f-persona").value.trim(),
+    categories: [...document.querySelectorAll('input[name="cat"]:checked')].map((x) => x.value),
+    keywords: words($("#f-kw").value), equipment: words($("#f-eq").value), parts: words($("#f-part").value),
+    app_id_env: $("#f-idenv").value.trim(), app_secret_env: $("#f-secenv").value.trim(),
+  };
+  if ($("#f-on")) body.enabled = $("#f-on").checked;
+  return body;
+}
+
+function say(text, kind) {
+  const m = $("#msg");
+  if (m) { m.textContent = text; m.className = "msg " + (kind || ""); }
+}
+
+async function save(a) {
+  const body = collect();
+  if (!body.name) { say("名字不能为空", "bad"); return; }
+  if (a.enabled && body.enabled === false && a.open && !confirm(`停用「${a.name}」？它在跟的 ${a.open} 张单改由 ${data.bot} 发言，新单不再归它。`)) return;
+  $("#save").disabled = true;
+  try {
+    const r = a.key === NEW
+      ? await api("/admin/api/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      : await api(`/admin/api/agents/${encodeURIComponent(a.key)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    await load(r.key || a.key);
+    say(r.msg, "ok");
+  } catch (e) { say(e.message, "bad"); $("#save").disabled = false; }
+}
+
+async function act(url, method, question) {
+  if (!confirm(question)) return;
+  try {
+    const r = await api(url, { method });
+    await load(method === "DELETE" ? "" : cur);
+    say(r.msg, "ok");
+  } catch (e) { say(e.message, "bad"); }
+}
+
+async function tryRoute() {
+  const text = $("#try-text").value.trim(), cat = $("#try-cat").value;
+  if (!text && !cat) { $("#try-out").textContent = ""; return; }
+  try {
+    const r = await api(`/admin/api/agents/route?text=${encodeURIComponent(text)}&category=${encodeURIComponent(cat)}`);
+    $("#try-out").innerHTML = `归 <b>${esc(r.agent)}</b>` +
+      (r.scores.length ? `<span class="msg">（${r.scores.map((x) => `${esc(x.name)} ${x.score} 分`).join("，")}）</span>`
+                       : `<span class="msg">（哪个助手都不沾，由 ${esc(data ? data.bot : "Collie")} 自己跟）</span>`);
+  } catch (e) { $("#try-out").textContent = e.message; }
+}
+$("#try-go").onclick = tryRoute;
+$("#try-text").addEventListener("keydown", (e) => { if (e.key === "Enter") tryRoute(); });
+
+load();
+</script>
+</body>
+</html>

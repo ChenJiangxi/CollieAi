@@ -16,7 +16,7 @@ import json
 import logging
 import re
 
-from . import cards, db, delegations, feishu, people, roles
+from . import agents, cards, db, delegations, feishu, people, roles
 from . import timeutil as tu
 from .config import get_settings
 
@@ -184,17 +184,20 @@ async def open_for(tid: int, actor: str, reason: str = "", tell_origin: bool = T
     except feishu.FeishuError as e:
         log.warning("抢修群 %s 发说明失败：%s", chat_id, e)
     try:
-        mid = await feishu.send_card(chat_id, cards.ticket_card(t, in_war_room=True, proxy=await delegations.for_ticket(t)))
+        with agents.speaking(t):
+            mid = await feishu.send_card(chat_id, cards.ticket_card(t, in_war_room=True,
+                                                                    proxy=await delegations.for_ticket(t)))
         await db.execute("UPDATE ticket_links SET card_message_id=? WHERE ticket_id=? AND chat_id=?", (mid, tid, chat_id))
     except feishu.FeishuError as e:
         log.warning("抢修群 %s 发工单卡片失败：%s", chat_id, e)
     if tell_origin:
         try:
             text = f"已拉抢修群「{name}」，#{tid} 的进展在那边同步。"
-            if t.get("card_message_id"):
-                await feishu.reply_text(t["card_message_id"], text)
-            else:
-                await feishu.send_text(t["chat_id"], text)
+            with agents.speaking(t):
+                if t.get("card_message_id"):
+                    await feishu.reply_text(t["card_message_id"], text)
+                else:
+                    await feishu.send_text(t["chat_id"], text)
         except feishu.FeishuError as e:
             log.warning("#%s 在原群说明抢修群失败：%s", tid, e)
     await tickets.refresh(t)  # 原卡片去掉「拉抢修群」按钮，写上进展在抢修群同步
@@ -212,7 +215,8 @@ async def wrap_up(t: dict, experience_id: int | None = None) -> None:
     chat_id = link["chat_id"]
     owner = await people.name_of(t["assignee_open_id"], t["chat_id"]) if t.get("assignee_open_id") else ""
     try:
-        await feishu.send_card(chat_id, cards.war_room_summary_card(t, owner, experience_id))
+        with agents.speaking(t):
+            await feishu.send_card(chat_id, cards.war_room_summary_card(t, owner, experience_id))
     except feishu.FeishuError as e:
         log.warning("抢修群 %s 发处理小结失败：%s", chat_id, e)
     row = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (chat_id,))
@@ -222,7 +226,8 @@ async def wrap_up(t: dict, experience_id: int | None = None) -> None:
         done = (f"已在抢修群「{name}」结案：{(t.get('result') or '已处理').strip()[:120]}" if t["status"] == "closed"
                 else f"已撤单，抢修群「{name}」保留")
         try:
-            await feishu.reply_text(t["card_message_id"], f"#{t['id']}「{t['title']}」{done}")
+            with agents.speaking(t):
+                await feishu.reply_text(t["card_message_id"], f"#{t['id']}「{t['title']}」{done}")
         except feishu.FeishuError as e:
             log.warning("#%s 在原群说结案失败：%s", t["id"], e)
     prefix = CLOSED_PREFIX[t["status"]]

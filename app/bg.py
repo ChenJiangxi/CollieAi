@@ -1,6 +1,7 @@
 """后台小任务：保留引用免得被回收，出错记日志。"""
 
 import asyncio
+import contextvars
 import logging
 
 log = logging.getLogger(__name__)
@@ -8,7 +9,11 @@ _tasks: set[asyncio.Task] = set()
 
 
 def spawn(coro, name: str = "") -> asyncio.Task:
-    t = asyncio.get_running_loop().create_task(coro, name=name or None)
+    # 后台任务不继承「现在谁在说话」（feishu.SPEAKER）：要用岗位助手身份发言的地方自己设
+    from .feishu import SPEAKER
+    ctx = contextvars.copy_context()
+    ctx.run(SPEAKER.set, "")
+    t = asyncio.get_running_loop().create_task(coro, name=name or None, context=ctx)
     _tasks.add(t)
 
     def _done(task: asyncio.Task) -> None:

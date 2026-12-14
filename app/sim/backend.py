@@ -78,24 +78,29 @@ async def _chat_of(message_id: str) -> str:
 
 # ---------- 替换 app.feishu 的接口 ----------
 
-async def bot_info() -> dict:
-    return {"open_id": BOT_OPEN_ID, "app_name": get_settings().bot_name}
+async def bot_info(app=None) -> dict:
+    return {"open_id": BOT_OPEN_ID, "app_name": get_settings().bot_name, "activate_status": 2}
 
 
-async def send_text(chat_id: str, text: str) -> str:
-    return await _insert(chat_id, BOT_OPEN_ID, "text", {"text": text})
+# 发消息只替换底层的三个接口（post_message、reply_message、update_message）：上面一层的 send_text、send_card……
+# 照常跑，岗位助手替说话时加的「质量助手 · 」前缀在演示里也看得到
+
+def _kind(msg_type: str) -> str:
+    return "text" if msg_type == "text" else "card"
 
 
-async def reply_text(message_id: str, text: str) -> str:
-    return await _insert(await _chat_of(message_id), BOT_OPEN_ID, "text", {"text": text}, message_id)
+async def post_message(receive_id_type: str, receive_id: str, msg_type: str, content: dict, app=None) -> str:
+    if receive_id_type == "open_id":  # 私信：都放进「私信（演示）」窗口，标明发给谁
+        return await _dm(receive_id, msg_type, content)
+    return await _insert(receive_id, BOT_OPEN_ID, _kind(msg_type), content)
 
 
-async def send_card(chat_id: str, card: dict) -> str:
-    return await _insert(chat_id, BOT_OPEN_ID, "card", card)
+async def reply_message(message_id: str, msg_type: str, content: dict, app=None) -> str:
+    return await _insert(await _chat_of(message_id), BOT_OPEN_ID, _kind(msg_type), content, message_id)
 
 
-async def reply_card(message_id: str, card: dict) -> str:
-    return await _insert(await _chat_of(message_id), BOT_OPEN_ID, "card", card, message_id)
+async def update_message(message_id: str, content: dict, app=None) -> None:
+    await patch_card(message_id, content)
 
 
 async def patch_card(message_id: str, card: dict) -> None:
@@ -111,12 +116,10 @@ async def _dm_name(open_id: str) -> str:
     return (row or {}).get("name") or open_id
 
 
-async def send_text_to_user(open_id: str, text: str) -> str:
-    return await _insert(DM_CHAT, BOT_OPEN_ID, "text", {"text": f"→ {await _dm_name(open_id)}：{text}"})
-
-
-async def send_card_to_user(open_id: str, card: dict) -> str:
-    card = json.loads(json.dumps(card))
+async def _dm(open_id: str, msg_type: str, content: dict) -> str:
+    if msg_type == "text":
+        return await _insert(DM_CHAT, BOT_OPEN_ID, "text", {"text": f"→ {await _dm_name(open_id)}：{content.get('text', '')}"})
+    card = json.loads(json.dumps(content))
     head = (card.get("header") or {}).get("title") or {}
     if head:
         head["content"] = f"→ {await _dm_name(open_id)}｜{head.get('content', '')}"
@@ -247,10 +250,9 @@ async def _unsupported(*_a, **_k):
 
 
 REPLACED = {
-    "bot_info": bot_info, "send_text": send_text, "reply_text": reply_text, "send_card": send_card,
-    "reply_card": reply_card, "patch_card": patch_card, "chat_info": chat_info, "chat_members": chat_members,
-    "download_resource": download_resource, "send_text_to_user": send_text_to_user,
-    "send_card_to_user": send_card_to_user, "create_chat": create_chat, "rename_chat": rename_chat,
+    "bot_info": bot_info, "post_message": post_message, "reply_message": reply_message,
+    "update_message": update_message, "chat_info": chat_info, "chat_members": chat_members,
+    "download_resource": download_resource, "create_chat": create_chat, "rename_chat": rename_chat,
     "add_chat_members": add_chat_members,
     "minute_info": minute_info, "minute_artifacts": minute_artifacts, "minute_transcript": minute_transcript,
     "calendar_primary": calendar_primary, "calendar_create_event": calendar_create_event,

@@ -4,7 +4,7 @@
 import json
 import logging
 
-from . import db, feishu, people
+from . import agents, db, feishu, people
 from . import timeutil as tu
 from .expertise import norm
 
@@ -57,10 +57,11 @@ async def attach(t: dict) -> bool:
     mentor = await people.name_of(t["assignee_open_id"], t["chat_id"])
     text = " ".join(feishu.at(x) for x in added) + f" #{t['id']}「{t['title']}」由{mentor}处理，你跟着一起看，学一下怎么判断。"
     try:
-        if t.get("card_message_id"):
-            await feishu.reply_text(t["card_message_id"], text)
-        else:
-            await feishu.send_text(t["chat_id"], text)
+        with agents.speaking(t):
+            if t.get("card_message_id"):
+                await feishu.reply_text(t["card_message_id"], text)
+            else:
+                await feishu.send_text(t["chat_id"], text)
     except feishu.FeishuError as e:
         log.warning("发跟学通知失败：%s", e)
     return True
