@@ -181,7 +181,7 @@ async def process(chat_id: str, token: str, message_id: str = "", requester: str
     ticket_lines = []
     for t in active:
         who = await people.name_of(t["assignee_open_id"], chat_id) if t["assignee_open_id"] else "未定"
-        ticket_lines.append(f"#{t['id']} {t['title']}（{cards.STATUS[t['status']][0]}，负责人 {who}"
+        ticket_lines.append(f"#{t['id']} {t['title']}（{cards.status_label(t)}，负责人 {who}"
                             + (f"，设备 {t['equipment']}" if t.get("equipment") else "") + "）")
     todo_lines = "\n".join(f"· {t.get('content', '')}（妙记标的负责人：{'、'.join(t.get('assignees') or []) or '无'}）"
                            for t in todos) or "（无）"

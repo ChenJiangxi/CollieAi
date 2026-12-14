@@ -9,7 +9,7 @@
 import json
 import logging
 
-from . import bg, cards, db, feishu, knowledge, llm, people
+from . import bg, cards, db, entities, feishu, knowledge, llm, people
 from . import timeutil as tu
 from .expertise import norm, same
 
@@ -145,6 +145,8 @@ async def check_recurrence(t: dict) -> None:
         value = t.get(kind) or ""
         if not norm(value):
             continue
+        if kind == "equipment" and entities.AREA.search(value.strip()):
+            continue  # 写的是整条线、整个车间：线上不同件号的问题不算同一个问题反复出，交给下面的件号判断
         hits = [r for r in rows if same(value, r[kind])]
         if kind == "equipment" and t.get("category"):  # 设备常写成整条线，同设备还要同类问题才算复发
             hits = [r for r in hits if not r["category"] or r["category"] == t["category"]]

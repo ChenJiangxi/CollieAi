@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from .. import alarms, bg, db, events, minutes, people, worker
 from .. import timeutil as tu
-from ..cards import STATUS
+from ..cards import status_label
 from ..config import get_settings
 from . import backend, seed
 
@@ -175,7 +175,7 @@ async def tickets(chat_id: str) -> dict:
         "WHERE m.chat_id=? AND i.kind='new'", (chat_id,))}
     for t in rows[:30]:
         out.append({
-            "id": t["id"], "title": t["title"], "status": t["status"], "status_label": STATUS[t["status"]][0],
+            "id": t["id"], "title": t["title"], "status": t["status"], "status_label": status_label(t),
             "assignee": await people.name_of(t["assignee_open_id"], chat_id) if t["assignee_open_id"] else "未定",
             "due": tu.fmt(t["due_at"]) if t["due_at"] else "",
             "overdue": bool(t["due_at"] and t["status"] == "open" and t["due_at"] < now),

@@ -371,6 +371,8 @@ async def _apply(cx: dict, a: dict) -> None:
         due = _future(tu.parse(a.get("due")))  # 已经过去的时间（说「今天下班前」时已经下班了）不填，免得一改就超时
         if due:
             changes["due_at"] = due
+        elif a.get("due"):
+            log.info("#%s 模型给的截止 %s 认不出或已经过去，不改", tid, a.get("due"))
         if a.get("priority") in ("高", "中", "低"):
             changes["priority"] = a["priority"]
         if changes:  # 截止往后推太多会转延期审批，发起人记说这话的人

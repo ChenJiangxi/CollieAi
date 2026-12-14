@@ -8,6 +8,7 @@
 
 import json
 import logging
+import re
 
 from . import db, feishu, llm, people, prompts
 from . import timeutil as tu
@@ -16,6 +17,10 @@ from .config import get_settings
 log = logging.getLogger(__name__)
 
 KEYS = (("symptom", "现象"), ("done", "已做"), ("stuck", "卡在哪"), ("next", "下一步"))
+# 「具体做法材料未提及」这类半句：摘要是给人看的，不该提到「材料」
+NO_INFO = re.compile(r"[，,；;]?[^，,；;。]*材料(?:里|中)?(?:未|没有?|并未)(?:提及|提到|写|说明|给出)[^，,；;。]*")
+# 模型看不出来时会写的占位话，当成空的
+EMPTY = {"材料里没提到", "材料中没提到", "没提到", "无", "暂无", "没有", "不清楚", "未提及", "-"}
 NOTE_LIMIT = 400  # 交接摘要记进进展时的长度上限（普通进展 200 字）
 
 
@@ -77,8 +82,9 @@ async def _material(t: dict, old: str, new: str) -> str:
 
 async def summarize(t: dict, old: str, new: str) -> dict | None:
     """调模型写交接摘要，返回 {symptom, done, stuck, next}；失败返回 None。"""
+    material = await _material(t, old, new)
     try:
-        data = await llm.json_call(prompts.TRANSFER_SYSTEM, await _material(t, old, new), purpose="transfer")
+        data = await llm.json_call(prompts.TRANSFER_SYSTEM, material, purpose="transfer")
     except llm.LLMError as e:
         log.warning("#%s 交接摘要没写成：%s", t["id"], e)
         return None
@@ -87,8 +93,16 @@ async def summarize(t: dict, old: str, new: str) -> dict | None:
         v = data.get(k)
         if isinstance(v, list):  # 模型有时给成数组
             v = "；".join(str(x) for x in v if x)
-        out[k] = str(v or "").strip().rstrip("。")[:120]
+        v = _drop_unknown_refs(str(v or "").strip(), material)
+        v = NO_INFO.sub("", v).strip("，,；; ").rstrip("。")[:120]
+        out[k] = "" if v in EMPTY else v  # 「卡在哪：材料里没提到」读着像出错，看不出来就不写这一行
     return out if any(out.values()) else None
+
+
+def _drop_unknown_refs(text: str, material: str) -> str:
+    """去掉材料里没有的参考编号（模型会照抄提示词里的「可参考 S-2」）。"""
+    return re.sub(r"[，,；;]?\s*[（(]?(?:可)?参考\s*((S|E|DOC)-\d+)[)）]?", lambda m: m.group(0) if m.group(1) in material else "",
+                  text).strip("，,；; ")
 
 
 def lines(summary: dict) -> list[str]:

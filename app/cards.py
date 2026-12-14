@@ -277,10 +277,11 @@ def approval_card(a: dict, steps: list[dict], payload: dict, ticket_id: int, act
     lines = []
     for i, s in enumerate(steps):
         head = f"{i + 1}. {s['role']}　"
+        by = card_at(s.get("by") or "") + (f"（{s['as']}）" if s.get("as") else "")  # 代理或代批
         if s.get("status") == "approved":
-            line = head + f"✅ 同意 · {card_at(s.get('by') or '')} · {tu.fmt(s.get('at'))}"
+            line = head + f"✅ 同意 · {by} · {tu.fmt(s.get('at'))}"
         elif s.get("status") == "rejected":
-            line = head + f"❌ 驳回 · {card_at(s.get('by') or '')} · {tu.fmt(s.get('at'))}"
+            line = head + f"❌ 驳回 · {by} · {tu.fmt(s.get('at'))}"
         elif i == cur:
             proxy = s.get("proxy") or {}  # 代理人 -> [请假的审批人]
             line = head + "⏳ 待审批：" + (" ".join(card_at(x) + (f"（代 {'、'.join(card_at(o) for o in proxy[x])}）"
@@ -325,7 +326,7 @@ def meeting_card(m: dict, items: list[dict], footer: str) -> dict:
         if x["state"] == "pending" and x["kind"] == "new":
             tag = "待确认"
         else:
-            tag = STATUS.get(t["status"], ("", ""))[0] if x["state"] != "skipped" else ("不关联" if x["kind"] == "link" else "不建")
+            tag = status_label(t) if x["state"] != "skipped" else ("不关联" if x["kind"] == "link" else "不建")
         title = f"~~{t['title']}~~" if x["state"] == "skipped" else t["title"]
         src = f"会议 {x['at']}" if x.get("at") else "会议"
         lines = [f"**{i}. {title}**　<font color='grey'>#{t['id']} {tag}</font>",
@@ -438,7 +439,7 @@ def decision_card(d: dict, replaced: dict | None = None) -> dict:
 
 def recurrence_card(label: str, value: str, hits: list[dict], standard: dict | None, source_tid: int) -> dict:
     lines = "\n".join(f"· #{h['id']} {h['title']}（{tu.local(h['created_at']).strftime('%m-%d')}，"
-                      f"{STATUS.get(h['status'], ('',))[0]}）" for h in hits[-6:])
+                      f"{status_label(h)}）" for h in hits[-6:])
     els = [_md(f"{label}「{value}」30 天内第 {len(hits)} 次出问题：\n{lines}")]
     if standard:
         els.append(_md(f"已有标准做法 S-{standard['id']}「{standard['title']}」，可以看看是不是没照着做，或者做法本身要改。"))
@@ -450,7 +451,7 @@ def recurrence_card(label: str, value: str, hits: list[dict], standard: dict | N
 
 
 def linked_card(t: dict, origin_name: str, reason: str) -> dict:
-    label = STATUS.get(t["status"], ("", ""))[0]
+    label = status_label(t)
     els = [{"tag": "div", "fields": [
         _field("负责人", card_at(t.get("assignee_open_id") or "")),
         _field("截止", _due_text(t)),

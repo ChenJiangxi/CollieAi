@@ -424,7 +424,7 @@ async def confirm(tid: int, actor: str, announce: bool = True) -> tuple[bool, st
     if not t:
         return False, "找不到这张单"
     if t["status"] != "draft":
-        return False, f"这张单已经是「{cards.STATUS[t['status']][0]}」了"
+        return False, f"这张单已经是「{cards.status_label(t)}」了"
     now = tu.now()
     await db.execute("UPDATE tickets SET status='open', confirmed_at=?, updated_at=?, "
                      "reporter_open_id=CASE WHEN reporter_open_id='' THEN ? ELSE reporter_open_id END WHERE id=?",
@@ -496,7 +496,7 @@ async def resolve(tid: int, actor: str, result: str = "", cause: str = "", close
             return True, "已补上处理结果"
         return False, "已经在等验收了"
     if t["status"] not in ("draft", "open"):
-        return False, f"这张单已经是「{cards.STATUS[t['status']][0]}」了"
+        return False, f"这张单已经是「{cards.status_label(t)}」了"
     now = tu.now()
     await db.execute("UPDATE tickets SET status='resolved', resolved_at=?, remind_state=0, "
                      "confirmed_at=COALESCE(confirmed_at, ?), "

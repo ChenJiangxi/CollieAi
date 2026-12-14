@@ -14,7 +14,7 @@ from fastapi.responses import Response
 
 from .. import db, decisions, learning
 from .. import timeutil as tu
-from ..cards import STATUS
+from ..cards import status_label
 from .auth import current
 from .knowledge import DEC_LABELS, STD_LABELS, _DEC_VERBS, _check_kind, _end_note, _list, _scope, knowledge_filter
 from .pages import SOURCES, _names, _who, ticket_filter
@@ -99,7 +99,7 @@ async def export_tickets(chat: str = "", status: str = "", assignee: str = "", q
             on_time = ""
         start = t["confirmed_at"] or t["created_at"]
         out.append([
-            t["id"], chat_names.get(t["chat_id"], ""), t["title"], STATUS.get(t["status"], (t["status"],))[0],
+            t["id"], chat_names.get(t["chat_id"], ""), t["title"], status_label(t) or t["status"],
             t["priority"], t["category"], t["equipment"], t["part"], t["process"], t["detail"],
             _who(names, t["assignee_open_id"]), _who(names, t["reporter_open_id"]),
             SOURCES.get(t["source"], t["source"] or "手动"), _when(t["due_at"]), on_time, t["result"], t["cause"],

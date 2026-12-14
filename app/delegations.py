@@ -146,9 +146,10 @@ def _when(ts: int, end: bool = False) -> str:
 
 
 def span(d: dict) -> str:
-    """「12-16 到 12-19」「现在到明天 18:00」。"""
-    start = "现在" if d["start_at"] <= tu.now() else _when(d["start_at"])
-    return f"{start} 到 {_when(d['end_at'], end=True)}"
+    """「12-16 到 12-19」「从现在到明天 18:00」。"""
+    if d["start_at"] <= tu.now():
+        return f"从现在到 {_when(d['end_at'], end=True)}"
+    return f"{_when(d['start_at'])} 到 {_when(d['end_at'], end=True)}"
 
 
 async def scope_name(d: dict) -> str:
@@ -384,7 +385,7 @@ async def finish(d: dict, early: bool = False) -> None:
                                 f"AND ticket_id IN ({','.join('?' * len(ids))})", [d["delegate"], d["start_at"], end, *ids])
         acts = (row or {}).get("n") or 0
     head = "代理已提前结束" if early else "欢迎回来，代理到期了"
-    text = f"{head}。{span({**d, 'end_at': end})}，{by}代你跟了{await scope_name(d)}的事" + \
+    text = f"{head}。{_when(d['start_at'])} 到 {_when(end, end=True)}，{by}代你跟了{await scope_name(d)}的事" + \
            (f"，在你的单上操作了 {acts} 次" if acts else "") + \
            ("。你名下这期间有变动的单：\n" + "\n".join(lines) if lines else "。这期间你名下的单没有变动。")
     try:

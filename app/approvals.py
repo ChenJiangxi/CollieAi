@@ -171,6 +171,39 @@ async def can_approve(a: dict, actor: str, role: str, t: dict | None = None) -> 
                              for p in await delegations.principals(actor, a["chat_id"])])
 
 
+async def basis(a: dict, actor: str, role: str, t: dict | None = None) -> str:
+    """actor 凭什么批这一级（can_approve 通过以后调）：本人担任返回空串；
+    「代 何振华」（代理请假的审批人）；「本群没设厂长，群主代批」这类（没人担任，由管理者代批）。"""
+    who = await who_for(a["chat_id"], role, t)
+    if actor in who:
+        return ""
+    chat = a["chat_id"]
+    if who:
+        names = [await people.name_of(p, chat) for p in who if await delegations.acts_for(actor, [p], chat)]
+        return f"代 {'、'.join(names)}" if names else ""
+    if await people.is_manager(chat, actor):
+        return f"本群没设{role}，{await _manager_title(chat, actor)}代批"
+    names = [await people.name_of(p, chat) for p in await delegations.principals(actor, chat)
+             if await people.is_manager(chat, p)]
+    return f"本群没设{role}，代 {'、'.join(names)} 批" if names else ""
+
+
+async def _manager_title(chat_id: str, actor: str) -> str:
+    """代批的人以什么身份批：负责人、主管、厂长、群主或管理员。"""
+    for r in roles.MANAGER_ROLES:
+        if await roles.has(chat_id, actor, r):
+            return r
+    chat = await people.ensure_chat(chat_id)
+    if chat and chat.get("owner_open_id") == actor:
+        return "群主"
+    return "管理员"
+
+
+def _by(s: dict) -> str:
+    """步骤里的「（代 何振华）」，本人批的为空。"""
+    return f"（{s['as']}）" if s.get("as") else ""
+
+
 async def _raw_targets(a: dict, role: str, t: dict | None = None) -> list[str]:
     """这一级该找的人（不看请假）：担任这个角色的人；没人担任就找群负责人，再没有找群主（和超时上报同一套）。"""
     return await who_for(a["chat_id"], role, t) or await people.escalation_targets(a["chat_id"], route=False)
@@ -345,8 +378,11 @@ async def decide(aid: int, actor: str, ok: bool, comment: str = "", step: int | 
         who = "、".join([await people.name_of(x, a["chat_id"]) for x in names]) or "群主或主管"
         return False, f"{code(aid)} 现在等 {s['role']}（{who}）审批，你不是这一级的审批人"
     comment = re.sub(r"\s+", " ", str(comment or "")).strip()[:200]
+    why = await basis(a, actor, s["role"], t)
     steps = steps_of(a)
     steps[i].update(status="approved" if ok else "rejected", by=actor, at=tu.now(), comment=comment)
+    if why:
+        steps[i]["as"] = why
     status = "pending" if ok else "rejected"
     n = await db.update("UPDATE approvals SET steps=?, status=?, decided_at=CASE WHEN ?='pending' THEN NULL ELSE ? END "
                         "WHERE id=? AND status='pending' AND steps=?",
@@ -354,16 +390,18 @@ async def decide(aid: int, actor: str, ok: bool, comment: str = "", step: int | 
     if not n:  # 两个人同时点：以先到的为准
         return False, "审批刚被别人处理过，请看最新的审批卡"
     a = await get(aid)
-    await _log(a, actor, "step", {"role": s["role"], "ok": ok, "comment": comment, "step": i + 1})
+    await _log(a, actor, "step", {"role": s["role"], "ok": ok, "comment": comment, "step": i + 1,
+                                  **({"as": why} if why else {})})
+    note = f"（{s['role']}，{why}）" if why else ""  # 回给点按钮的人和问答模型：说清是代谁批的，别让模型猜权限
     if not ok:
         await _finish(a, False)
-        return True, f"已驳回 {code(aid)}"
+        return True, f"已驳回 {code(aid)}{note}"
     await advance(aid)
     a = await get(aid)
     if a["status"] == "approved":
-        return True, f"已同意，{code(aid)} 全部通过"
+        return True, f"已同意{note}，{code(aid)} 全部通过"
     _, nxt = current(a)
-    return True, f"已同意，{code(aid)} 转 {nxt['role'] if nxt else '下一级'} 审批"
+    return True, f"已同意{note}，{code(aid)} 转 {nxt['role'] if nxt else '下一级'} 审批"
 
 
 async def _finish(a: dict, ok: bool) -> None:
@@ -378,21 +416,24 @@ async def _finish(a: dict, ok: bool) -> None:
     t = await _ticket(a)
     steps = steps_of(a)
     chat_id = a["chat_id"]
-    req = feishu.at(a["requester"]) if a.get("requester") else ""
+    # 发起人请假时 @ 他的代理人（「@周伟（代 孙浩）」），和提醒一样
+    req = await delegations.mentions([a["requester"]], chat_id) if a.get("requester") else ""
     if ok:
-        signed = "、".join([f"{s['role']} {await people.name_of(s['by'], chat_id)}" for s in steps if s.get("by")])
+        signed = "；".join([f"{s['role']} {await people.name_of(s['by'], chat_id)}{_by(s)}"
+                           for s in steps if s.get("by")])
         await _log(a, "bot", "approved", {"by": signed})
-        text = f"{req} {code(a['id'])}「{a['title']}」审批通过（{signed}）。".strip()
+        text = f"{req} {code(a['id'])}「{a['title']}」审批通过：{signed}。".strip()
         if a["kind"] == EXTEND and t:
             text += await _apply_extension(a, t)
         elif t:
-            await tickets.add_note(t["id"], f"{code(a['id'])} {a['kind']}审批通过（{signed}）：{a['title']}")
+            await tickets.add_note(t["id"], f"{code(a['id'])} {a['kind']}审批通过：{a['title']}。审批人：{signed}")
     else:
         bad = next((s for s in steps if s.get("status") == "rejected"), {})
         name = await people.name_of(bad.get("by") or "", chat_id)
         why = f"：{bad['comment']}" if bad.get("comment") else "，没写意见"
         await _log(a, bad.get("by") or "bot", "rejected", {"role": bad.get("role"), "comment": bad.get("comment") or ""})
-        text = f"{req} {code(a['id'])}「{a['title']}」被 {name}（{bad.get('role', '')}）驳回{why}。".strip()
+        role = "，".join(x for x in (bad.get("role", ""), bad.get("as", "")) if x)
+        text = f"{req} {code(a['id'])}「{a['title']}」被 {name}（{role}）驳回{why}。".strip()
         if a["kind"] == EXTEND and t:
             text += f"截止还是 {tu.fmt(t.get('due_at'))}。"
         if t:
@@ -547,7 +588,8 @@ async def brief(a: dict) -> dict:
         st = {"pending": "待审批" if s.get("since") else "未到", "approved": "同意", "rejected": "驳回"}.get(s.get("status"), "")
         line = f"{s['role']}：{st}"
         if s.get("by"):
-            line += f"（{await people.name_of(s['by'], chat_id)}" + (f"：{s['comment']}" if s.get("comment") else "") + "）"
+            line += (f"（{await people.name_of(s['by'], chat_id)}" + (f"，{s['as']}" if s.get("as") else "") +
+                     (f"：{s['comment']}" if s.get("comment") else "") + "）")
         elif s.get("since") and s.get("who"):
             line += "（" + "、".join([await people.name_of(x, chat_id) for x in s["who"]]) + "）"
         steps.append(line)
