@@ -44,6 +44,16 @@
   .timeline b { font-weight: 600; margin-right: 6px; }
   .timeline .undone .what { text-decoration: line-through; color: var(--ink-3); }
   .timeline .quiet { color: var(--ink-2); }
+  .handoffs { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  .handoffs li { font-size: 13px; border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px; }
+  .handoffs .meta { color: var(--ink-3); font-size: 12px; }
+  .handoffs .who { font-size: 13px; margin: 2px 0; }
+  .handoffs .who b { font-weight: 600; }
+  .handoffs .why { color: var(--ink-2); font-size: 12px; overflow-wrap: anywhere; }
+  .handoffs dl { display: grid; grid-template-columns: 52px 1fr; gap: 4px 8px; margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--line-2); }
+  .handoffs dt { color: var(--ink-3); }
+  .handoffs dd { margin: 0; overflow-wrap: anywhere; }
+  .handoffs .undone .who { text-decoration: line-through; color: var(--ink-3); }
   @media (max-width: 760px) {
     .tickets .hide-sm { display: none; }
     .facts { grid-template-columns: 64px 1fr; }
@@ -160,6 +170,10 @@ async function open(id, from) {
   if (d.refs.length) html.push(`<div><h3>给过的参考</h3><div class="refs">${d.refs.map((r) => `<div>${esc(r.code)} ${esc(r.title)}${r.verdict ? `<span class="v">${esc(r.verdict)}</span>` : ""}</div>`).join("")}</div></div>`);
   if (d.experience) html.push(`<div><h3>沉淀成经验</h3><div class="refs"><div>${esc(d.experience.code)} ${esc(d.experience.title)}</div></div></div>`);
   if (d.links.length) html.push(`<div><h3>同步到</h3><div class="chips">${d.links.map((n) => `<span class="chip">${esc(n)}</span>`).join("")}</div></div>`);
+  if (d.transfers.length) html.push(`<div><h3>转交记录</h3><ol class="handoffs">${d.transfers.map((x) => `<li class="${x.undone ? "undone" : ""}">
+    <div class="meta">${esc(x.at)} · ${esc(x.by)}${x.undone ? '<span class="tag">已撤销</span>' : ""}</div>
+    <div class="who">${esc(x.from)} → <b>${esc(x.to)}</b></div>${x.why ? `<div class="why">依据：${esc(x.why)}</div>` : ""}
+    ${x.brief.length ? `<dl>${x.brief.map((b) => `<dt>${esc(b.label)}</dt><dd>${esc(b.text)}</dd>`).join("")}</dl>` : ""}</li>`).join("")}</ol></div>`);
   html.push(`<div><h3>处理记录</h3>${d.events.length ? "" : '<div class="empty">没有记录（导入的历史单）</div>'}<ol class="timeline">${d.events.map((e) => `<li class="${e.undone ? "undone" : ""}"><time>${esc(e.at)}</time>
     <div><b>${esc(e.who)}</b><span class="what ${e.kind === "remind" ? "quiet" : ""}">${esc(e.text)}</span>${e.undone ? '<span class="tag">已撤销</span>' : ""}</div></li>`).join("")}</ol></div>`);
   box.querySelector(".head h2").innerHTML = `#${t.id} ${esc(t.title)} <span class="tag ts-${t.status}">${esc(t.status_label)}</span>${t.priority === "高" ? '<span class="tag hi">高</span>' : ""}`;

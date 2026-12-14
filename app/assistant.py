@@ -5,7 +5,8 @@ import logging
 import re
 
 from . import (alarms, bitable, datasources, db, decisions, digest, docs, entities, expertise, feishu, handover, knowledge,
-               learning, links, llm, mentoring, minutes, onboarding, people, prompts, report, roles, tickets, warroom)
+               learning, links, llm, mentoring, minutes, onboarding, people, prompts, report, roles, tickets, transfer,
+               warroom)
 from . import timeutil as tu
 from .cards import STATUS
 from .config import get_settings
@@ -37,11 +38,17 @@ TOOLS = [
         "due": {"type": "string", "description": "YYYY-MM-DD HH:MM"},
         "priority": {"type": "string", "enum": ["高", "中", "低"]},
         "equipment": {"type": "string"}, "part": {"type": "string"}, "process": {"type": "string"}}, ["title"]),
-    _fn("update_ticket", "改工单的负责人、截止时间、级别，或记一条进展", {
-        "id": {"type": "integer"}, "assignee": PERSON, "due": {"type": "string", "description": "YYYY-MM-DD HH:MM"},
+    _fn("update_ticket", "改工单的截止时间、级别，或记一条进展（换负责人用 transfer_ticket）", {
+        "id": {"type": "integer"}, "due": {"type": "string", "description": "YYYY-MM-DD HH:MM"},
         "priority": {"type": "string", "enum": ["高", "中", "低"]}, "note": {"type": "string"}}, ["id"]),
+    _fn("transfer_ticket", "把工单转给另一个人负责（换负责人）：「#12 转给李明」「这单交给赵磊负责」「我明天休假，#5 交给孙浩」。"
+        "原来有负责人的，会把这张单到现在的情况写成交接摘要 @ 新负责人。只是加人一起处理用 collaborators", {
+        "id": {"type": "integer", "description": "工单号；没说而本群只有一张没结束的单时可以不填"},
+        "to": {"type": "string", "description": "新负责人的名字；说「我」就填「我」"},
+        "keep_old": {"type": "boolean", "description": "原负责人留下来协办（原话里说了「我继续配合」「我也还跟着」才填 true）"}},
+        ["to"]),
     _fn("collaborators", "加或去掉工单的协办人（负责人之外一起处理的人，能记进展、点「处理完了」，到期提醒一起 @，责任仍在负责人）。"
-        "「@赵磊 你也一起看下 #12」「#12 加李明协办」「我来配合」「去掉 #12 的协办人李明」。换负责人用 update_ticket", {
+        "「@赵磊 你也一起看下 #12」「#12 加李明协办」「我来配合」「去掉 #12 的协办人李明」。换负责人用 transfer_ticket", {
         "id": {"type": "integer", "description": "工单号；没说而本群只有一张处理中的单时可以不填"},
         "add": {"type": "array", "items": {"type": "string"}, "description": "要加的人名；说「我」就填「我」"},
         "remove": {"type": "array", "items": {"type": "string"}, "description": "要去掉的人名"}}),
@@ -87,7 +94,7 @@ TOOLS = [
     _fn("whoami", "查提问人的飞书 open_id、本群 chat_id 和权限（配置管理员、接告警时要用）", {}),
     _fn("roles", "查角色：本群谁是负责人、验收人、班长、质量等；或者某人担任什么角色", {
         "person": {"type": "string", "description": "人名：看这个人担任什么；不填就列出本群全部角色"}}),
-    _fn("set_role", "设置或去掉某人在群里的角色（不是工单的负责人，改工单负责人用 update_ticket），比如「王强是本群的质量」「超时找张三」（负责人）「验收人 @李四」「去掉李明的验收人」"
+    _fn("set_role", "设置或去掉某人在群里的角色（不是工单的负责人，换工单负责人用 transfer_ticket），比如「王强是本群的质量」「超时找张三」（负责人）「验收人 @李四」「去掉李明的验收人」"
         "「何振华是全厂的主管」。负责人：超时找他们、能改群设置；验收人：提出人之外能验收的人；主管、厂长也有管理权限",
         {"person": PERSON,
          "role": {"type": "string", "description": "角色名。内置：" + "、".join(roles.BUILTIN) + "；也可以自定义"},
@@ -204,6 +211,23 @@ async def _people_list(ctx: Ctx, names) -> tuple[list[str], list[str]]:
     return found, unknown
 
 
+async def _pick_ticket(ctx: Ctx, args: dict) -> tuple[dict | None, str]:
+    """工具参数里的工单：没说单号而本群只有一张没结束的单就是它。返回（工单, 错误说明）。"""
+    if ctx.chat_type == "p2p" and not args.get("id"):
+        return None, "私聊里要说清是哪张单（工单号）"
+    tid = int(args.get("id") or 0)
+    if not tid:
+        rows = await db.fetchall("SELECT id FROM tickets WHERE chat_id=? AND status IN ('draft','open','resolved')",
+                                 (ctx.chat_id,))
+        if len(rows) != 1:
+            return None, "本群有不止一张没结束的单（或者没有），请说工单号"
+        tid = rows[0]["id"]
+    t = await tickets.get(tid)
+    if not t or not await ctx.sees_ticket(t):
+        return None, "没有这张单，或者它不在你所在的群里"
+    return t, ""
+
+
 async def _brief(t: dict) -> dict:
     return {"id": t["id"], "状态": STATUS[t["status"]][0], "标题": t["title"],
             "负责人": await people.name_of(t["assignee_open_id"], t["chat_id"]) if t["assignee_open_id"] else "未定",
@@ -276,19 +300,38 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
                 "说明": "卡片已经发到群里" + ("" if not args.get("assignee") or assignee else f"；没找到「{args['assignee']}」")
                 + (f"；没找到协办人「{'、'.join(unknown)}」" if unknown else "") + (f"；{late}" if late else "")}
 
+    if name in ("collaborators", "transfer_ticket"):
+        t, err = await _pick_ticket(ctx, args)
+        if err:
+            return {"error": err}
+        tid = t["id"]
+
+    if name == "transfer_ticket":
+        if t["status"] not in tickets.ACTIVE:
+            return {"error": f"#{tid} 已经是「{STATUS[t['status']][0]}」，不能转了"}
+        oid = await resolve_person(ctx, args.get("to"))
+        if not oid:
+            return {"error": f"没找到「{args.get('to')}」"}
+        old = t.get("assignee_open_id") or ""
+        if oid == old:
+            return {"error": f"#{tid} 本来就是 {await people.name_of(oid, t['chat_id'])} 负责"}
+        quote = f"{await people.name_of(ctx.asker, ctx.chat_id)}：{ctx.text[:120]}" if ctx.text else ""
+        eid = await tickets.update(tid, {"assignee_open_id": oid}, ctx.asker, notify=True, quote=quote)
+        if not eid:
+            return {"error": "没改成，单子可能刚结束"}
+        out = {"ok": True, "工单": tid, "新负责人": await people.name_of(oid, t["chat_id"])}
+        if t["status"] == "draft":
+            out["说明"] = "单子还在待确认，确认建单时会通知新负责人"
+        elif transfer.wants(t, old, oid):
+            out["说明"] = "工单更新卡片已发；交接摘要正在写，写好会在工单下 @ 新负责人，回复里不用再复述摘要"
+        else:
+            out["说明"] = "工单更新卡片已发，已 @ 新负责人"
+        if args.get("keep_old") and old:
+            ok, msg = await tickets.set_collaborators(tid, [old], [], ctx.asker, quote=quote, notify=False)
+            out["原负责人"] = msg
+        return out
+
     if name == "collaborators":
-        if ctx.chat_type == "p2p" and not args.get("id"):
-            return {"error": "私聊里要说清是哪张单（工单号）"}
-        tid = int(args.get("id") or 0)
-        if not tid:  # 没说单号：本群只有一张处理中的单就是它
-            rows = await db.fetchall("SELECT id FROM tickets WHERE chat_id=? AND status IN ('draft','open','resolved')",
-                                     (ctx.chat_id,))
-            if len(rows) != 1:
-                return {"error": "本群有不止一张没结束的单（或者没有），请说工单号"}
-            tid = rows[0]["id"]
-        t = await tickets.get(tid)
-        if not t or not await ctx.sees_ticket(t):
-            return {"error": "没有这张单，或者它不在你所在的群里"}
         add, unknown = await _people_list(ctx, args.get("add"))
         remove, unknown2 = await _people_list(ctx, args.get("remove"))
         unknown += unknown2

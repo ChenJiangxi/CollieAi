@@ -19,7 +19,7 @@ PURPOSES = {
     "extract": "群聊识别", "vision": "看图", "watch": "风险监控摘要", "ask": "@ 问答", "minutes": "妙记整理",
     "similar": "找以前类似的", "archive": "结案整理经验", "use": "判断以前做法用没用上",
     "standard": "起草标准做法", "sql": "查业务数据", "digest": "私信摘要", "handover": "交班摘要",
-    "alarm": "解析设备告警", "dispatch": "写处置要求", "other": "其他",
+    "alarm": "解析设备告警", "dispatch": "写处置要求", "transfer": "转交摘要", "other": "其他",
 }
 # 超预算时暂停的：都是群里来了消息或者定时就会自己跑的
 AUTO = {"extract", "vision", "watch", "alarm", "dispatch"}

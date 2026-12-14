@@ -6,7 +6,7 @@ actor 是飞书 open_id，机器人按群聊自动做的记 "bot"，在多维表
 import json
 import logging
 
-from . import bg, bitable, cards, db, entities, feishu, knowledge, learning, links, people, roles, warroom
+from . import bg, bitable, cards, db, entities, feishu, knowledge, learning, links, people, roles, transfer, warroom
 from . import timeutil as tu
 from .config import get_settings
 
@@ -339,8 +339,18 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
     before = {k: t.get(k) for k in changes}
     sets = ", ".join(f"{k}=?" for k in changes)
     extra = ", remind_state=0" if "due_at" in changes else ""
-    await db.execute(f"UPDATE tickets SET {sets}{extra}, updated_at=? WHERE id=?", [*changes.values(), tu.now(), tid])
     detail = {"before": before, "after": changes, "reason": reason, "quote": quote}
+    old_owner = t.get("assignee_open_id") or ""
+    raw = json.loads(t.get("collaborators") or "[]")
+    if "assignee_open_id" in changes and old_owner in raw:
+        # 原负责人以前是协办人（协办转成负责人，再转给别人）：交出去就不再挂协办，要继续配合另说「我来配合」。
+        # 记在事件里，撤销这次改派时放回去
+        extra += ", collaborators=?"
+        changes_sql = [*changes.values(), json.dumps([x for x in raw if x != old_owner])]
+        detail["collab_removed"] = [old_owner]
+    else:
+        changes_sql = list(changes.values())
+    await db.execute(f"UPDATE tickets SET {sets}{extra}, updated_at=? WHERE id=?", [*changes_sql, tu.now(), tid])
     eid = await log_event(tid, actor, "update", detail)
     t = await get(tid)
     pulled, pulled_ok = "", True
@@ -361,8 +371,12 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
                 await feishu.send_card(chat_id, notice)
         except feishu.FeishuError as e:
             log.warning("发改动说明失败：%s", e)
-        if "assignee_open_id" in changes and changes["assignee_open_id"]:
-            await _say(t, f"{feishu.at(changes['assignee_open_id'])} #{tid}「{t['title']}」现在由你负责，"
+        new_owner = changes.get("assignee_open_id") or ""
+        if new_owner and transfer.wants(t, old_owner, new_owner):
+            # 转交：后台写交接摘要（现象、已做、卡在哪、下一步），写好了连同「现在由你负责」一起 @ 新负责人
+            bg.spawn(transfer.handover(tid, eid, old_owner, new_owner, actor), f"transfer_{tid}_{eid}")
+        elif new_owner:
+            await _say(t, f"{feishu.at(new_owner)} #{tid}「{t['title']}」现在由你负责，"
                           f"截止 {tu.fmt(t.get('due_at'))}。")
     if changes.get("assignee_open_id"):
         from . import mentoring
@@ -372,15 +386,17 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
     return eid
 
 
-async def add_note(tid: int, text: str, actor: str = "bot") -> None:
+async def add_note(tid: int, text: str, actor: str = "bot", limit: int = 200, kind: str = "note",
+                   detail: dict | None = None) -> None:
+    """记一条进展。kind、detail 给特殊的进展用（转交时的交接摘要记 transfer 事件，看板转交记录读它）。"""
     t = await get(tid)
     if not t or not text:
         return
     notes = json.loads(t.get("notes") or "[]")
-    notes.append({"at": tu.now(), "by": actor, "text": text[:200]})
+    notes.append({"at": tu.now(), "by": actor, "text": text[:limit]})
     await db.execute("UPDATE tickets SET notes=?, updated_at=? WHERE id=?",
                      (json.dumps(notes[-20:], ensure_ascii=False), tu.now(), tid))
-    await log_event(tid, actor, "note", {"text": text})
+    await log_event(tid, actor, kind, detail or {"text": text})
     await refresh(await get(tid))
 
 
@@ -567,8 +583,11 @@ async def undo(event_id: int, actor: str) -> tuple[bool, str]:
     t = await get(ev["ticket_id"])
     if not t or t["status"] not in ACTIVE:
         return False, "工单已结束，不能撤销"
-    before = json.loads(ev["detail"]).get("before") or {}
-    before = {k: v for k, v in before.items() if k in EDITABLE}
+    d = json.loads(ev["detail"] or "{}")
+    before = {k: v for k, v in (d.get("before") or {}).items() if k in EDITABLE}
+    back = [x for x in d.get("collab_removed") or [] if x not in json.loads(t.get("collaborators") or "[]")]
+    if back:  # 改派时从协办名单里拿掉的原负责人放回去
+        before["collaborators"] = json.dumps(json.loads(t.get("collaborators") or "[]") + back)
     if before:
         sets = ", ".join(f"{k}=?" for k in before)
         extra = ", remind_state=0" if "due_at" in before else ""

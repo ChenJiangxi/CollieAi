@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from .. import alarms, db, minutes, people, roles, tickets, warroom
+from .. import alarms, db, minutes, people, roles, tickets, transfer, warroom
 from .. import timeutil as tu
 from ..cards import STATUS
 from ..config import get_settings
@@ -214,6 +214,9 @@ async def _describe(e: dict, names: dict, chat_names: dict) -> str:
             bits.append("去掉协办人 " + "、".join(_who(names, x) or "?" for x in d["remove"]))
         text = "；".join(bits) or "协办人没变"
         return text + (f"。依据：{d['quote']}" if d.get("quote") else "")
+    if kind == "transfer":  # 换负责人时写的交接摘要
+        head = f"交接摘要（{_who(names, d.get('from') or '') or '?'} → {_who(names, d.get('to') or '') or '?'}）"
+        return head + "：" + "；".join(transfer.lines(d.get("summary") or {}))
     if kind == "pull_in":  # 派给不在群里的人：拉进群，或者拉不进私信通知
         who = _who(names, d.get("open_id") or "")
         out = []
@@ -248,11 +251,25 @@ async def ticket_detail(tid: int, user: dict = Depends(current)) -> dict:
     messages = [{"who": _who(names, m["sender_open_id"]) or bot, "at": _stamp(m["created_at"]),
                  "text": (m["text"] or "")[:500]} for m in msgs]
 
-    events = []
-    for e in await db.fetchall("SELECT * FROM ticket_events WHERE ticket_id=? ORDER BY id", (tid,)):
+    events, transfers, briefs = [], [], {}
+    rows = await db.fetchall("SELECT * FROM ticket_events WHERE ticket_id=? ORDER BY id", (tid,))
+    for e in rows:
+        if e["kind"] == "transfer":  # 交接摘要挂在对应的那次改派下面
+            d = json.loads(e["detail"] or "{}")
+            briefs[d.get("update")] = d.get("summary") or {}
+    for e in rows:
         who = bot if e["actor"] == "bot" else await tickets.actor_name(e["actor"], t["chat_id"])
         events.append({"at": _stamp(e["created_at"]), "who": who, "kind": e["kind"], "undone": bool(e["undone"]),
                        "text": await _describe(e, names, chat_names)})
+        d = json.loads(e["detail"] or "{}") if e["kind"] == "update" else {}
+        if "assignee_open_id" in (d.get("after") or {}):  # 转交记录：每次换负责人，谁转的、依据、交接摘要
+            brief = briefs.get(e["id"]) or {}
+            transfers.append({
+                "at": _stamp(e["created_at"]), "by": who, "undone": bool(e["undone"]),
+                "from": _who(names, (d.get("before") or {}).get("assignee_open_id") or "") or "未定",
+                "to": _who(names, d["after"]["assignee_open_id"] or "") or "未定",
+                "why": d.get("quote") or d.get("reason") or "",
+                "brief": [{"label": label, "text": brief[k]} for k, label in transfer.KEYS if brief.get(k)]})
 
     # 卡片上给过的参考，和结案后判断的用没用上
     sim = json.loads(t["similar_ids"] or "{}")
@@ -286,7 +303,7 @@ async def ticket_detail(tid: int, user: dict = Depends(current)) -> dict:
             "created": _stamp(t["created_at"]), "confirmed": _stamp(t["confirmed_at"]),
             "resolved": _stamp(t["resolved_at"]), "closed": _stamp(t["closed_at"]),
         },
-        "messages": messages, "events": events, "refs": refs,
+        "messages": messages, "events": events, "transfers": transfers, "refs": refs,
         "experience": {"code": f"E-{exp['id']}", "title": exp["title"]} if exp else None,
         "links": [chat_names.get(r["chat_id"], "其他群") + ("（抢修群）" if r.get("kind") == "war_room" else "")
                   for r in links],
