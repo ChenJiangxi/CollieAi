@@ -610,6 +610,32 @@ MIGRATIONS = [
     ("messages", "platform", "TEXT DEFAULT 'feishu'"),
 ]
 
+# 补完列再建的索引（旧库的表可能还没有这些列，不能写在 SCHEMA 里）。按大数据量演示库计时（5 万张单、50 万条消息）加的：
+INDEXES = [
+    # 提醒、交付风险、安全巡检、过期草稿：按状态找，处理中的再按截止时间
+    "CREATE INDEX IF NOT EXISTS tickets_status_due ON tickets(status, due_at)",
+    # 同类问题的处理用时（report.typical_span）：同设备、同件号、同类别的结案单按结案时间倒序取 30 张
+    "CREATE INDEX IF NOT EXISTS tickets_equipment ON tickets(equipment, status, closed_at)",
+    "CREATE INDEX IF NOT EXISTS tickets_part ON tickets(part, status, closed_at)",
+    "CREATE INDEX IF NOT EXISTS tickets_category ON tickets(category, status, closed_at)",
+    # 看板「替你催了几次」、识别准确率里的「否掉」：按事件种类和时间数
+    "CREATE INDEX IF NOT EXISTS ticket_events_kind ON ticket_events(kind, created_at)",
+    # 岗位助手「被问了几次」：只有 @ 了机器人的消息（几十分之一）进这个索引
+    "CREATE INDEX IF NOT EXISTS messages_asked ON messages(chat_id, created_at) WHERE mentions_bot=1",
+    # 群聊识别、重启后补识别：还没识别的消息
+    "CREATE INDEX IF NOT EXISTS messages_pending ON messages(chat_id, id) WHERE processed=0",
+    # 私信发到这个人最近说过话的那个平台的账号（identity.preferred）
+    "CREATE INDEX IF NOT EXISTS messages_sender ON messages(sender_open_id, created_at)",
+    # 看板工单页的负责人筛选：只读索引就能列出有哪些负责人
+    "CREATE INDEX IF NOT EXISTS tickets_chat_assignee ON tickets(chat_id, assignee_open_id)",
+    "CREATE INDEX IF NOT EXISTS experience_uses_ticket ON experience_uses(ticket_id)",
+    "CREATE INDEX IF NOT EXISTS experiences_chat ON experiences(chat_id, created_at)",
+    # 每天小结一个助手一个群一行、没按规矩做的提醒：一年下来几十万行，看板和小结按群查
+    "CREATE INDEX IF NOT EXISTS agent_briefs_chat ON agent_briefs(chat_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS decision_breaches_chat ON decision_breaches(chat_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS decision_breaches_decision ON decision_breaches(decision_id)",
+]
+
 
 async def connect() -> aiosqlite.Connection:
     global _conn
@@ -619,6 +645,7 @@ async def connect() -> aiosqlite.Connection:
         _conn = await aiosqlite.connect(path, isolation_level=None)
         _conn.row_factory = aiosqlite.Row
         await _conn.execute("PRAGMA journal_mode=WAL")
+        await _conn.execute("PRAGMA cache_size=-65536")  # 页缓存 64MB（默认约 2MB）：库大了以后看板统计、巡检反复读同几张表
         await _conn.execute("PRAGMA foreign_keys=ON")
         await _conn.executescript(SCHEMA)
         for table, col, ddl in MIGRATIONS:  # 旧库补列
@@ -626,6 +653,8 @@ async def connect() -> aiosqlite.Connection:
                 cols = {r[1] for r in await cur.fetchall()}
             if col not in cols:
                 await _conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+        for ddl in INDEXES:
+            await _conn.execute(ddl)
     return _conn
 
 

@@ -1,9 +1,10 @@
 """本地演示模式：不连飞书、钉钉、企业微信，用网页模拟几个工作群（三个飞书群、一个钉钉群、一个企业微信群）。
 
   LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim          # 打开 http://127.0.0.1:8791/sim，看板在 /admin
-  secret exec DEEPSEEK_API_KEY -- .venv/bin/python -m app.sim --reset  # 清空演示数据重来
+  .venv/bin/python -m app.sim --reset                        # 清空演示数据重来（不配模型也能启动）
 
-模型照常调用（识别工单、整理经验要用）；数据存在 data/sim.db，和正式库分开。
+配了模型就照常调用（识别工单、整理经验要用）；没配也能启动，靠模型的功能关掉（页面左下角有提示），
+卡片按钮、提醒、会签审批代理、告警派单、看板照常。数据存在 data/sim.db，和正式库分开。
 """
 
 import asyncio
@@ -42,6 +43,8 @@ async def amain() -> None:
     errors, warns = preflight.check(sim=True)
     if errors:
         sys.exit(preflight.report(errors, warns))
+    for w in warns:
+        logging.warning("配置提醒：%s", w)
     if "--reset" in sys.argv:
         for suffix in ("", "-wal", "-shm"):
             Path(s.db_path + suffix).unlink(missing_ok=True)

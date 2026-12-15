@@ -164,7 +164,8 @@ async def _stats(user: dict, days: int) -> dict[str, dict]:
         return out.get(key or "")
 
     # 工作量：在跟、超时、新接、结案、用时、按时
-    for t in await db.fetchall(f"SELECT * FROM tickets WHERE {q} AND (created_at>=? OR closed_at>=? OR "
+    for t in await db.fetchall(f"SELECT agent, status, due_at, created_at, confirmed_at, resolved_at, closed_at FROM tickets "
+                               f"WHERE {q} AND (created_at>=? OR closed_at>=? OR "
                                "status IN ('draft','open','resolved'))", [*ids, since, since]):
         r = row(t["agent"])
         if r is None:

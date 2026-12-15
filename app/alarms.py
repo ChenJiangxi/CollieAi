@@ -62,8 +62,12 @@ def mode_of(chat: dict | None) -> str:
     return m if m in MODES else "high"
 
 
+# 「告警解除」「已恢复」这类：去掉以后不再像告警的，不拿去让模型解析（解析提示本来就要求这类返回空）
+RECOVERED = re.compile(r"(?:告警|报警|警报|预警|故障|异常)已?(?:解除|消除|清除|恢复)|已恢复|恢复正常|recovered|resolved|cleared", re.I)
+
+
 def looks_like(text: str) -> bool:
-    return len(text or "") >= 6 and bool(LOOKS_LIKE.search(text))
+    return len(text or "") >= 6 and bool(LOOKS_LIKE.search(RECOVERED.sub("", text)))
 
 
 def _span(seconds: int) -> str:
@@ -139,7 +143,7 @@ async def write_instructions(chat_id: str, a: dict) -> tuple[str, str]:
     else:
         fallback, basis = "", ""
     fallback = fallback.strip() or "到现场确认告警，排查原因"
-    if await usage.paused():
+    if not llm.enabled() or await usage.paused():
         return fallback, basis
     listing = [f"S-{s['id']}｜标准做法｜{s['title']}｜步骤 {'；'.join(json.loads(s.get('steps') or '[]'))[:300]}" for s in stds]
     listing += [f"E-{e['id']}｜{e['title']}｜设备 {e.get('equipment') or '—'}｜现象 {(e.get('symptom') or '')[:80]}"
@@ -277,7 +281,7 @@ async def from_bot_message(chat_id: str, message_id: str, text: str) -> bool:
     chat = await people.ensure_chat(chat_id)
     if not chat or chat.get("external") or mode_of(chat) == "off" or people.settings_of(chat).get("war_room_of"):
         return False
-    if await usage.paused():
+    if not llm.enabled() or await usage.paused():  # 群里的告警消息要模型拆字段；没有就照普通消息处理
         return False
     found = await parse(text, chat_id)
     for a in found:
@@ -288,7 +292,7 @@ async def from_bot_message(chat_id: str, message_id: str, text: str) -> bool:
 async def from_watch(w: dict, rows: list[dict]) -> bool:
     """风险监控里标了 "alarm": true 的：查出来的数据当设备告警。返回 False 时调用方照旧发风险预警卡片。"""
     chat_id = w.get("chat") or ""
-    if not rows or not chat_id or await usage.paused():
+    if not rows or not chat_id or not llm.enabled() or await usage.paused():
         return False
     lines = [f"监控：{w.get('name')}（{w.get('hint') or ''}）"]
     lines += ["；".join(f"{k} {v}" for k, v in r.items()) for r in rows[:10]]

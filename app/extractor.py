@@ -16,9 +16,25 @@ log = logging.getLogger(__name__)
 
 _pending: dict[str, dict] = {}
 _locks: dict[str, asyncio.Lock] = {}
+_failures: dict[str, int] = {}  # 群 -> 识别时模型连着出错几次（定重试间隔）
 
-TRIVIAL = re.compile(r"^(好的?|好嘞|收到|ok|OK|Ok|嗯+|哦+|谢谢|多谢|辛苦了?|👍|1|是的?|对的?|行|可以|没问题|了解|明白|知道了)"
-                     r"[。！!~～.，, ]*$")
+# 只有应答的话（「好的收到」「收到，谢谢」也算）、只有表情：整批都是这些就不调模型识别。
+# 先把应答词删掉、再看剩下的是不是只有标点（不用带嵌套重复的正则：群里的话谁都能发，长串「嗯」会让它回溯到卡死）
+ACK = re.compile(r"好的|好嘞|好|收到了|收到|ok|嗯|哦|谢谢|多谢|辛苦了|辛苦|👍|👌|🙏|1|是的|是|对的|对|行|可以|没问题|了解|明白|知道了",
+                 re.I)
+PUNCT_ONLY = re.compile(r"[。！!~～.，,、\s]*")
+
+
+def is_trivial(text: str | None) -> bool:
+    t = (text or "").strip()
+    if not t or t == "[表情]":
+        return True
+    if len(t) > 30:
+        return False
+    rest = ACK.sub("", t)
+    return rest != t and bool(PUNCT_ONLY.fullmatch(rest))
+
+
 CONTEXT_BEFORE = 30
 MAX_MEMBERS = 80
 
@@ -86,10 +102,12 @@ async def run(chat_id: str) -> None:
     await db.execute(f"UPDATE messages SET processed=1 WHERE id IN ({','.join('?' * len(new))})", [m["id"] for m in new])
     if not settings.get("auto_extract", True):
         return
+    if not llm.enabled():  # 没配模型（演示模式才允许）：不识别，启动时已提醒过
+        return
     if await usage.paused():  # 今天的模型用量到了预算：这批消息不识别，明天也不补
         log.info("今天模型用量已到预算，群 %s 的 %s 条新消息不识别", chat_id, len(new))
         return
-    if all(TRIVIAL.match((m["text"] or "").strip()) or not (m["text"] or "").strip() for m in new):
+    if all(is_trivial(m["text"]) for m in new):
         return
 
     before = await db.fetchall("SELECT * FROM (SELECT * FROM messages WHERE chat_id=? AND id<? AND created_at>? "
@@ -206,11 +224,14 @@ async def run(chat_id: str) -> None:
     try:
         data = await llm.json_call(prompts.EXTRACT_SYSTEM, user, purpose="extract")
     except llm.LLMError as e:
-        if e.status not in llm.REQUEST_FAULTS:  # 模型服务临时出问题：这批消息放回去，一分钟后再试
+        if e.status not in llm.REQUEST_FAULTS:  # 模型服务临时出问题：这批消息放回去，过一会儿再试
             await db.execute(f"UPDATE messages SET processed=0 WHERE id IN ({','.join('?' * len(new))})",
                              [m["id"] for m in new])
-            bg.spawn(_retry_later(chat_id), f"extract_retry_{chat_id}")
+            # 连着失败就拉长间隔（1、2、4……分钟，最长半小时），模型服务长时间出问题时不再每分钟每个群试一次
+            n = _failures[chat_id] = _failures.get(chat_id, 0) + 1
+            bg.spawn(_retry_later(chat_id, min(60 * 2 ** (n - 1), 1800)), f"extract_retry_{chat_id}")
         raise
+    _failures.pop(chat_id, None)
     actions = data.get("actions") or []
     if not isinstance(actions, list):
         return

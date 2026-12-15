@@ -23,7 +23,17 @@ def same(a: str | None, b: str | None) -> bool:
     return bool(na and nb and na == nb)
 
 
-async def _closed(chat_ids: list[str] | None, days: int) -> list[dict]:
+async def variants(field: str, value: str) -> list[str]:
+    """工单的 equipment 或 part 列里，和 value 是同一个东西（same() 为真）的各种写法。
+    先取这些写法再在 SQL 里按它们筛，比把单全取出来逐张 same() 快：不同写法只有几百种，取这一列走索引。"""
+    if field not in ("equipment", "part") or not norm(value):
+        return []
+    rows = await db.fetchall(f"SELECT DISTINCT {field} AS v FROM tickets WHERE {field}!=''")
+    return [r["v"] for r in rows if same(value, r["v"])]
+
+
+async def _closed(chat_ids: list[str] | None, days: int, where: str = "", extra: list | tuple = ()) -> list[dict]:
+    """近 days 天结案、有处理人的单。where 是追加的条件（以 AND 开头，参数放 extra）。"""
     params: list = [tu.now() - days * 86400]
     scope = ""
     if chat_ids is not None:
@@ -34,7 +44,7 @@ async def _closed(chat_ids: list[str] | None, days: int) -> list[dict]:
     return await db.fetchall(
         "SELECT id, chat_id, title, assignee_open_id, equipment, part, process, category, result, created_at,"
         " confirmed_at, resolved_at, closed_at FROM tickets WHERE status='closed' AND assignee_open_id!=''"
-        f" AND closed_at>?{scope} ORDER BY closed_at DESC", params)
+        f" AND closed_at>?{scope}{where} ORDER BY closed_at DESC", [*params, *extra])
 
 
 async def experts_for(equipment: str = "", part: str = "", process: str = "", category: str = "",
@@ -42,8 +52,16 @@ async def experts_for(equipment: str = "", part: str = "", process: str = "", ca
     """按同设备、同件号、同工序打分，返回 [{open_id, count, score, examples}]，分高的在前。"""
     if not (equipment or part or process):
         return []
+    # 只按工序相同不算懂，所以只取同设备或同件号的单（以前把一年的结案单全取出来再逐张比）
+    cond, extra = [], []
+    for field, value in (("equipment", equipment), ("part", part)):
+        if names := await variants(field, value):
+            cond.append(f"{field} IN ({','.join('?' * len(names))})")
+            extra += names
+    if not cond:
+        return []
     people: dict[str, dict] = {}
-    for t in await _closed(chat_ids, days):
+    for t in await _closed(chat_ids, days, f" AND ({' OR '.join(cond)})", extra):
         score = 0.0
         if equipment and same(equipment, t["equipment"]):
             score += 3
@@ -99,8 +117,8 @@ def _top(counter: dict[str, int], n: int = 5) -> list[dict]:
 
 async def profile(open_id: str, chat_ids: list[str] | None, days: int = 365) -> dict:
     """一个人处理过什么（他各平台的账号合在一起）：总数、近 90 天、常碰的设备/件号/工序/类别、处理用时中位数。"""
-    mine = set(identity.aliases(open_id))
-    rows = [t for t in await _closed(chat_ids, days) if t["assignee_open_id"] in mine]
+    mine = list(dict.fromkeys(identity.aliases(open_id)))
+    rows = await _closed(chat_ids, days, f" AND assignee_open_id IN ({','.join('?' * len(mine))})", mine)
     by = {k: defaultdict(int) for k in ("equipment", "part", "process", "category")}
     spans = []
     for t in rows:

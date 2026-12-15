@@ -194,7 +194,7 @@ async def knowledge_chats(chat_id: str) -> list[str]:
     chat = await db.fetchone("SELECT * FROM chats WHERE chat_id=?", (chat_id,))
     if knowledge_scope(chat) == "private":
         return [chat_id]
-    rows = await db.fetchall("SELECT * FROM chats")
+    rows = await db.fetchall("SELECT chat_id, settings, external FROM chats")  # 提醒、巡检里逐张单调，只取要用的列
     return [r["chat_id"] for r in rows if knowledge_scope(r) == "shared"] + [chat_id]
 
 

@@ -342,7 +342,9 @@ async def run_watches() -> None:
         await db.kv_set(f"watch_rows:{name}", {"rows": rows[:30], "hint": w.get("hint", ""), "chat": w["chat"],
                                                "at": tu.now()})
         points: list[str] = []
-        if await usage.paused():  # 超了每天的模型预算：卡片照发，只是没有摘要
+        if not llm.enabled():  # 没配模型：卡片照发，只是没有摘要
+            pass
+        elif await usage.paused():  # 超了每天的模型预算：卡片照发，只是没有摘要
             log.info("今天模型用量已到预算，监控 %s 不写摘要", name)
         else:
             try:

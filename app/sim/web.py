@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from .. import agents, alarms, bg, channels, db, events, feishu, minutes, people, worker
+from .. import agents, alarms, bg, channels, db, events, feishu, llm, minutes, people, worker
 from .. import timeutil as tu
 from ..cards import status_label
 from ..config import get_settings
@@ -48,6 +48,7 @@ async def bootstrap() -> dict:
                 for oid, (n, t) in seed.PEOPLE.items()]
     return {
         "bot": {"open_id": backend.BOT_OPEN_ID, "name": get_settings().bot_name},
+        "model": llm.enabled(),
         "apps": list(seed.APPS),
         "agents": bots,
         "roster": backend.roster(),
@@ -201,6 +202,8 @@ async def forward(body: ForwardBody) -> dict:
 @router.post("/api/meeting")
 async def meeting() -> dict:
     """「模拟班前会结束」：登记一条新妙记，走和飞书「妙记生成」事件一样的流程（按群设置的会议关键字找群）。"""
+    if not llm.enabled():
+        raise HTTPException(409, "没配模型，整理不了会上的待办")
     title = f"{tu.local().month}月{tu.local().day}日 {seed.MEETING['title']}"
     token = backend.new_minute({**seed.MEETING, "title": title})
     chats = await minutes.chats_for(title)
@@ -219,7 +222,8 @@ async def alarm(body: AlarmBody) -> dict:
     if body.via == "bot":
         a = seed.ALARM_BOT
         await backend.post_app_message(a["chat_id"], a["sender"], a["text"])
-        return {"chat_id": a["chat_id"], "title": a["text"].split("\n")[0]}
+        return {"chat_id": a["chat_id"], "title": a["text"].split("\n")[0],
+                "note": "" if llm.enabled() else "没配模型：群里的告警消息拆不出字段，不派单（「模拟设备告警」走告警接口，照常派单）"}
     a = seed.ALARM
     bg.spawn(alarms.receive(a["chat_id"], {k: v for k, v in a.items() if k != "chat_id"}, via="api"), "sim_alarm")
     return {"chat_id": a["chat_id"], "title": a["title"]}

@@ -73,7 +73,8 @@ async def persons(chat: str = "", q: str = "", user: dict = Depends(current)) ->
 
     # 手上的活、最近结案、擅长的设备件号
     load: dict[str, dict] = defaultdict(lambda: {"own": 0, "overdue": 0, "collab": 0})
-    for t in await db.fetchall(f"SELECT * FROM tickets WHERE chat_id IN ({_in(ids)}) AND status='open'", ids):
+    for t in await db.fetchall(f"SELECT assignee_open_id, due_at, collaborators FROM tickets WHERE chat_id IN ({_in(ids)}) "
+                               "AND status='open'", ids):
         if t["assignee_open_id"]:
             L = load[identity.key(t["assignee_open_id"])]
             L["own"] += 1
@@ -81,7 +82,8 @@ async def persons(chat: str = "", q: str = "", user: dict = Depends(current)) ->
         for c in tickets.collaborators_of(t):
             load[identity.key(c)]["collab"] += 1
     done: dict[str, list[dict]] = defaultdict(list)
-    for t in await db.fetchall(f"SELECT * FROM tickets WHERE chat_id IN ({_in(ids)}) AND status='closed' "
+    for t in await db.fetchall(f"SELECT assignee_open_id, equipment, part, created_at, confirmed_at, resolved_at, closed_at "
+                               f"FROM tickets WHERE chat_id IN ({_in(ids)}) AND status='closed' "
                                "AND assignee_open_id!='' AND closed_at>?", [*ids, now - DAYS * 86400]):
         done[identity.key(t["assignee_open_id"])].append(t)
 

@@ -204,7 +204,10 @@ def check(sim: bool = False) -> tuple[list[str], list[str]]:
         errors += errors_
         warns += warns_
 
-    if not s.llm_api_key:
+    if not s.llm_api_key and sim:  # 演示模式没模型也能看卡片按钮、提醒、会签审批、告警派单和看板
+        warns.append("没配模型（LLM_API_KEY）：群聊识别建单、@Collie 问答、整理妙记和经验这些靠模型的功能关掉，"
+                     "卡片按钮、提醒、会签审批代理、告警派单、看板照常能用")
+    elif not s.llm_api_key:
         errors.append("模型密钥没设：设 LLM_API_KEY（用 DeepSeek 时也可以设 DEEPSEEK_API_KEY），用环境变量注入")
     for label, names, missing in partial_models():
         errors.append(f"{label}只配了一部分，缺 {'、'.join(missing)}：{'、'.join(names)} 三个要一起配，不用就三个都不设")

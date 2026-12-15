@@ -38,6 +38,7 @@
   .chat-item .name .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #f54a45; margin-left: 6px; vertical-align: middle; }
   .clock { border-top: 1px solid var(--line); padding: 14px 16px 16px; }
   .clock .label { font-size: 12px; color: var(--ink-3); }
+  .nomodel { font-size: 12px; line-height: 1.5; color: var(--ink-2); border-left: 2px solid #ff8800; padding-left: 8px; margin-bottom: 12px; }
   .clock .time { font-variant-numeric: tabular-nums; font-size: 15px; margin: 2px 0 10px; }
   .clock .row { display: flex; gap: 6px; }
   .clock .row .btn { flex: 1; padding: 4px 0; white-space: nowrap; }
@@ -148,6 +149,7 @@
     <div class="brand"><b>Collie</b><span>演示</span><a class="admin-link" href="/admin" target="_blank" rel="noopener" aria-label="打开管理者看板">看板 ↗</a></div>
     <div class="chats" id="chats"></div>
     <div class="clock">
+      <div class="nomodel" id="nomodel" hidden>没配模型：群聊识别建单、@ 问答、整理会议待办不可用；卡片按钮、提醒、告警派单、看板照常</div>
       <div class="label">演示时间</div>
       <div class="time" id="now">—</div>
       <div class="row">
@@ -625,7 +627,7 @@ $("#sim-meeting").onclick = async (e) => {  // 走和飞书「妙记生成」事
 };
 document.querySelectorAll("[data-alarm]").forEach((b) => b.onclick = async () => {  // 告警接口推来的 / 监控平台的机器人在群里发的
   b.disabled = true;
-  try { const r = await api("alarm", { via: b.dataset.alarm }); toast(`设备告警：${r.title}`); if (r.chat_id !== state.chat) openChat(r.chat_id); poll(); }
+  try { const r = await api("alarm", { via: b.dataset.alarm }); toast(r.note || `设备告警：${r.title}`); if (r.chat_id !== state.chat) openChat(r.chat_id); poll(); }
   catch (e) { toast(e.message, "error"); } finally { b.disabled = false; }
 });
 document.querySelectorAll(".tab").forEach((t) => t.onclick = () => {
@@ -637,6 +639,7 @@ document.querySelectorAll(".tab").forEach((t) => t.onclick = () => {
 (async () => {
   state.boot = await api("bootstrap");
   $("#now").textContent = state.boot.now;
+  $("#nomodel").hidden = state.boot.model;
   const want = new URLSearchParams(location.search).get("chat");  // ?chat=群号 打开指定的群
   openChat(state.boot.chats.some((c) => c.chat_id === want) ? want : state.boot.chats[0].chat_id);
   setInterval(poll, 1200);

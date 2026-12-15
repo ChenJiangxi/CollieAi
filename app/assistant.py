@@ -1107,6 +1107,12 @@ async def handle(message: dict, mentions: dict[str, str], named: str = "") -> No
         except channels.ChannelError as e:
             log.error("回复消息失败：%s", e)
         return
+    if not llm.enabled():  # 没配模型：答不了、也不能按话办事，说清楚卡片按钮照常能用
+        try:
+            await channels.reply_text(message["message_id"], llm.NO_MODEL_REPLY)
+        except channels.ChannelError as e:
+            log.error("回复消息失败：%s", e)
+        return
     agent = await _who_answers(ctx, named)
     ctx.agent = agent["key"] if agent else ""
     if ctx.agent and message.get("id"):  # 记下由哪个助手答，看板岗位助手页数「被问了几次」

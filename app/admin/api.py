@@ -66,7 +66,10 @@ async def overview(days: int = 30, user: dict = Depends(current)) -> dict:
     now = tu.now()
     since = now - days * 86400
     q = f"chat_id IN ({_in(ids)})"
-    tickets = await db.fetchall(f"SELECT * FROM tickets WHERE {q} AND status!='dropped' AND "
+    # 只取用到的列：近 86 天的单可能有几万张，描述、进展、同步记录这些长字段不用读
+    tickets = await db.fetchall(f"SELECT id, chat_id, status, source, title, priority, category, equipment, part, "
+                                f"assignee_open_id, due_at, created_at, confirmed_at, resolved_at, closed_at "
+                                f"FROM tickets WHERE {q} AND status!='dropped' AND "
                                 f"(created_at>=? OR closed_at>=? OR status IN ('draft','open','resolved'))",
                                 [*ids, since - 56 * 86400, since])
     created = [t for t in tickets if t["created_at"] >= since]
@@ -113,9 +116,15 @@ async def overview(days: int = 30, user: dict = Depends(current)) -> dict:
     recog_rows = await db.fetchall(f"SELECT id, chat_id, status, confirmed_at FROM tickets WHERE {q} AND created_at>=? "
                                    "AND source IN ('chat','meeting','alarm')", [*ids, since])
 
+    by_chat: dict[str, list[dict]] = defaultdict(list)  # 先按群分好（以前每个群把全部单过一遍）
+    for t in tickets:
+        by_chat[t["chat_id"]].append(t)
+    recog_by_chat: dict[str, list[dict]] = defaultdict(list)
+    for r in recog_rows:
+        recog_by_chat[r["chat_id"]].append(r)
     teams = []
     for c in chats:
-        ct = [t for t in tickets if t["chat_id"] == c["chat_id"]]
+        ct = by_chat.get(c["chat_id"], [])
         cc = [t for t in ct if t["status"] == "closed" and (t["closed_at"] or 0) >= since]
         teams.append({
             "chat_id": c["chat_id"], "name": c["name"], "external": bool(c.get("external")),
@@ -125,7 +134,7 @@ async def overview(days: int = 30, user: dict = Depends(current)) -> dict:
             "drafts": sum(1 for t in ct if t["status"] == "draft"),
             "created": sum(1 for t in ct if t["created_at"] >= since), "closed": len(cc),
             "median_handle": tu.duration(_median([_span(t) for t in cc])) if cc else "—",
-            **_precision([r for r in recog_rows if r["chat_id"] == c["chat_id"]], human_drop, bot_drop),
+            **_precision(recog_by_chat.get(c["chat_id"], []), human_drop, bot_drop),
         })
     teams.sort(key=lambda x: (-x["overdue"], -x["open"]))
 
@@ -139,16 +148,16 @@ async def overview(days: int = 30, user: dict = Depends(current)) -> dict:
             g = groups.setdefault(k, {"label": t[kind], "kind": label, "tickets": []})
             g["tickets"].append({"id": t["id"], "title": t["title"], "chat": names.get(t["chat_id"], "")})
     recurring = []
+    approved = await db.fetchall(f"SELECT * FROM standards WHERE status='approved' AND {q}", ids)  # 只查一次
     for g in sorted(groups.values(), key=lambda g: -len(g["tickets"])):
-        if len(g["tickets"]) < 2:
-            continue
+        if len(g["tickets"]) < 2 or len(recurring) >= 8:
+            break
         def covers(sd: dict) -> bool:  # 设备常写成整条线，按设备只认同名；件号可以包含
             if g["kind"] == "设备":
                 return bool(sd["equipment"]) and expertise.norm(sd["equipment"]) == expertise.norm(g["label"])
             return expertise.same(g["label"], sd["part"])
-        std = [sd for sd in await db.fetchall(f"SELECT * FROM standards WHERE status='approved' AND {q}", ids) if covers(sd)]
+        std = [sd for sd in approved if covers(sd)]
         recurring.append({**g, "count": len(g["tickets"]), "standard": f"S-{std[0]['id']}" if std else ""})
-    recurring = recurring[:8]
 
     risks = []
     for r in await expertise.concentration(ids, 90):

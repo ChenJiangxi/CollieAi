@@ -61,6 +61,9 @@ async def _claim(token: str, chat_id: str) -> bool:
 async def handle(chat_id: str, message_id: str, text: str, sender: str = "") -> bool:
     """消息里有妙记链接就接手处理，返回 True。"""
     tokens = find_tokens(text)
+    if tokens and not llm.enabled():  # 没配模型整理不了；不记已整理，配好模型后再发一次链接还能整理
+        await _say(chat_id, message_id, "妙记链接收到了，但还没接上模型，整理不了会上的待办。")
+        return True
     for tok in tokens:
         if await _claim(tok, chat_id):
             bg.spawn(process(chat_id, tok, message_id=message_id, requester=sender), f"minutes_{tok}")
@@ -106,6 +109,9 @@ async def on_generated(ev: dict) -> None:
     minute_source{source_type, source_entity_id}、subscriber_ids；标题要再读妙记信息才有。"""
     token = str(ev.get("minute_token") or "")
     if not token:
+        return
+    if not llm.enabled():
+        log.info("妙记 %s 生成了，但没配模型，不整理", token)
         return
     try:
         info = await feishu.minute_info(token)

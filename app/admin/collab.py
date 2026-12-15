@@ -167,6 +167,13 @@ async def _load(ids: list[str], names: dict, chat_names: dict, now: int) -> list
     load: dict[str, dict] = defaultdict(lambda: {"own": [], "collab": [], "approve": [], "sign": [], "accept": []})
     rows = await db.fetchall(f"SELECT * FROM tickets WHERE chat_id IN ({_in(ids)}) AND status IN ('open','resolved') "
                              "ORDER BY CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at, id", ids)
+    # 现在谁在请假、谁在替谁（不分群：有一个群在请假就标出来）。都按人算（identity.py）
+    away: dict[str, list[str]] = defaultdict(list)
+    acting: dict[str, list[str]] = defaultdict(list)
+    for d in await delegations.in_effect():
+        if d["start_at"] <= now:
+            away[identity.key(d["open_id"])].append(d["delegate"])
+            acting[identity.key(d["delegate"])].append(d["open_id"])
     for t in rows:
         ref = {"id": t["id"], "title": t["title"], "chat": chat_names.get(t["chat_id"], "")}
         if t["status"] == "open":
@@ -184,7 +191,10 @@ async def _load(ids: list[str], names: dict, chat_names: dict, now: int) -> list
                 load[oid]["sign"].append({**ref, "note": f"{'、'.join(rs)}签字，{waited}",
                                           "late": now - (t["resolved_at"] or now) >= SLOW})
         elif ask := await tickets.acceptors(t):  # 提出人；没有提出人的单是验收人
-            for oid in await delegations.route(ask, t["chat_id"]):
+            # 验收的人都没请假就不用逐个查代理（以前每张等验收的单查一遍）
+            routed = await delegations.route(ask, t["chat_id"]) if any(identity.key(x) in away for x in ask) \
+                else list(dict.fromkeys(x for x in ask if x))
+            for oid in routed:
                 load[oid]["accept"].append({**ref, "note": f"等验收，{waited}",
                                             "late": now - (t["resolved_at"] or now) >= SLOW})
     for oid, items in (await approvals.waiting_on()).items():
@@ -198,14 +208,6 @@ async def _load(ids: list[str], names: dict, chat_names: dict, now: int) -> list
                                          "chat": chat_names.get(a.get("post_chat") or "") or chat_names.get(a["chat_id"], ""),
                                          "note": f"{role}审批，等了 {tu.duration(now - since)}",
                                          "late": now - since >= SLOW})
-
-    # 现在谁在请假、谁在替谁（不分群：有一个群在请假就标出来）。都按人算（identity.py）
-    away: dict[str, list[str]] = defaultdict(list)
-    acting: dict[str, list[str]] = defaultdict(list)
-    for d in await delegations.in_effect():
-        if d["start_at"] <= now:
-            away[identity.key(d["open_id"])].append(d["delegate"])
-            acting[identity.key(d["delegate"])].append(d["open_id"])
 
     # 同一个人在几个平台上的活合在一起
     merged: dict[str, dict] = {}

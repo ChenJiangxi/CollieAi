@@ -66,8 +66,21 @@ async def _reply(t: dict, text: str, origin: bool = False) -> None:
         log.warning("#%s 提醒发送失败：%s", t["id"], e)
 
 
+def _escalate_after(priority: str | None) -> int:
+    """超时多久找群负责人：高优先级四分之一（至少 15 分钟），低优先级四倍。"""
+    s = get_settings()
+    factor = {"高": 0.25, "低": 4.0}.get(priority or "中", 1.0)
+    return max(15 * 60, int(s.escalate_after_minutes * 60 * factor)) if factor < 1 else int(s.escalate_after_minutes * 60 * factor)
+
+
 async def reminders() -> None:
-    rows = await db.fetchall("SELECT id FROM tickets WHERE status='open' AND due_at IS NOT NULL AND remind_state<3")
+    # 只取这一轮可能要提醒的：快到期（到期前提醒的窗口内）还没提醒过的，或者已经到期、可能该找群负责人的。
+    # 截止还早、到期提醒发过而还没到找人时间的不取（以前每轮把处理中的单逐张读一遍）
+    now = tu.now()
+    before = get_settings().remind_before_minutes * 60
+    soonest = min(_escalate_after(p) for p in ("高", "中", "低"))
+    rows = await db.fetchall("SELECT id FROM tickets WHERE status='open' AND due_at IS NOT NULL AND remind_state<3 "
+                             "AND ((remind_state<2 AND due_at<=?) OR due_at<=?)", (now + before, now - soonest))
     for r in rows:
         try:
             await _remind_one(r["id"])
@@ -99,9 +112,7 @@ async def _remind_one(tid: int) -> None:
     now = tu.now()
     due, state = t["due_at"], t["remind_state"]
     before = s.remind_before_minutes * 60
-    # 超时多久找群负责人：高优先级四分之一（至少 15 分钟），低优先级四倍
-    factor = {"高": 0.25, "低": 4.0}.get(t.get("priority") or "中", 1.0)
-    escalate = max(15 * 60, int(s.escalate_after_minutes * 60 * factor)) if factor < 1 else int(s.escalate_after_minutes * 60 * factor)
+    escalate = _escalate_after(t.get("priority"))
     if now >= due + escalate:
         new_state = 3
     elif state < 2 and now >= due:
@@ -248,7 +259,10 @@ async def recover_archives() -> None:
     每张只补一次，再失败就算了（处理结果还在工单里）。"""
     now = tu.now()
     rows = await db.fetchall("SELECT id FROM tickets t WHERE status='closed' AND closed_at>? AND closed_at<? "
-                             "AND NOT EXISTS (SELECT 1 FROM experiences e WHERE e.ticket_id=t.id) ORDER BY id LIMIT 20",
+                             "AND NOT EXISTS (SELECT 1 FROM experiences e WHERE e.ticket_id=t.id) "
+                             # 补过一次的不再取：以前补过还失败的一直占着前 20 张，后面结案的轮不到
+                             "AND NOT EXISTS (SELECT 1 FROM kv WHERE kv.key='archive_retry:' || CAST(t.id AS TEXT)) "
+                             "ORDER BY id LIMIT 20",
                              (now - 3 * 86400, now - 300))
     for r in rows:
         if await db.claim(f"archive_retry:{r['id']}"):

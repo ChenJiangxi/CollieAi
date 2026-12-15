@@ -8,6 +8,7 @@
 私信要求对方在应用的可用范围里；发不出去只记日志。
 """
 
+import hashlib
 import json
 import logging
 from collections import defaultdict
@@ -165,6 +166,10 @@ async def managers_due() -> None:
             log.exception("给 %s 发组织体检失败", oid)
 
 
+# 同样的数据一小时内只让模型写一次：全局管理员和全厂主管看到的范围一样，周一一轮发下来数据完全相同
+_points_cache: dict[str, tuple[int, list[str]]] = {}
+
+
 async def build_manager_digest(oid: str) -> dict | None:
     from .admin.api import overview
     from .admin.auth import scope_for
@@ -187,12 +192,19 @@ async def build_manager_digest(oid: str) -> dict | None:
         "超时最久": [{"单": t["title"], "群": t["chat"], "超时": t["late"]} for t in d["overdue"][:5]],
         "Collie 做了": {"自动建单": v["auto_tickets"], "提醒": v["reminders"], "新经验": v["new_experiences"]},
     }
-    points: list[str] = []
-    try:
-        data = await llm.json_call(MANAGER_SYSTEM, json.dumps(facts, ensure_ascii=False), purpose="digest")
-        points = [str(x) for x in (data.get("points") or [])][:3]
-    except llm.LLMError as e:
-        log.warning("写组织体检失败：%s", e)
+    body = json.dumps(facts, ensure_ascii=False)
+    key = hashlib.sha1(body.encode()).hexdigest()
+    for k_ in [k_ for k_, (at, _) in _points_cache.items() if tu.now() - at >= 3600]:
+        _points_cache.pop(k_, None)
+    points: list[str] = list(_points_cache[key][1]) if key in _points_cache else []
+    if not points and llm.enabled():
+        try:
+            data = await llm.json_call(MANAGER_SYSTEM, body, purpose="digest")
+            points = [str(x) for x in (data.get("points") or [])][:3]
+            if points:
+                _points_cache[key] = (tu.now(), points)
+        except llm.LLMError as e:
+            log.warning("写组织体检失败：%s", e)
     lines = [f"**这一周** 新建 {k['created']}　结案 {k['closed']}　超时未结 "
              + (f"<font color='red'>{k['overdue']}</font>" if k["overdue"] else "0")
              + f"　按时完成 {k['on_time']}　处理用时中位 {k['median_handle']}"]

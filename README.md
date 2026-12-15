@@ -57,6 +57,7 @@ cp .env.example .env   # 配置 FEISHU_APP_ID、FEISHU_APP_SECRET 与模型密�
 
 ```bash
 LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim   # 打开 http://127.0.0.1:8791/sim ，看板在 /admin
+.venv/bin/python -m app.sim                           # 没有模型也能启动：卡片按钮、提醒、会签审批、告警派单、看板照常
 ```
 
 或使用 Docker Compose 私有化部署：

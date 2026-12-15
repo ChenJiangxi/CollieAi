@@ -12,7 +12,7 @@ import logging
 
 from . import agents, bg, cards, channels, db, entities, knowledge, llm, people
 from . import timeutil as tu
-from .expertise import norm, same
+from .expertise import norm, same, variants
 
 log = logging.getLogger(__name__)
 
@@ -139,16 +139,20 @@ async def check_recurrence(t: dict) -> None:
     """工单确认后：同一设备或件号 30 天内出了第 3 次问题，就提醒群负责人。"""
     scope = await people.knowledge_chats(t["chat_id"])
     since = tu.now() - RECUR_DAYS * 86400
-    rows = await db.fetchall(
-        f"SELECT * FROM tickets WHERE chat_id IN ({','.join('?' * len(scope))}) AND created_at>? "
-        "AND status IN ('open','resolved','closed') ORDER BY created_at", [*scope, since])
     for kind, label in (("equipment", "设备"), ("part", "件号")):
         value = t.get(kind) or ""
         if not norm(value):
             continue
         if kind == "equipment" and entities.AREA.search(value.strip()):
             continue  # 写的是整条线、整个车间：线上不同件号的问题不算同一个问题反复出，交给下面的件号判断
-        hits = [r for r in rows if same(value, r[kind])]
+        # 只取同设备（同件号）的单：以前把知识范围内 30 天的单全取出来再逐张比，每确认一张单都要读几千行
+        names = await variants(kind, value)
+        if not names:
+            continue
+        hits = await db.fetchall(
+            f"SELECT * FROM tickets WHERE {kind} IN ({','.join('?' * len(names))}) "
+            f"AND chat_id IN ({','.join('?' * len(scope))}) AND created_at>? "
+            "AND status IN ('open','resolved','closed') ORDER BY created_at", [*names, *scope, since])
         if kind == "equipment" and t.get("category"):  # 设备常写成整条线，同设备还要同类问题才算复发
             hits = [r for r in hits if not r["category"] or r["category"] == t["category"]]
         if len(hits) < RECUR_COUNT:

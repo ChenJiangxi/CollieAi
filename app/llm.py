@@ -2,6 +2,9 @@
 
 配了 LLM_FALLBACK_* 时，主用出错（连不上、超时、限流、5xx）就换备用再发一次。
 每次调用按用途（purpose，见 usage.PURPOSES）记进 llm_usage，看板上看用量和估算费用。
+
+没配模型（enabled() 为假，只有演示模式允许这样启动）时 chat 直接抛 LLMError(NO_MODEL)，不发请求、不记用量：
+识别、问答、整理妙记这些入口先看 enabled() 关掉或回一句；其余调用处按模型出错的退路走（没有摘要、按原文存等）。
 """
 
 import json
@@ -23,6 +26,15 @@ class LLMError(Exception):
     def __init__(self, message: str, status: int | None = None):
         super().__init__(message)
         self.status = status
+
+
+NO_MODEL = "没配模型"
+NO_MODEL_REPLY = "还没接上模型，我暂时回答不了问题，也不能按说的话改单；卡片上的按钮照常能点。请管理员配好模型后再试。"
+
+
+def enabled() -> bool:
+    """配了模型密钥（LLM_API_KEY，用 DeepSeek 时也可以是 DEEPSEEK_API_KEY）。"""
+    return bool(get_settings().llm_api_key)
 
 
 def _providers() -> list[tuple[str, str, str, str]]:
@@ -51,6 +63,8 @@ async def close() -> None:
 async def chat(messages: list[dict], tools: list[dict] | None = None, json_mode: bool = False,
                temperature: float = 0.2, purpose: str = "other") -> dict:
     """返回 assistant 消息：{"content": str, "tool_calls": [...]}。"""
+    if not enabled():
+        raise LLMError(NO_MODEL)
     from . import privacy
     if privacy.llm_input_enabled():  # 发给模型服务前把号码和敏感词打码
         messages = [{**m, "content": privacy.mask(m["content"])} if isinstance(m.get("content"), str) else m

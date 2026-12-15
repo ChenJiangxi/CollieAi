@@ -126,11 +126,11 @@ async def _safety() -> None:
         await _say(owner, t, f"{who} #{t['id']}「{t['title']}」是安全类的事，提出来 {tu.duration(now - t['created_at'])}"
                              f"了还没人确认。安全的事不往后拖：确认后派给负责人；不用建单就在卡片上点掉。")
         await tickets.log_event(t["id"], "bot", "remind", {"patrol": "safety_draft", "agent": owner})
-    # 2. 处理中的安全单一天没进展：催负责人和协办人（之后每天最多一次）
-    for t in await db.fetchall(f"SELECT * FROM tickets WHERE status='open' AND {where} ORDER BY id", (*cats, owner)):
-        last = await db.fetchone("SELECT MAX(created_at) AS at FROM ticket_events WHERE ticket_id=? AND kind!='remind'",
-                                 (t["id"],))
-        since = max((last or {}).get("at") or 0, t.get("confirmed_at") or t["created_at"])
+    # 2. 处理中的安全单一天没进展：催负责人和协办人（之后每天最多一次）。最后进展一起查出来（以前每轮逐张查）
+    for t in await db.fetchall(f"SELECT t.*, (SELECT MAX(e.created_at) FROM ticket_events e WHERE e.ticket_id=t.id "
+                               f"AND e.kind!='remind') AS last_at FROM tickets t WHERE status='open' AND {where} ORDER BY id",
+                               (*cats, owner)):
+        since = max(t.pop("last_at") or 0, t.get("confirmed_at") or t["created_at"])
         key = str(t["id"])
         if now - since < SAFETY_STALE_AFTER or await _seen("safety_stale", key, t["chat_id"], SAFETY_STALE_AFTER):
             continue

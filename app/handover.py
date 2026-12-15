@@ -50,9 +50,11 @@ def upcoming(shifts: list[str], now: int, n: int = 2) -> list[int]:
 
 
 async def _points(chat_id: str, since: int, until: int) -> list[str]:
+    from .extractor import is_trivial
     msgs = await db.fetchall("SELECT * FROM messages WHERE chat_id=? AND created_at>=? AND created_at<? "
                              "AND sender_type='user' ORDER BY id LIMIT 200", (chat_id, since, until))
-    if len(msgs) < 3:
+    msgs = [m for m in msgs if not is_trivial(m["text"])]  # 「收到」「好的」不算这一班说过的事
+    if len(msgs) < 3 or not llm.enabled():
         return []
     lines = []
     for m in msgs:
