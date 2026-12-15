@@ -18,29 +18,38 @@ from .feishu_check import console_url
 from .agents_check import agent_rows
 
 
-def check_config(r: Report) -> None:
+def check_config(r: Report, stored: tuple[str, str] = ("", "")) -> None:
     s = get_settings()
     r.head("基本配置")
     env_file = ROOT / ".env"
     r.add(OK if env_file.exists() else SKIP, ".env", str(env_file) if env_file.exists() else "没有，全部从环境变量读")
+    if stored[0] == "fail":
+        r.add(FAIL, "配置向导存的配置", stored[1],
+              "主密钥（data/master.key 或环境变量 COLLIE_MASTER_KEY）要和存的时候是同一个；确定丢了就运行\n"
+              "python -m app.setup clear 清掉，再用配置向导（/setup）重新填")
+    elif stored[0]:
+        r.add(OK, "配置向导存的配置", stored[1])
 
     if not s.feishu_app_id:
         r.add(FAIL, "FEISHU_APP_ID", "没设",
-              "飞书开放平台建「企业自建应用」，在「凭证与基础信息」复制 App ID，设成环境变量 FEISHU_APP_ID")
+              "飞书开放平台建「企业自建应用」，在「凭证与基础信息」复制 App ID，在配置向导（/setup）里填，\n"
+              "或者设成环境变量 FEISHU_APP_ID")
     elif not s.feishu_app_id.startswith("cli_"):
         r.add(WARN, "FEISHU_APP_ID", f"{s.feishu_app_id[:8]}… 不是 cli_ 开头",
               "App ID 一般以 cli_ 开头，看看是不是复制成了别的字段")
     else:
         r.add(OK, "FEISHU_APP_ID", f"{s.feishu_app_id[:8]}…")
     if not s.feishu_app_secret:
-        r.add(FAIL, "FEISHU_APP_SECRET", "没设", "在应用后台「凭证与基础信息」复制 App Secret，设成环境变量（不要写进提交的文件）")
+        r.add(FAIL, "FEISHU_APP_SECRET", "没设", "在应用后台「凭证与基础信息」复制 App Secret，在配置向导（/setup）里填，\n"
+              "或者设成环境变量（不要写进提交的文件）")
     else:
         r.add(OK, "FEISHU_APP_SECRET", "已设置（不显示）")
     if s.feishu_domain.rstrip("/") not in ("https://open.feishu.cn", "https://open.larksuite.com"):
         r.add(WARN, "FEISHU_DOMAIN", s.feishu_domain, "国内飞书用 https://open.feishu.cn，海外 Lark 用 https://open.larksuite.com")
 
     if not s.llm_api_key:
-        r.add(FAIL, "模型密钥", "LLM_API_KEY（或 DEEPSEEK_API_KEY）没设", "到模型服务后台建一个 API Key，设成环境变量 LLM_API_KEY")
+        r.add(FAIL, "模型密钥", "LLM_API_KEY（或 DEEPSEEK_API_KEY）没设：服务能启动，但群聊识别、@Collie 问答这些靠模型的功能都关着",
+              "到模型服务后台建一个 API Key，在配置向导（/setup）里填，或者设成环境变量 LLM_API_KEY")
     else:
         r.add(OK, "模型", f"{s.llm_model} @ {s.llm_base_url}")
     partial = {label: (names, missing) for label, names, missing in preflight.partial_models()}

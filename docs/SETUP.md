@@ -67,10 +67,13 @@
 
 非密钥的配置写在项目根目录的 `.env`（照 `.env.example` 抄，每项都有说明），启动时自动读。密钥最好用环境变量传入，不写进文件；实在要写进 `.env`，把文件权限设成 600，并确认它不会被提交（`.gitignore` 里已经排除了）。
 
+平台凭据、模型密钥也可以不放环境变量：起服务后打开 `/setup`，用配置向导填（见下面「配置向导」）。向导存进库里的值先用主密钥加密；同一项环境变量（含 `.env`）里设了的以环境变量为准。
+
 | 密钥 | 用途 |
 | --- | --- |
-| `FEISHU_APP_ID`、`FEISHU_APP_SECRET` | 飞书应用凭据，必填 |
-| `LLM_API_KEY`（或 `DEEPSEEK_API_KEY`） | 主模型密钥，必填；两个都设时用 `LLM_API_KEY` |
+| `FEISHU_APP_ID`、`FEISHU_APP_SECRET` | 飞书应用凭据，必填（环境变量或配置向导）；都没有时服务进设置模式，只开配置向导 |
+| `LLM_API_KEY`（或 `DEEPSEEK_API_KEY`） | 主模型密钥（环境变量或配置向导）；两个都设时用 `LLM_API_KEY`。不配也能启动，群聊识别建单、@Collie 问答、整理经验这些靠模型的功能关掉，卡片按钮、提醒、会签审批、告警派单、看板照常 |
+| `COLLIE_MASTER_KEY` | 可选：配置向导存凭据用的主密钥，32 位以上；不设就自动生成 `data/master.key`（权限 600）。拆成几个进程不共用 `data` 目录、换机器时要设成同一个 |
 | `LLM_FALLBACK_API_KEY`、`VISION_API_KEY` | 备用模型、看图模型的密钥，用到才填 |
 | `SESSION_SECRET` | 看板登录 cookie 的签名密钥，至少 16 位；不填就由 App Secret 派生 |
 | `ALARM_TOKEN` | 设备告警接口的口令，不填就关闭告警接口 |
@@ -84,6 +87,28 @@
 模型可通过 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` 切换至任意 OpenAI 兼容服务（DeepSeek / 通义 / Kimi / 私有模型）；一次调用最多等 `LLM_TIMEOUT` 秒（默认 90）。
 
 用 Docker Compose 部署时，`docker-compose.yml` 会把上表的飞书、钉钉、企业微信、模型、看板、告警口令和五个内置岗位助手的变量从宿主机环境（或同目录 `.env`）传进容器；业务数据源的连接串变量、自定义岗位助手的变量要自己加到 `environment:` 下面。
+
+## 配置向导（/setup）
+
+第一次部署可以只起服务、不配平台：
+
+1. 不设 `FEISHU_APP_ID`、`FEISHU_APP_SECRET` 直接启动（`python -m app.main`，或 `docker compose up -d --build`）。服务进**设置模式**：不连任何平台，只开 `/setup` 和 `/healthz`（返回 200，写着在等向导），日志里打一行「还没接上平台：打开 …/setup ，输入设置码 XXXX-XXXX-XXXX」。Docker 部署用 `docker compose logs collie` 看。
+2. 打开日志里的地址（服务只听 `127.0.0.1` 时，从自己电脑用 `ssh -L 8790:127.0.0.1:8790 服务器` 转过来再打开 `http://127.0.0.1:8790/setup`），输入设置码。设置码 24 小时内有效、用一次就作废，换来 12 小时的会话；找不到了就重启服务，或者在服务器上运行 `python -m app.setup code` 现发一个（Docker：`docker compose exec collie python -m app.setup code`）。
+3. **选平台**：飞书必选（看板登录、全局管理员、妙记、多维表都靠它），钉钉、企业微信可选；企业微信选接收方式（长连接或回调）。
+4. **填凭据**：各平台的凭据、模型（接口地址、密钥、模型名，不填模型也能启动）、机器人名字和对外地址。环境变量里已经设了的项显示「环境变量」、改不了；已经存过的密钥不回显，留空就是不改，点「清掉」才删。飞书的开放平台地址只能选国内飞书或海外 Lark 两个（私有化部署的飞书在环境变量里设 `FEISHU_DOMAIN`）；改模型的接口地址时要把 API Key 一起重新填（密钥在环境变量里的，地址也只能在环境变量里改）——否则存着的密钥会被发到新地址去。
+5. **测通**：点「测一下」，用填的值在一个子进程里跑体检的同一套检查——飞书拿 token、看机器人有没有启用、长连接地址、已开通的权限和各接口（假编号试探），钉钉、企业微信同理，填了模型密钥的调一次模型（主模型两次，每次几十个 token）。不往群里发消息；企业微信长连接填的和服务正在用的一样时只看服务报的连接状态（同一个机器人只能有一个长连接，另连会把服务顶掉），回调模式在保存前只查 EncodingAESKey，回调地址要保存重启后才通。每项写着哪不对、去后台哪里改。
+6. **保存并启用**：存进库（加密），服务收尾后用同样的命令原地重启（进程号不变，Docker、systemd 看不出来；`.env` 改过的照样重新读），按新配置接上平台；页面等它起来后自动刷新。飞书拒了向导存的凭据（拿 token 时说 App ID、App Secret 不对）时，服务不退出，回到设置模式，页面上列出原因，`/healthz` 回 503，改了再存；网络不通、被限流、机器人没启用这类照旧退出，由守护进程重启，修好后自己恢复。
+
+之后再改：
+
+- 向导还没走完、也还没有全局管理员时，每次启动日志里仍会打设置码（没用过、没过期的就还是同一个）；有了全局管理员以后，全局管理员用看板登录后直接打开 `/setup`。向导走完以后设置码不再管用，只有全局管理员能进（平台凭据坏了、服务回到设置模式时除外：那时看板登录用不了，设置码照常能进）。
+- 设置码会话：在页面上点「退出」，或者在服务器上 `python -m app.setup code` 现发新码，已经发出去的设置码会话全部作废（怀疑码或会话漏了就这么做）。
+- 在正常运行的服务上保存，按钮是「保存并重启」：手上的事做完再重启（最多 `SHUTDOWN_GRACE_SECONDS` 秒），大约半分钟。拆成几个进程时，别的进程看到配置改了也各自重启。
+- `python -m app.doctor` 也会读向导存的配置（只读），和服务启动时看到的一样。
+
+主密钥：向导存的每一项都用 AES-256-GCM 加密，密钥由主密钥派生；主密钥从环境变量 `COLLIE_MASTER_KEY` 读，没设就用 `data/master.key`（第一次要用时生成，权限 600）。只有库没有主密钥解不开凭据，所以**主密钥要和库的备份分开保管**：`data/master.key` 和库、`data/backup/` 在同一个目录里，整个 `data` 拷走就一起带走了；要分开就改用 `COLLIE_MASTER_KEY`（用 secret 管理工具注入），或者备份时别把 `master.key` 放进同一份。主密钥丢了或换了，服务启动时报「库里存着配置向导填的 N 项配置，但……解不开」并退出：找回原来的主密钥，或者运行 `python -m app.setup clear` 清掉库里存的配置，再用向导重填。用迁移工具搬到 PostgreSQL 时向导存的配置跟着搬过去，新部署要用同一个主密钥。
+
+页面上的改动请求和看板一样核对来源（Origin），会话 cookie 只发给 `/setup`、HttpOnly、SameSite=Strict，`PUBLIC_BASE_URL` 是 https 或请求本身是 https（反向代理传了 `X-Forwarded-Proto`）时带 Secure。设置码 12 位（约 59 位随机），库里只存用主密钥算的摘要和加密后的原码，在线猜不出来，所以不限输错次数（限次数反而能让别人故意输错把管理员挡在外面）。设置码会打进日志：日志要和服务器一样当成机密看。写法不对的项（地址不是 http(s):// 开头、带换行等）不测通、不保存。演示模式（`python -m app.sim`）下 `/setup` 暂时没开。
 
 ## 体检：`python -m app.doctor`
 
@@ -133,14 +158,16 @@
 
 | 拒绝启动 | 只在日志里提醒 |
 | --- | --- |
-| `FEISHU_APP_ID`、`FEISHU_APP_SECRET`、模型密钥没设；`SIM_MODE=1`（演示开关，开着时看板谁都能选人登录） | App ID 不是 `cli_` 开头；`FEISHU_DOMAIN` 不是国内飞书或海外 Lark 的地址 |
+| `SIM_MODE=1`（演示开关，开着时看板谁都能选人登录）；`COLLIE_MASTER_KEY` 设了但不到 32 位；库里存着配置向导填的配置却解不开（主密钥丢了或换了） | App ID 不是 `cli_` 开头；`FEISHU_DOMAIN` 不是国内飞书或海外 Lark 的地址；模型密钥没设（靠模型的功能关掉） |
 | 备用模型、看图模型三项（`*_BASE_URL`、`*_API_KEY`、`*_MODEL`）只配了一部分；单价写法认不出 | `ADMIN_OPEN_IDS` 没设或不像 open_id |
 | `TZ_NAME` 认不出；数字配置不是整数或超出范围（比如 `HTTP_PORT` 要在 1–65535）；`DAILY_REPORT_TIME`、`WEEKLY_REPORT_TIME`、`PERSONAL_DIGEST_TIME`、`BACKUP_TIME`、`AGENT_BRIEF_TIME` 不是 HH:MM 也不是 off | `PUBLIC_BASE_URL` 没设（看板飞书登录用不了） |
 | `SESSION_SECRET` 设了但不到 16 位 | `ALARM_TOKEN` 不到 16 位 |
 | `DATABASE_URL` 不是 `sqlite:///…` 或 `postgresql://…`、用 PostgreSQL 却没装驱动；数据库目录、备份目录、`LOG_FILE` 所在目录不能写；`LOG_LEVEL` 认不出 | `DATASOURCES_FILE` 指定的文件不存在 |
 | 业务数据配置文件不是合法 JSON | |
 
-校验通过后试拿一次飞书 token 和机器人信息，失败时说清是凭据不对（附错误码的意思）、网络不通还是应用没加机器人能力，然后退出。演示模式 `python -m app.sim` 也跑同一套校验，只是不查飞书相关的项。
+飞书凭据（环境变量里没有、配置向导也没存）没设时不算错：服务进设置模式，只开配置向导（见上面「配置向导」）。平台凭据和模型密钥在连上库、取出向导存的配置以后才查；向导存的配置有错时也进设置模式，在网页上改；只看环境变量就有的错（向导改不了）照旧列出来退出。
+
+校验通过后试拿一次飞书 token 和机器人信息，失败时说清是凭据不对（附错误码的意思）、网络不通还是应用没加机器人能力，然后退出；凭据是配置向导存的、拿 token 时飞书说凭据不对的不退出，回到设置模式。演示模式 `python -m app.sim` 也跑同一套校验，只是不查飞书相关的项。
 
 ### 数据库：SQLite 或 PostgreSQL
 
@@ -262,6 +289,8 @@ docker compose exec collie python -m app.backup   # Docker 部署时
 - 飞书长连接在运行（演示模式不查）；
 - 数据库能读（5 秒内）；
 - 提醒轮询最近 10 分钟内跑完过一轮（每天备份和交班摘要、组织体检、风险监控这些可能很慢的另走一条循环，提醒这条正常几秒就跑完）。
+
+设置模式（还没接上平台，只开着配置向导）里只看数据库能不能读，能读就回 200，返回里 `setup` 写着在等向导；向导存的配置不能用（飞书拒了凭据）而回到设置模式时回 503。
 
 拆成多进程时每个进程（connector、worker 只开 `/healthz`）只看自己做的那部分，返回里 `role` 是它的分工：web 只看数据库；connector 看它拿着的飞书长连接，备着的写 `"feishu_ws": "standby"`，不算不健康；worker 主看提醒轮询，备着的写 `"worker": "standby"`，并报一下主那边多久前跑完一轮（`worker_idle_seconds`）。
 
@@ -626,7 +655,8 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 | `app/main.py` | 入口：启动校验、连库、确认机器人，再按分工（`--role`）起飞书长连接、配了钉钉时起钉钉 Stream 长连接、配了企业微信长连接时连企业微信、定时轮询、多维表拉回、任务队列、故障检查和 HTTP 服务；收到退出信号时按顺序收尾（`shutdown`，演示也用） |
 | `app/cluster.py` / `app/jobs.py` | 多进程：分工（`ROLE`、`runs`、`connects`）、进程报到（`procs`）、租约（`lead` 选主，`hold` 跨进程的锁）、内存数据跟着别的进程的改动重读（`changed`、`on_change`）；任务队列（`later`、`submit` 排活，`loop` worker 取来做，`Retry` 过一会儿再试），SQLite 时在本进程直接做 |
 | `app/logsetup.py` / `app/net.py` / `app/ops.py` | 日志格式、打码、请求号和工单号（`scope`、`ticket`）、按大小轮转；调外部接口统一的超时和重试（`client`、`request`、各平台限流错误码）；连着出错或连接断开久了私信全局管理员（`failed`、`ok`、`tell_admins`，备份失败、预算用完的提醒也用它私信） |
-| `app/config.py` / `app/db.py` / `app/timeutil.py` | 读配置；建表、迁移与读写（SQLite 或 PostgreSQL，SQL 按 SQLite 写、到 PostgreSQL 时翻译）；时区、时间解析与格式化 |
+| `app/config.py` / `app/db.py` / `app/timeutil.py` | 读配置（环境变量优先，再看配置向导存在库里的，`use_stored`；`trial` 临时换一套给向导校验用）；建表、迁移与读写（SQLite 或 PostgreSQL，SQL 按 SQLite 写、到 PostgreSQL 时翻译）；时区、时间解析与格式化 |
+| `app/setup/` / `app/vault.py` | 配置向导 `/setup`：可填的项（`FIELDS`）、存取库里加密的配置（`load`、`write`）、设置码和会话、设置模式与原地重启（`request_restart`）；`web.py` 页面和接口，`checks.py` 在子进程里跑体检做「一键测通」，`python -m app.setup code / clear`。`vault.py` 主密钥（`COLLIE_MASTER_KEY` 或 `data/master.key`）和 AES-GCM 加解密 |
 | `app/channels/` | 聊天渠道：业务代码发消息、读群、建群都调 `channels.*`，按编号前缀分到各平台（飞书没有前缀，钉钉 `ding:`，企业微信 `wecom:`）。`base.py` 统一接口和出错类型（`ChannelError`，飞书的 `FeishuError` 是它的子类）、其他平台收到的消息整理成飞书事件格式（`inbound_message`）；`card.py` 卡片中间结构（`Card`，飞书卡片 JSON 能原样转进转出，平台不支持的按钮退化成「回复 1」文字）；`markup.py` 文字里的 @ 和颜色（统一用飞书写法，其他平台发之前换）；`voice.py` 岗位助手的发言身份；`feishu.py` 飞书实现（包着 `app/feishu.py`，行为不变）；`dingtalk.py` 钉钉实现（Stream 长连接收 @ 消息和卡片回调，发文字、markdown、卡片、私信，消息号和卡片按钮记在 `channel_messages`，「回复 1」点按钮）；`wecom.py` 企业微信实现（智能机器人，长连接或回调收 @ 消息和按钮回调，发 markdown、按钮交互模板卡片、私信，点按钮 5 秒内换卡片；自建应用查人名），`wecom_crypto.py` 企业微信回调和图片的加解密；`common.py` 钉钉、企业微信共用的父类 `ApiChannel`（HTTP 客户端、消息记录、按钮退化成「回复 1」）和查名字、内容摘要 |
 | `app/feishu.py` | 飞书开放平台接口（发消息、卡片、群信息、妙记、文档、多维表、私信）；只有飞书才有的接口（多维表、妙记、日历、云文档）业务代码直接调它 |
 | `app/bg.py` / `app/prompts.py` | 后台任务（记录异常、列出没跑完的任务；长连接线程交过来的事件也登记进来，退出时 `drain` 等它们做完）；各处调模型用的提示词 |
@@ -683,3 +713,4 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 - 文档读取、新人进群事件、看板飞书登录、私信、妙记生成事件、写日程、收其他机器人发的告警、审批卡里的表单输入框（回调里的 `form_value`）、代理开始时把代理人拉进群和结束时的私信、岗位助手用自己的机器人说话，都还没在真实飞书里验证；妙记逐字稿的时间点格式按「说话人 00:03:41」写的，实际格式以导出结果为准；业务数据只在 SQLite 上跑过，PostgreSQL / MySQL 未实测。
 - 默认单进程 + SQLite（`data/collie.db`），适合几十个群规模试点；可以改用 PostgreSQL（`DATABASE_URL`），已有数据用 `python -m app.migrate` 搬过去，翻译层、三字索引、备份（`pg_dump`）、体检在 PostgreSQL 16 上用演示跑过不靠模型的主流程，迁移工具实际迁过一次演示库（迁过去的库接着演示：单号、经验号接着编，全文索引不重建）；靠模型的路径（群聊识别建单、问答、整理经验、会商、妙记）还没在 PostgreSQL 上跑过，PostgreSQL 15 和托管数据库也没试过。
 - Docker 镜像的健康检查、每天备份、启动校验是照 Docker 和 SQLite 的文档写的，还没有构建镜像实际跑过；备份只留最新一份，要留历史得自己定时复制出去。
+- 配置向导（设置模式、设置码、加密存储、测通、保存后原地重启）只写了代码，没有在真实的飞书、钉钉、企业微信应用上走过；测通复用体检的检查，体检本身也还没在真实平台上跑过。只接钉钉或企业微信、不接飞书的部署还不支持（看板登录和全局管理员靠飞书）。

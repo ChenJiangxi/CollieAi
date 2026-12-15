@@ -1,6 +1,7 @@
 """HTTP 入口：健康检查，以及给设备、MES、巡检系统推告警用的接口（按群设置 auto_dispatch 直接派单或出待确认卡，见 alarms.py）。
 
 GET /healthz：飞书长连接在跑、数据库能读、提醒轮询最近 10 分钟内跑完过一轮，才回 200，否则 503 并写明哪项不对。
+  还没配平台、在设置模式里（只开着配置向导，见 app/setup）时回 200，返回里 setup 写明在等向导。
   拆成多进程（app/cluster.py）时每个进程只看自己做的那部分，返回里 role 是这个进程的分工，备着的写 standby。
   接了钉钉、企业微信的，返回里多一项 dingtalk / wecom（长连接的状态：已连上、正在连或出错原因；企业微信回调模式是
   最近一次收到回调的时间），它们不影响 200 / 503。
@@ -29,7 +30,7 @@ import re
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
 from . import alarms, db, events, logsetup, ops, worker
@@ -48,6 +49,9 @@ app.include_router(admin_collab.router)
 app.include_router(admin_agents.router)
 app.include_router(admin_export.router)
 app.include_router(admin_persons.router)
+from .setup import web as setup_web  # noqa: E402  配置向导 /setup
+
+app.include_router(setup_web.router)
 
 
 _UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
@@ -70,7 +74,6 @@ def _same_origin(request: Request) -> bool:
     return bool(host) and host in own
 
 
-@app.middleware("http")
 async def _csrf(request: Request, call_next):
     # 演示模式本来谁都能选人登录，也常经预览代理打开（Origin 和 Host 对不上），不查
     if (request.method in _UNSAFE and not request.url.path.startswith(_SERVER_TO_SERVER)
@@ -82,7 +85,6 @@ async def _csrf(request: Request, call_next):
 _TICKET_PATH = re.compile(r"/tickets?/(\d+)(?:/|$)")
 
 
-@app.middleware("http")  # 后加的在外层：拒绝跨站请求的日志也带请求号
 async def _request_id(request: Request, call_next):
     """每个请求一个请求号（反向代理带了 X-Request-ID 就用它），这次请求引出的日志都带上，也写回响应头；
     路径里有工单号（/admin/api/tickets/17）的记上工单号。没接住的异常在这里记日志，回 500 时告诉对方请求号，方便对日志。"""
@@ -96,6 +98,10 @@ async def _request_id(request: Request, call_next):
             response = JSONResponse({"detail": f"服务出错了，请把请求号 {rid} 告诉管理员"}, status_code=500)
     response.headers["X-Request-ID"] = rid
     return response
+
+
+app.middleware("http")(_csrf)
+app.middleware("http")(_request_id)  # 后加的在外层：拒绝跨站请求的日志也带请求号
 
 
 class Alarm(BaseModel):
@@ -161,6 +167,33 @@ app.add_api_route("/healthz", healthz, methods=["GET"])
 # connector、worker 进程只开 /healthz（Docker 的 HEALTHCHECK 用），不开看板和接口
 health_app = FastAPI(title="collieAi", docs_url=None, redoc_url=None)
 health_app.add_api_route("/healthz", healthz, methods=["GET"])
+
+
+async def setup_healthz() -> dict:
+    """设置模式里的 /healthz：只看数据库能不能读；没配平台不算不健康（Docker 别把它标成 unhealthy）。"""
+    from . import cluster
+
+    try:
+        await asyncio.wait_for(db.fetchone("SELECT 1"), timeout=5)
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger(__name__).warning("健康检查读数据库失败：%s %s", e.__class__.__name__, e)
+        raise HTTPException(503, f"数据库读不了（{e.__class__.__name__}，详情见日志）") from e
+    from .setup import STATE
+
+    if STATE["problems"]:  # 向导存的配置不能用（比如飞书拒了凭据）：服务实际上停着，要有人去改
+        raise HTTPException(503, "配置向导存的配置不能用，服务没接上平台，打开 /setup 看原因")
+    return {"ok": True, "role": cluster.ROLE, "setup": "还没接上平台，在等配置向导（/setup）", "time": tu.fmt_model(tu.now())}
+
+
+# 设置模式（还没配平台）：web 进程只开配置向导和 /healthz，connector、worker 只开 /healthz
+setup_app = FastAPI(title="collieAi", docs_url=None, redoc_url=None)
+setup_app.include_router(setup_web.router)
+setup_app.add_api_route("/healthz", setup_healthz, methods=["GET"])
+setup_app.add_api_route("/", lambda: RedirectResponse("/setup", status_code=302), methods=["GET"])
+setup_app.middleware("http")(_csrf)
+setup_app.middleware("http")(_request_id)
+setup_health_app = FastAPI(title="collieAi", docs_url=None, redoc_url=None)
+setup_health_app.add_api_route("/healthz", setup_healthz, methods=["GET"])
 
 
 @app.post("/api/alarm")

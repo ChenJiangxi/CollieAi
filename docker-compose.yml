@@ -8,8 +8,11 @@ services:
     env_file: .env
     environment:
       HTTP_HOST: 0.0.0.0
-      FEISHU_APP_ID: ${FEISHU_APP_ID:?}
-      FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:?}
+      # 飞书凭据、模型密钥可以不在这里配：起服务后打开 /setup 用配置向导填（设置码在 docker compose logs 里），
+      # 存进库前用主密钥加密（不设 COLLIE_MASTER_KEY 就自动生成 data/master.key）。这里设了的以这里为准
+      COLLIE_MASTER_KEY: ${COLLIE_MASTER_KEY:-}
+      FEISHU_APP_ID: ${FEISHU_APP_ID:-}
+      FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       LLM_FALLBACK_API_KEY: ${LLM_FALLBACK_API_KEY:-}

@@ -181,22 +181,20 @@ def wecom_problems() -> tuple[list[str], list[str]]:
     return errors, warns
 
 
-def check(sim: bool = False) -> tuple[list[str], list[str]]:
-    """（错误, 提醒），每条写清哪项、怎么了、怎么改。sim=True 是本地演示：不查飞书相关的项。"""
+def creds_problems(sim: bool = False) -> tuple[list[str], list[str]]:
+    """平台凭据和模型（可能是配置向导存在库里的）：连上库、换上库里存的配置以后再查。配置向导保存前也用它查填的值。"""
     s = get_settings()
     errors: list[str] = []
     warns: list[str] = []
-
     if not sim:
         for name, v in (("FEISHU_APP_ID", s.feishu_app_id), ("FEISHU_APP_SECRET", s.feishu_app_secret)):
             if not v:
-                errors.append(f"{name} 没设：在飞书开放平台应用的「凭证与基础信息」里复制，用环境变量注入（见 docs/SETUP.md）")
+                errors.append(f"{name} 没设：在飞书开放平台应用的「凭证与基础信息」里复制，用配置向导（/setup）填，"
+                              "或者用环境变量注入（见 docs/SETUP.md）")
         if s.feishu_app_id and not s.feishu_app_id.startswith("cli_"):
             warns.append("FEISHU_APP_ID 不是 cli_ 开头，看看是不是复制成了别的字段")
         if s.feishu_domain.rstrip("/") not in FEISHU_DOMAINS:
             warns.append(f"FEISHU_DOMAIN={s.feishu_domain}：国内飞书用 {FEISHU_DOMAINS[0]}，海外 Lark 用 {FEISHU_DOMAINS[1]}")
-        if s.sim_mode:
-            errors.append("SIM_MODE=1 只给本地演示用：开着时看板不走飞书登录，谁都能选人登录。正式环境把它从 .env 和环境变量里去掉")
         if not s.admin_open_ids:
             warns.append("ADMIN_OPEN_IDS 没设：没人能开通多维表、在看板里看全部群、收预算、备份失败和服务出故障的提醒。"
                          f"在群里 @{s.bot_name} 说「我的ID」查 open_id")
@@ -204,8 +202,9 @@ def check(sim: bool = False) -> tuple[list[str], list[str]]:
             warns.append("ADMIN_OPEN_IDS 里有不是 ou_ 开头的，不像 open_id（每个应用的 open_id 不一样，换了应用要重新查）")
         if not s.public_base_url:
             warns.append("PUBLIC_BASE_URL 没设：看板的飞书登录用不了")
-        if s.alarm_token and len(s.alarm_token) < 16:
-            warns.append("ALARM_TOKEN 太短，容易被猜到：换成 32 位以上的随机串")
+        elif not s.public_base_url.startswith(("http://", "https://")):
+            warns.append(f"PUBLIC_BASE_URL={s.public_base_url} 不是 https:// 或 http:// 开头，看板登录的回调地址会拼错"
+                         "（写成 https://collie.example.com）")
         if bool(s.dingtalk_client_id) != bool(s.dingtalk_client_secret):
             errors.append("钉钉只配了 DINGTALK_CLIENT_ID、DINGTALK_CLIENT_SECRET 中的一个：两个都配（钉钉开发者后台应用的"
                           "「凭证与基础信息」），不用钉钉就两个都不设")
@@ -217,12 +216,35 @@ def check(sim: bool = False) -> tuple[list[str], list[str]]:
         errors_, warns_ = wecom_problems()
         errors += errors_
         warns += warns_
-
-    if not s.llm_api_key and sim:  # 演示模式没模型也能看卡片按钮、提醒、会签审批、告警派单和看板
+        warns += connector_warnings()
+    # 没模型也能启动：卡片按钮、提醒、会签审批代理、告警派单、看板照常能用，靠模型的入口先看 llm.enabled()
+    if not s.llm_api_key:
         warns.append("没配模型（LLM_API_KEY）：群聊识别建单、@Collie 问答、整理妙记和经验这些靠模型的功能关掉，"
-                     "卡片按钮、提醒、会签审批代理、告警派单、看板照常能用")
-    elif not s.llm_api_key:
-        errors.append("模型密钥没设：设 LLM_API_KEY（用 DeepSeek 时也可以设 DEEPSEEK_API_KEY），用环境变量注入")
+                     "卡片按钮、提醒、会签审批代理、告警派单、看板照常能用"
+                     + ("" if sim else "。在配置向导（/setup）或环境变量里配上"))
+    if s.llm_base_url and not s.llm_base_url.startswith(("http://", "https://")):
+        warns.append(f"LLM_BASE_URL={s.llm_base_url} 不是 https:// 或 http:// 开头，调不通模型")
+    return errors, warns
+
+
+def check(sim: bool = False, creds: bool = True) -> tuple[list[str], list[str]]:
+    """（错误, 提醒），每条写清哪项、怎么了、怎么改。sim=True 是本地演示：不查飞书相关的项。
+    creds=False 不查平台凭据和模型（正式服务启动时先查这些本机的项，连上库、换上向导存的配置后再调 creds_problems）。"""
+    from . import vault
+
+    s = get_settings()
+    errors: list[str] = []
+    warns: list[str] = []
+
+    if creds:
+        errors, warns = creds_problems(sim)
+    if not sim:
+        if s.sim_mode:
+            errors.append("SIM_MODE=1 只给本地演示用：开着时看板不走飞书登录，谁都能选人登录。正式环境把它从 .env 和环境变量里去掉")
+        if s.alarm_token and len(s.alarm_token) < 16:
+            warns.append("ALARM_TOKEN 太短，容易被猜到：换成 32 位以上的随机串")
+    if p := vault.problem():
+        errors.append(p)
     for label, names, missing in partial_models():
         errors.append(f"{label}只配了一部分，缺 {'、'.join(missing)}：{'、'.join(names)} 三个要一起配，不用就三个都不设")
     for name in bad_prices():
@@ -266,21 +288,23 @@ def check(sim: bool = False) -> tuple[list[str], list[str]]:
         err, warn = datasources_problem()
         errors += [err] if err else []
         warns += [warn] if warn else []
-        errors += cluster_problems(warns)
+        from . import cluster
+
+        errors += cluster.problems()  # 拆成多进程（--role）的写法：要 PostgreSQL
     return errors, warns
 
 
-def cluster_problems(warns: list[str]) -> list[str]:
-    """拆成多进程（--role）的写法：要 PostgreSQL；connector 选的平台要配了。"""
+def connector_warnings() -> list[str]:
+    """connector 选的平台要配了（平台凭据可能是配置向导存的，所以放在 creds_problems 里查）。"""
     from . import channels, cluster
 
-    errors = cluster.problems()
-    if not errors and cluster.ROLE == "connector" and cluster.PLATFORMS:
-        on = {ch.platform for ch in channels.enabled() if ch.platform == "feishu" or ch.connected() is not None}
-        if not set(cluster.PLATFORMS) & on:
-            warns.append(f"--platforms {','.join(cluster.PLATFORMS)}：这几个平台都没配（或者企业微信用的是回调，回调由 web "
-                         "进程收），这个 connector 进程什么都不连")
-    return errors
+    if cluster.problems() or cluster.ROLE != "connector" or not cluster.PLATFORMS:
+        return []
+    on = {ch.platform for ch in channels.enabled() if ch.platform == "feishu" or ch.connected() is not None}
+    if set(cluster.PLATFORMS) & on:
+        return []
+    return [f"--platforms {','.join(cluster.PLATFORMS)}：这几个平台都没配（或者企业微信用的是回调，回调由 web "
+            "进程收），这个 connector 进程什么都不连"]
 
 
 def report(errors: list[str], warns: list[str]) -> str:

@@ -11,6 +11,9 @@
 - worker：定时轮询（只有当上主的那个跑）和任务队列里的识别、整理经验（几个 worker 一起做）。
 connector、worker 也开 HTTP 端口，但只有 /healthz（Docker 的健康检查用）。
 
+还没配平台（飞书凭据环境变量里没有、配置向导也没存）：进设置模式，web 进程只开配置向导 /setup 和 /healthz，
+日志里打印设置码；向导保存后原地重启（os.execv，进程号不变），按新配置接上平台。见 app/setup。
+
 退出（docker stop 发的 SIGTERM、Ctrl-C）：HTTP 先停（正在处理的请求做完），再停识别的等待和提醒轮询（这一轮跑完），
 等手上的事（处理消息、按钮、整理经验……）做完，最多 SHUTDOWN_GRACE_SECONDS 秒，然后关连接和数据库。
 收尾时再收到一次退出信号就不等了。
@@ -26,10 +29,10 @@ import time
 
 import uvicorn
 
-from . import (agents, bg, bitable, channels, cluster, db, events, extractor, feishu, fulltext, identity, jobs, llm,
-               logsetup, ops, preflight, roles, worker)
+from . import (agents, bg, bitable, channels, cluster, config, db, events, extractor, feishu, fulltext, identity, jobs,
+               llm, logsetup, net, ops, preflight, roles, setup, worker)
 from .config import get_settings
-from .webhook import app, health_app
+from .webhook import app, health_app, setup_app, setup_health_app
 
 log = logging.getLogger(__name__)
 # on：在收尾；signals：收尾前收到过几次退出信号；deadline：收尾最晚到什么时候（time.monotonic），从第一次收到信号算
@@ -124,14 +127,42 @@ async def _forever() -> None:
     await asyncio.Event().wait()
 
 
-async def amain(role: str = "", platforms: str = "") -> None:
+_NOT_SET = ("FEISHU_APP_ID 没设", "FEISHU_APP_SECRET 没设")
+
+
+async def _setup_mode(problems: list[str], saved: str) -> None:
+    """设置模式：还没配平台，或者配置向导存的配置不能用。web 进程只开配置向导和 /healthz，connector、worker 只开 /healthz；
+    向导保存后（这个进程或拆开的另一个 web 进程）收尾、原地重启。"""
     s = get_settings()
+    setup.STATE["setup"] = True
+    setup.STATE["problems"] = [p for p in problems if not p.startswith(_NOT_SET)]
+    for p in setup.STATE["problems"]:
+        logging.warning("配置有问题：%s", p)
+    web = cluster.runs("web")
+    server = server_for(s.http_host, s.http_port, setup_app if web else setup_health_app)
+    setup.on_restart(lambda: setattr(server, "should_exit", True))
+    if web:
+        await setup.announce("配置向导存的配置有问题，服务没接上平台" if setup.STATE["problems"] else "还没接上平台")
+    else:
+        logging.warning("还没接上平台：等 web 进程上的配置向导（/setup）保存配置，保存后这个进程自己重启")
+    watcher = asyncio.get_running_loop().create_task(setup.watch_saved(saved), name="setup_watch")
+    try:
+        await server.serve()
+    finally:
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
+
+
+async def _config_saved() -> None:
+    """拆成几个进程时，别的进程在配置向导里保存了：这个进程也收尾、原地重启，按新配置连。"""
+    setup.request_restart("配置向导里保存了新的配置")
+
+
+async def amain(role: str = "", platforms: str = "") -> None:
     cluster.configure(role, platforms)
-    errors, warns = preflight.check()
+    errors, warns = preflight.check(creds=False)  # 平台凭据和模型可能存在库里（配置向导），连上库再查
     if errors:
         sys.exit(preflight.report(errors, warns))
-    for w in warns:
-        logging.warning("配置提醒：%s", w)
     try:
         await db.connect()
     except Exception as e:
@@ -141,24 +172,62 @@ async def amain(role: str = "", platforms: str = "") -> None:
                  {"all": "全做（一个进程）", "web": "web（看板和接口）", "connector": "connector（收消息的连接）",
                   "worker": "worker（定时轮询和任务队列）"}[cluster.ROLE]
                  + (f"，只连 {'、'.join(cluster.PLATFORMS)}" if cluster.PLATFORMS else ""))
-    await cluster.start()  # PostgreSQL：登记这个进程、开始报到；别的进程改了统一身份、岗位助手，这边跟着重读
+    saved = await setup.saved_mark()  # 读配置之前记下：之后（别的进程）在向导里保存过，这个进程要重启
+    if problem := await setup.load():  # 配置向导存在库里的凭据：解密后叠到配置上，环境变量优先
+        await db.close()
+        sys.exit(problem)
+    s = get_settings()
+    errors, more = preflight.creds_problems()
+    warns += more
+    for w in warns:
+        logging.warning("配置提醒：%s", w)
+    with config.trial({}):  # 只看环境变量也有的错：向导改不了环境变量，照旧列出来退出
+        env_errors = [e for e in preflight.creds_problems()[0] if not e.startswith(_NOT_SET)]
+    if env_errors:
+        await db.close()
+        sys.exit(preflight.report(env_errors, []))
+    if not setup.platform_ready() or errors:
+        # 还没配平台，或者向导存的配置有错：进设置模式在网页上改
+        try:
+            await _setup_mode(errors, saved)
+        finally:
+            await db.close()
+        return
+    cluster.on_change("config", _config_saved)
+    await cluster.start()  # PostgreSQL：登记这个进程、开始报到；别的进程改了统一身份、岗位助手、配置，这边跟着重读或重启
     await _startup_data()
     try:
         bot = await feishu.bot_info()
     except feishu.FeishuError as e:
         text = _feishu_failed(e)
-        if cluster.connects("feishu"):
+        # 飞书拒了配置向导存的凭据（拿 token 时说凭据不对）：进设置模式在网页上改，不退出（退出了守护进程一直重启也没用）。
+        # 网络不通、被限流、飞书自己出错、机器人没启用这类照旧退出，由守护进程重启，修好后自己恢复
+        wizard = (e.path == "tenant_access_token" and e.code != -1 and not 500 <= e.code < 600
+                  and e.code not in net.RATE_LIMITED["feishu"]
+                  and (setup.is_stored("FEISHU_APP_ID") or setup.is_stored("FEISHU_APP_SECRET")))
+        if cluster.connects("feishu") and not wizard:
             await ops.startup_failed(text)  # 接了钉钉的，经钉钉私信管理员（6 小时内一次，守护进程会一直重启）
         for ch in channels.enabled():
             await ch.close()
         await feishu.close()
-        await cluster.stop()
-        await db.close()
+        try:
+            if wizard:
+                await _setup_mode([text], saved)
+        finally:
+            await cluster.stop()
+            await db.close()
+        if wizard:
+            return
         sys.exit(text)
     logging.info("机器人：%s（%s）", bot.get("app_name"), bot.get("open_id"))
     events.BOT_OPEN_ID = bot.get("open_id", "")  # 认「@了机器人」：钉钉、企业微信转进来的消息也走 events，web 进程也要
     await agents.probe_apps()  # 配了自己飞书应用的岗位助手：查凭据、记下机器人名字；不行的先用主机器人发
     server = server_for(s.http_host, s.http_port, app if cluster.runs("web") else health_app)
+    setup.on_restart(lambda: setattr(server, "should_exit", True))  # 配置向导保存后：停 HTTP、收尾、原地重启
+    if await setup.saved_mark() != saved:  # 读完配置到这会儿之间别的进程保存过（之后的由 cluster 的 config 版本管）
+        setup.request_restart("启动途中配置向导里保存了新的配置")
+    if cluster.runs("web"):
+        await setup.announce("还没有全局管理员，配置向导也还没走完")  # 有全局管理员、或者向导走完了就不打
     loop = asyncio.get_running_loop()
     dead = {"ws": False, "lost": ""}
 
@@ -241,6 +310,20 @@ def main() -> None:
     args = ap.parse_args()
     logsetup.setup()
     asyncio.run(amain(args.role, args.platforms))
+    if setup.restart_wanted() and not _draining["signals"]:  # 重启途中收到了退出信号（docker stop）：就退出，不重启
+        _reexec()
+
+
+def _reexec() -> None:
+    """配置向导保存后：收尾已经做完，用启动时的同一条命令原地重启（进程号不变，Docker、systemd 看不出来）。
+    打开的文件、监听的端口都是不继承的（Python 默认），新进程从头读配置、连库、接平台。环境变量用读 .env 之前的那份，
+    .env 后来改过的照样重新读。"""
+    logging.warning("按新的配置重启")
+    for h in logging.getLogger().handlers:
+        h.flush()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execve(sys.executable, sys.orig_argv, config.BASE_ENV)
 
 
 if __name__ == "__main__":

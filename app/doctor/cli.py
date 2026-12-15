@@ -19,7 +19,8 @@ from .agents_check import check_agents
 async def amain(args: argparse.Namespace) -> int:
     r = Report()
     print(f"Collie 体检 · {tu.local().strftime('%Y-%m-%d %H:%M')}")
-    check_config(r)
+    from .. import setup
+    check_config(r, setup.load_readonly())  # 配置向导存在库里的凭据也叠上（环境变量优先），和服务启动时看到的一样
     check_db(r)
     if args.no_llm:
         r.head("模型接口")

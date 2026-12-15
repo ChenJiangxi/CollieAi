@@ -577,6 +577,15 @@ CREATE TABLE IF NOT EXISTS kv (
   value TEXT NOT NULL
 );
 
+-- 配置向导（app/setup）填的平台凭据、模型密钥等：value 是用主密钥加密的密文（app/vault.py），启动时解密叠到配置上；
+-- 环境变量里设了同名的以环境变量为准。updated_by 是谁存的（看板账号，或「设置码」）
+CREATE TABLE IF NOT EXISTS config_values (
+  name TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  updated_by TEXT NOT NULL DEFAULT ''
+);
+
 -- 多进程（cluster.py，只在 PostgreSQL 上写）：在跑的进程，每 15 秒报一次到；holds 是它拿着的租约（JSON 列表）
 CREATE TABLE IF NOT EXISTS procs (
   name TEXT PRIMARY KEY,

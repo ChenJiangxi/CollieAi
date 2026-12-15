@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>平台配置 · Collie</title>
+<style>
+  /* 设置模式里没有看板的样式文件可用，颜色、字体和看板（admin/static/base.css）保持一致 */
+  :root {
+    --ink: #1f2329; --ink-2: #646a73; --ink-3: #8f959e; --line: #e4e6ea; --line-2: #eff0f1;
+    --bg: #f5f6f7; --panel: #fff; --hover: #f2f3f5; --red: #d83931; --green: #2e7d32; --amber: #a35a00; --focus: #3370ff;
+    --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; font: 14px/1.55 var(--font); color: var(--ink); background: var(--bg); }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .bar { max-width: 880px; margin: 0 auto; height: 56px; display: flex; align-items: center; gap: 16px; padding: 0 24px; }
+  .bar b { font-size: 16px; }
+  .bar .grow { flex: 1; }
+  .who { font-size: 13px; color: var(--ink-2); }
+  .link { border: 0; background: none; padding: 0; font-size: 12px; color: var(--ink-3); text-decoration: underline; }
+  .link:hover { color: var(--ink); }
+  main { max-width: 880px; margin: 0 auto; padding: 20px 24px 64px; display: grid; gap: 16px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; }
+  h2 { font-size: 15px; margin: 0 0 14px; display: flex; align-items: baseline; gap: 10px; }
+  h2 .no { font: 600 12px/20px var(--mono); color: var(--ink-3); }
+  h3 { font-size: 13px; margin: 18px 0 10px; color: var(--ink-2); font-weight: 600; }
+  h3:first-child { margin-top: 0; }
+  .note { font-size: 13px; color: var(--ink-2); border-left: 3px solid var(--line); padding: 2px 0 2px 12px; }
+  .err { background: #fdecea; color: var(--red); border-radius: 8px; padding: 12px 14px; font-size: 13px; }
+  .err ul { margin: 6px 0 0; padding-left: 18px; }
+  .btn { border: 1px solid #d0d3d6; background: var(--panel); border-radius: 6px; padding: 6px 16px; font-size: 13px; }
+  .btn.primary { background: var(--ink); border-color: var(--ink); color: #fff; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 16px; }
+  .msg { font-size: 13px; color: var(--ink-2); }
+  .msg.bad { color: var(--red); }
+
+  /* 选平台 */
+  .plats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .plat { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; cursor: pointer; }
+  .plat:has(input:checked) { border-color: var(--ink); }
+  .plat:has(input:disabled) { cursor: default; }
+  .plat input { margin: 3px 0 0; accent-color: var(--ink); }
+  .plat b { display: block; font-size: 14px; }
+  .plat span { font-size: 12px; color: var(--ink-3); }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-top: 12px; }
+  .seg button { border: 0; background: var(--panel); padding: 5px 14px; font-size: 13px; color: var(--ink-2); }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button[aria-pressed="true"] { background: var(--ink); color: #fff; }
+  .segrow { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); }
+  .segrow .seg { margin-top: 0; }
+
+  /* 填凭据 */
+  .grp + .grp { border-top: 1px solid var(--line-2); margin-top: 18px; padding-top: 18px; }
+  .row { display: grid; grid-template-columns: 150px 1fr; gap: 4px 16px; align-items: start; padding: 6px 0; }
+  .row label { padding-top: 6px; font-size: 13px; }
+  .row label small { color: var(--ink-3); font-size: 11px; margin-left: 4px; }
+  .row input { width: 100%; border: 1px solid #d0d3d6; border-radius: 6px; padding: 6px 10px; font: 13px var(--mono); background: var(--panel); }
+  .row input:disabled { background: var(--hover); color: var(--ink-2); }
+  .row input.cleared { text-decoration: line-through; }
+  .row .hint { grid-column: 2; font-size: 12px; color: var(--ink-3); display: flex; gap: 10px; flex-wrap: wrap; }
+  .src { font-size: 11px; border-radius: 4px; padding: 0 6px; line-height: 18px; background: var(--hover); color: var(--ink-2); }
+  .src.env { background: #fff1e0; color: var(--amber); }
+
+  /* 测通结果 */
+  .res h4 { font-size: 13px; margin: 14px 0 6px; }
+  .res h4:first-child { margin-top: 4px; }
+  .res ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .res li { display: grid; grid-template-columns: 18px 1fr; gap: 6px; font-size: 13px; }
+  .res .mk { font-weight: 700; text-align: center; }
+  .res .ok .mk { color: var(--green); } .res .fail .mk { color: var(--red); } .res .warn .mk { color: var(--amber); } .res .skip .mk { color: var(--ink-3); }
+  .res .d { color: var(--ink-2); }
+  .res .fix { grid-column: 2; font-size: 12px; color: var(--ink-3); white-space: pre-wrap; }
+  .sum { font-size: 13px; margin-top: 12px; }
+
+  /* 设置码 */
+  .login { max-width: 420px; }
+  .login input { width: 100%; border: 1px solid #d0d3d6; border-radius: 6px; padding: 8px 12px; font: 600 18px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+  .login p { font-size: 13px; color: var(--ink-2); margin: 0 0 12px; }
+  @media (max-width: 680px) {
+    .plats { grid-template-columns: 1fr; }
+    .row { grid-template-columns: 1fr; }
+    .row .hint { grid-column: 1; }
+    .row label { padding-top: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <b>Collie · 平台配置</b>
+    <span class="grow"></span>
+    <span class="who" id="who"></span>
+  </div>
+</header>
+<main id="main" aria-live="polite"><div class="msg">加载中……</div></main>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const MARK = { ok: "✓", warn: "!", fail: "✗", skip: "–" };
+const main = $("#main");
+let st = null, wecomMode = "ws", lastTest = null, dirty = true;
+const cleared = new Set();
+
+async function call(url, body) {
+  const r = await fetch(url, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(d.detail || `出错了（HTTP ${r.status}）`); e.status = r.status; throw e; }
+  return d;
+}
+
+async function start() {
+  let hello;
+  try { hello = await call("/setup/api/hello"); } catch (e) { main.innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  try { st = await call("/setup/api/state"); }
+  catch (e) {
+    if (e.status === 401) return showLogin(hello);
+    main.innerHTML = `<div class="err">${esc(e.message)}</div>`;
+    return;
+  }
+  wecomMode = st.wecom_mode;
+  if (st.via === "code") {
+    $("#who").innerHTML = `用设置码进的 <button class="link" id="out">退出</button>`;
+    $("#out").onclick = async () => { await call("/setup/api/logout", {}).catch(() => {}); location.reload(); };
+  } else {
+    $("#who").innerHTML = `${esc(st.who)} <a class="link" href="/admin">回看板</a>`;
+  }
+  render();
+}
+
+function showLogin(hello) {
+  $("#who").textContent = "";
+  if (!hello.code) {
+    main.innerHTML = `<section class="login"><h2>平台配置</h2><p>只有全局管理员能改平台配置。</p>
+      <a class="btn primary" href="/admin/login" style="text-decoration:none;display:inline-block">用看板登录</a>
+      <p style="margin-top:12px">登录后再打开这个页面（/setup）。</p></section>`;
+    return;
+  }
+  main.innerHTML = `${hello.setup ? `<div class="note">服务还没接上平台，现在只开着这个页面。</div>` : ""}
+    <section class="login"><h2>输入设置码</h2>
+    <p>服务启动日志里打印的那串（XXXX-XXXX-XXXX）。用一次就作废；找不到了就重启服务，或者在服务器上运行 <code>python -m app.setup code</code> 换一个。</p>
+    <form id="lf"><input id="code" autocomplete="off" spellcheck="false" aria-label="设置码" placeholder="XXXX-XXXX-XXXX" maxlength="20" required>
+    <div class="actions"><button class="btn primary" type="submit">进入</button><span class="msg" id="lmsg"></span></div></form>
+    ${hello.admin ? `<p style="margin-top:14px">全局管理员也可以 <a href="/admin/login">用看板登录</a> 后再打开这个页面。</p>` : ""}</section>`;
+  $("#code").focus();
+  $("#lf").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const btn = $("#lf button"); btn.disabled = true; $("#lmsg").textContent = "";
+    try { await call("/setup/api/login", { code: $("#code").value }); start(); }
+    catch (e) { $("#lmsg").textContent = e.message; $("#lmsg").className = "msg bad"; btn.disabled = false; }
+  };
+}
+
+function group(key) { return st.groups.find((g) => g.key === key); }
+
+function render() {
+  const plats = st.groups.filter((g) => g.platform);
+  const head = st.mode === "setup"
+    ? `<div class="note">服务还没接上平台，现在只开着这个页面。填好、测通以后点「保存并启用」，服务会自己重启并接上平台。</div>`
+    : `<div class="note">服务在正常运行。改了配置点「保存并重启」，服务会收尾后重启，大约半分钟。</div>`;
+  const probs = st.problems.length
+    ? `<div class="err">上次按存的配置启动时出了问题，改好再保存：<ul>${st.problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul></div>` : "";
+  main.innerHTML = `${head}${probs}
+  <section><h2><span class="no">1</span>选平台</h2>
+    <div class="plats">${plats.map((g) => `<label class="plat"><input type="checkbox" data-plat="${g.key}" ${g.on ? "checked" : ""} ${g.required ? "disabled" : ""}>
+      <div><b>${esc(g.label)}</b><span>${g.required ? "必选：看板登录、全局管理员、妙记和多维表都靠飞书" : g.key === "dingtalk" ? "钉钉群里 @Collie、卡片按钮、提醒" : "企业微信群里 @Collie、卡片按钮"}</span></div></label>`).join("")}</div>
+    <div class="segrow" id="wmode" style="margin-top:12px">企业微信接收方式
+      <span class="seg" role="group" aria-label="企业微信接收方式"><button type="button" data-m="ws">长连接（推荐）</button><button type="button" data-m="callback">回调</button></span>
+      <span id="wnote"></span></div>
+  </section>
+  <section><h2><span class="no">2</span>填凭据</h2><div id="form"></div>
+    <p class="msg" style="margin:14px 0 0">密钥存进库之前用主密钥加密（${esc(st.key || "第一次保存时生成 data/master.key")}）。环境变量里设了的以环境变量为准，这里改不了。</p></section>
+  <section><h2><span class="no">3</span>测通并启用</h2>
+    <div class="res" id="res"><div class="msg">用填的值拿 token、看机器人、试权限${group("llm").fields.some((f) => f.has) ? "、调一次模型" : ""}，不会往群里发消息。</div></div>
+    <div class="actions"><button class="btn" id="test">测一下</button><button class="btn primary" id="save">${st.mode === "setup" ? "保存并启用" : "保存并重启"}</button><span class="msg" id="smsg"></span></div>
+  </section>`;
+  main.querySelectorAll("[data-plat]").forEach((cb) => cb.onchange = () => { markDirty(); drawForm(); });
+  main.querySelectorAll("#wmode [data-m]").forEach((b) => b.onclick = () => { wecomMode = b.dataset.m; markDirty(); drawForm(); });
+  $("#test").onclick = test;
+  $("#save").onclick = save;
+  drawForm();
+}
+
+function chosen() { return [...main.querySelectorAll("[data-plat]:checked")].map((x) => x.dataset.plat); }
+
+function drawForm() {
+  const on = new Set(chosen());
+  $("#wmode").hidden = !on.has("wecom");
+  main.querySelectorAll("#wmode [data-m]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.m === wecomMode)));
+  $("#wnote").textContent = wecomMode === "ws" ? "不需要公网地址，能主动发提醒" : "要公网 HTTPS 地址，只能回复刚收到的消息";
+  const keep = {};  // 切换平台时别把已经填的值丢了
+  main.querySelectorAll("#form input[name]").forEach((i) => { keep[i.name] = i.value; });
+  const groups = st.groups.filter((g) => !g.platform || on.has(g.key));
+  $("#form").innerHTML = groups.map((g) => {
+    const fields = g.fields.filter((f) => g.key !== "wecom" || f.mode === "app" || f.mode === wecomMode);
+    let rows = "", appHead = false;
+    for (const f of fields) {
+      if (g.key === "wecom" && f.mode === "app" && !appHead) { rows += `<h3>可选：自建应用（查群里的人叫什么）</h3>`; appHead = true; }
+      rows += row(f, keep);
+    }
+    return `<div class="grp"><h3>${esc(g.label)}</h3>${rows}</div>`;
+  }).join("");
+  $("#form").querySelectorAll("input[name]").forEach((i) => i.oninput = markDirty);
+  $("#form").querySelectorAll("[data-clear]").forEach((b) => b.onclick = () => {
+    const n = b.dataset.clear;
+    cleared.has(n) ? cleared.delete(n) : cleared.add(n);
+    markDirty(); drawForm();
+  });
+}
+
+function row(f, keep) {
+  const id = "f-" + f.name;
+  const env = f.source === "env";
+  const isClear = cleared.has(f.name);
+  let ph = f.default ? `不填就是 ${f.default}` : "";
+  if (f.secret && f.has && !env) ph = isClear ? "保存后清掉" : "已保存，不改就留空";
+  if (env) ph = "环境变量里设了";
+  const val = keep[f.name] !== undefined ? keep[f.name] : (f.secret ? "" : f.value);
+  const tags = [];
+  if (env) tags.push(`<span class="src env">环境变量</span>`);
+  else if (f.source === "stored") tags.push(`<span class="src">已保存</span>`);
+  if (f.secret && f.source === "stored") tags.push(`<button type="button" class="link" data-clear="${f.name}">${isClear ? "不清了" : "清掉"}</button>`);
+  return `<div class="row"><label for="${id}">${esc(f.label)}${f.optional ? "<small>可选</small>" : ""}</label>
+    <input id="${id}" name="${f.name}" ${f.secret ? 'type="password" autocomplete="new-password"' : 'autocomplete="off"'} spellcheck="false"
+      value="${env && f.secret ? "" : esc(val)}" placeholder="${esc(ph)}" ${env || isClear ? "disabled" : ""} class="${isClear ? "cleared" : ""}">
+    <div class="hint">${tags.join("")}<span>${esc(f.hint)}</span><code style="color:var(--ink-3)">${f.name}</code></div></div>`;
+}
+
+function markDirty() { dirty = true; }
+
+function form() {
+  const values = {};
+  main.querySelectorAll("#form input[name]:not(:disabled)").forEach((i) => { values[i.name] = i.value.trim(); });
+  return { platforms: chosen(), wecom_mode: wecomMode, values, clear: [...cleared] };
+}
+
+async function test() {
+  const btn = $("#test"), sbtn = $("#save");
+  btn.disabled = sbtn.disabled = true;
+  $("#res").innerHTML = `<div class="msg">正在测，要调模型的话最多两三分钟……</div>`;
+  try {
+    lastTest = await call("/setup/api/test", form());
+    dirty = false;
+    $("#res").innerHTML = lastTest.sections.map((s) => `<h4>${esc(s.title || "检查")}</h4><ul>${s.items.map((i) =>
+      `<li class="${i.status}"><span class="mk" aria-label="${i.status}">${MARK[i.status] || ""}</span><span>${esc(i.name)}${i.detail ? `<span class="d">：${esc(i.detail)}</span>` : ""}</span>${i.fix ? `<span class="fix">${esc(i.fix)}</span>` : ""}</li>`).join("")}</ul>`).join("")
+      + `<div class="sum">${lastTest.failed ? `<span class="msg bad">有 ${lastTest.failed} 项没通过，先按提示改。</span>` : "都通了，可以保存。"}</div>`;
+  } catch (e) {
+    $("#res").innerHTML = `<div class="err">${esc(e.message)}</div>`;
+  } finally { btn.disabled = sbtn.disabled = false; }
+}
+
+async function save() {
+  if (!lastTest || dirty) { if (!confirm("改过以后还没测，直接保存？")) return; }
+  else if (lastTest.failed && !confirm(`有 ${lastTest.failed} 项没通过，仍然保存？`)) return;
+  const btn = $("#save"); btn.disabled = $("#test").disabled = true;
+  $("#smsg").className = "msg"; $("#smsg").textContent = "正在保存……";
+  try {
+    const r = await call("/setup/api/save", form());
+    $("#smsg").textContent = "已保存，服务正在重启……";
+    waitRestart(r.boot);
+  } catch (e) {
+    $("#smsg").className = "msg bad"; $("#smsg").textContent = e.message;
+    btn.disabled = $("#test").disabled = false;
+  }
+}
+
+function waitRestart(oldBoot) {
+  const t0 = Date.now();
+  const tick = async () => {
+    try {
+      const h = await call("/setup/api/hello");
+      if (h.boot !== oldBoot) { location.reload(); return; }
+    } catch (e) { /* 重启中连不上是正常的 */ }
+    if (Date.now() - t0 > 120000) {
+      $("#smsg").className = "msg bad";
+      $("#smsg").textContent = "两分钟了还没重启好：看一下服务日志（配置不对时服务会回到这个页面，进程退出了要守护进程把它拉起来）";
+      return;
+    }
+    setTimeout(tick, 2000);
+  };
+  setTimeout(tick, 2000);
+}
+
+start();
+</script>
+</body>
+</html>

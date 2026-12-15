@@ -1,6 +1,12 @@
-"""配置：从环境变量和项目根目录的 .env 读。密钥用 `secret exec` 注入环境变量，不写进 .env。"""
+"""配置：从环境变量和项目根目录的 .env 读。密钥用 `secret exec` 注入环境变量，不写进 .env。
+
+配置向导（/setup，app/setup/）填的平台凭据、模型密钥加密存在库里（表 config_values），启动连上库以后解密，
+用 use_stored() 叠在下面：同一项环境变量（含 .env）里设了的，以环境变量为准，向导里改不了。
+"""
 
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -8,14 +14,26 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
+# 读 .env 之前的环境变量：配置向导保存后原地重启（main._reexec）用它启动新进程，.env 后来改过、删过的项照样重新读
+BASE_ENV = dict(os.environ)
 load_dotenv(ROOT / ".env")
+
+_STORED: dict[str, str] = {}  # 向导存在库里的（已解密），变量名 -> 值
+# 配置向导校验、试填的值时临时换一套（只在这个协程里生效，不动正在跑的服务）
+_TRIAL: ContextVar[dict[str, str] | None] = ContextVar("collie_trial_config", default=None)
 
 
 def _env(*names: str, default: str = "") -> str:
     for n in names:
         v = os.environ.get(n)
-        if v:
+        if v and v.strip():
             return v.strip()
+    stored = _TRIAL.get()
+    if stored is None:
+        stored = _STORED
+    for n in names:
+        if stored.get(n):
+            return stored[n]
     return default
 
 
@@ -151,5 +169,32 @@ class Settings:
 
 
 @lru_cache
-def get_settings() -> Settings:
+def _cached() -> Settings:
     return Settings()
+
+
+def get_settings() -> Settings:
+    if _TRIAL.get() is not None:
+        return Settings()
+    return _cached()
+
+
+def use_stored(values: dict[str, str]) -> None:
+    """换上库里存的配置（向导填的，已解密）。启动时连上库以后调一次；之后的改动要重启进程才生效。"""
+    _STORED.clear()
+    _STORED.update({k: v for k, v in values.items() if v})
+    _cached.cache_clear()
+
+
+def stored() -> dict[str, str]:
+    return dict(_STORED)
+
+
+@contextmanager
+def trial(values: dict[str, str]):
+    """在这段代码里，库里存的配置临时换成 values（环境变量照样优先）：向导保存前用启动校验的函数查一遍填的值。"""
+    token = _TRIAL.set({k: v for k, v in values.items() if v})
+    try:
+        yield
+    finally:
+        _TRIAL.reset(token)

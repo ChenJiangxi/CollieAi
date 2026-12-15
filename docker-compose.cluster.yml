@@ -18,8 +18,11 @@ x-collie: &collie
     HTTP_HOST: 0.0.0.0
     # 密码只用字母和数字（写进地址里，带 @ : / 这些符号要先做 URL 编码）
     DATABASE_URL: postgresql://collie:${POSTGRES_PASSWORD:?}@postgres:5432/collie
-    FEISHU_APP_ID: ${FEISHU_APP_ID:?}
-    FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:?}
+    # 飞书凭据、模型密钥可以不在这里配：起服务后打开 web 的 /setup 用配置向导填（设置码在 web 的日志里）。
+    # 向导存的凭据用主密钥加密，三类进程要用同一个：都挂着 ./data，共用自动生成的 data/master.key；不挂同一个目录时设 COLLIE_MASTER_KEY
+    COLLIE_MASTER_KEY: ${COLLIE_MASTER_KEY:-}
+    FEISHU_APP_ID: ${FEISHU_APP_ID:-}
+    FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:-}
     LLM_API_KEY: ${LLM_API_KEY:-}
     DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
     LLM_FALLBACK_API_KEY: ${LLM_FALLBACK_API_KEY:-}

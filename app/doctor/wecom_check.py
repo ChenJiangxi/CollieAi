@@ -27,9 +27,11 @@ async def _service_health() -> dict | None:
         return None
 
 
-async def check_wecom(r: Report, chat_id: str = "", send: bool = False, dm: str = "") -> None:
+async def check_wecom(r: Report, chat_id: str = "", send: bool = False, dm: str = "", trial: bool = False) -> None:
     """配了企业微信才查：配置是否配齐、长连接能不能订阅（或回调地址能不能通、加解密对不对）、自建应用查人名的权限；
-    --chat wecom:… --send、--dm wecom:… 在服务没跑时临时连一下长连接发测试消息。"""
+    --chat wecom:… --send、--dm wecom:… 在服务没跑时临时连一下长连接发测试消息。
+    trial=True 是配置向导在保存前试填的值（和正在跑的服务用的不一样）：不看服务报的状态，长连接自己临时订阅一下；
+    回调模式只查加解密，回调地址要保存、服务重启后才通。"""
     from .. import preflight
     from ..channels import wecom as wc
     s = get_settings()
@@ -46,14 +48,14 @@ async def check_wecom(r: Report, chat_id: str = "", send: bool = False, dm: str 
         r.add(WARN, "配置", w)
     ch = wc.WeComChannel()
     mode = ch.mode()
-    health = await _service_health()
+    health = None if trial else await _service_health()
     try:
         if mode == "ws":
             r.add(OK, "接收方式", f"长连接（{s.wecom_ws_url}），不需要公网地址")
             await _check_wecom_ws(r, ch, health, chat_id if send else "", dm)
         elif mode == "callback":
             r.add(OK, "接收方式", "回调（企业微信推到 PUBLIC_BASE_URL/wecom/callback）")
-            await _check_wecom_callback(r, ch, health)
+            await _check_wecom_callback(r, ch, health, trial)
             if (chat_id and send) or dm:
                 r.add(SKIP, "发测试消息", "回调模式不能主动发消息：在群里 @Collie 说句话，看它回不回")
         if ch.app_configured():  # 没配的，上面「配置」里已经提醒过
@@ -145,15 +147,20 @@ async def _wecom_send(r: Report, ch, where: str, what: str) -> None:
               "编号是 wecom: 加群的 chatid，或 wecom: 加 userid（在那个会话里 @Collie「我的ID」查）")
 
 
-async def _check_wecom_callback(r: Report, ch, health: dict | None) -> None:
+async def _check_wecom_callback(r: Report, ch, health: dict | None, trial: bool = False) -> None:
     """自己造一个合法的校验请求，按企业微信保存回调地址时的样子 GET 一次：通了说明地址能访问、Token 和
-    EncodingAESKey 和服务里的一致。PUBLIC_BASE_URL 没设就只试本机。"""
+    EncodingAESKey 和服务里的一致。PUBLIC_BASE_URL 没设就只试本机。trial（向导保存前）只查加解密。"""
     from ..channels.wecom_crypto import CryptoError
     s = get_settings()
     try:
         cr = ch.crypto()
     except CryptoError as e:
         r.add(FAIL, "回调加解密", str(e), "WECOM_ENCODING_AES_KEY 要和企业微信后台的 EncodingAESKey 一字不差（43 位）")
+        return
+    if trial:
+        r.add(OK, "回调加解密", "EncodingAESKey 格式对")
+        r.add(SKIP, "回调地址", "保存并重启后服务才按这套配置收回调，到时候再测一次",
+              "企业微信后台的回调地址填 PUBLIC_BASE_URL/wecom/callback，要公网 HTTPS")
         return
     plain = f"collie-doctor-{os.urandom(4).hex()}"
     enc = cr.encrypt(plain)
