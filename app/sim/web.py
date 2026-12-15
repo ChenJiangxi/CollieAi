@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from .. import agents, alarms, bg, channels, db, events, feishu, llm, minutes, people, worker
+from .. import agents, alarms, bg, channels, db, events, feishu, jobs, llm, minutes, people, worker
 from .. import timeutil as tu
 from ..cards import status_label
 from ..config import get_settings
@@ -117,8 +117,12 @@ IDLE_TASKS = ("extract_retry_", "llm_budget_notice", "bitable_backfill")
 
 @router.get("/api/busy")
 async def busy() -> dict:
-    """自动播放用：Collie 还有没有在跑的识别、回复、找类似、整理经验等后台任务。"""
-    names = bg.running(IDLE_TASKS)
+    """自动播放用：Collie 还有没有在跑的识别、回复、找类似、整理经验等后台任务。
+    PostgreSQL 上这些排在库里的任务队列：排着的、正在做的也算（出错等着重试的不算，和上面的 extract_retry_ 一样）。"""
+    names = bg.running(IDLE_TASKS + ("job_",))
+    if jobs.queued():
+        names += [f"{r['kind']}_{r['key']}" for r in await db.fetchall(
+            "SELECT kind, key FROM jobs WHERE fails=0 ORDER BY run_at")]
     return {"busy": bool(names), "tasks": names}
 
 

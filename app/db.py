@@ -733,6 +733,19 @@ def mask_url(url: str) -> str:
     return re.sub(r"(password=)[^&]*", r"\1***", url)
 
 
+def url_problem(url: str) -> str:
+    """PostgreSQL 连接串的用户名、密码里带了没编码的 @ / ? #：libpq 从中间断开，把密码的后半截当成主机名或端口，
+    连不上时报错原文里就带着这一截（启动报错、迁移工具、日志都会打出来）。连之前先拦下，返回原因。"""
+    rest = url.split("://", 1)[-1]
+    if "@" not in rest:
+        return ""
+    userinfo = rest[:rest.rfind("@")]
+    if any(c in userinfo for c in "@/?#"):
+        return ("用户名或密码里有没编码的 @ / ? # 这类字符：按 URL 编码写（@ 写成 %40、/ 写成 %2F、? 写成 %3F、# 写成 %23、"
+                "% 写成 %25），或者地址里不写密码、改用 PGPASSWORD 环境变量给")
+    return ""
+
+
 def tables() -> list[str]:
     """SCHEMA 里的表名（按建表顺序），迁移工具按它拷。"""
     return [m.group(1).lower() for stmt in _statements(SCHEMA)
@@ -806,11 +819,9 @@ async def executescript(script: str) -> None:
     if _pool is None:
         await _conn.executescript(script)
         return
-    _learn(script)
     async with _pool.connection() as c:
-        for stmt in _statements(script):
-            if q := _pg(stmt, True)[0]:
-                await c.execute(q, ())
+        for q in pg_script_sql(script):
+            await c.execute(q, ())
 
 
 async def execute(sql: str, params: tuple | list = ()) -> int:
@@ -930,6 +941,12 @@ def pg_setup_sql() -> list[str]:
     out += [_pg(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {ddl}", True)[0] for table, col, ddl in MIGRATIONS]
     out += [_pg(ddl, True)[0] for ddl in INDEXES]
     return out
+
+
+def pg_script_sql(script: str) -> list[str]:
+    """SCHEMA 以外的建表脚本（演示的 sim_* 表）翻成 PostgreSQL 的语句，同时记下其中的自增表和主键。"""
+    _learn(script)
+    return [q for stmt in _statements(script) if (q := _pg(stmt, True)[0])]
 
 
 async def _configure(conn) -> None:

@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS sim_messages (
 );
 CREATE INDEX IF NOT EXISTS sim_messages_chat ON sim_messages(chat_id, version);
 """
+TABLES = ("sim_chats", "sim_members", "sim_messages")  # 上面建的表（演示清库、迁移工具拷演示库用）
 
 _version = 0
 _roster = 0  # 群和成员变了（Collie 建了抢修群、改了群名、拉了人）就加一，网页据此重新读左栏

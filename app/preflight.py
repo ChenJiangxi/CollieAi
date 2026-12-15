@@ -102,6 +102,10 @@ def database_problem() -> str:
         scheme = url.split("://")[0] if "://" in url else ""  # 只说开头：后面可能带着密码
         return ("DATABASE_URL 只认 sqlite:///文件路径 和 postgresql://用户:密码@主机:端口/库名，"
                 + (f"现在是 {scheme}://…" if scheme and len(scheme) < 20 else "现在不是这两种开头"))
+    from .db import url_problem
+
+    if p := url_problem(url):
+        return f"DATABASE_URL 的{p}"
     try:
         import psycopg  # noqa: F401
         import psycopg_pool  # noqa: F401

@@ -17,8 +17,10 @@
 5. 自增 id 接着旧库往下编（SQLite 用过又删掉的号也不再用）。setval 不随事务撤回，所以放在核对之后。
    然后提交，对拷过的表 ANALYZE 一遍（这一步出错只提醒）。
 
+旧库是演示库（data/sim.db）时演示自己的表 sim_* 也建上、一起拷，迁过去的库能用 python -m app.sim --database-url 接着演示。
+
 不拷：旧版全文检索的 *_fts 表（新版用 search_grams，跟着拷；旧库还没升级过的，新库第一次启动时重建）、
-演示用的 sim_* 表、SQLite 自己的表；kv 里的 backup（SQLite 备份文件的记录，换成 PostgreSQL 后服务当天就用 pg_dump 备份一次）。
+SQLite 自己的表；kv 里的 backup（SQLite 备份文件的记录，换成 PostgreSQL 后服务当天就用 pg_dump 备份一次）。
 """
 
 import argparse
@@ -135,6 +137,19 @@ def _source_tables(src: sqlite3.Connection) -> set[str]:
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite~_%' ESCAPE '~'")}
 
 
+def _demo_tables(have: set[str]) -> list[str]:
+    """旧库是演示库时，演示自己的表（app/sim/backend.py）；不是返回空。"""
+    from .sim.backend import TABLES
+
+    return list(TABLES) if set(TABLES) <= have else []
+
+
+def _demo_schema() -> str:
+    from .sim.backend import SCHEMA
+
+    return SCHEMA
+
+
 def _target_columns(tgt) -> dict[str, list[tuple[str, str, bool]]]:
     """新库各表的列：[(列名, 类型, 能不能为空)]，按列的顺序。"""
     out: dict[str, list[tuple[str, str, bool]]] = {}
@@ -185,11 +200,15 @@ def migrate(source: Path, url: str, replace: bool) -> int:
         tgt.execute("SELECT pg_advisory_lock(%s)", (db.SETUP_LOCK,))
         for q in db.pg_setup_sql():
             tgt.execute(q, ())
+        have = _source_tables(src)
+        demo = _demo_tables(have)
+        if demo:  # 旧库是演示库（data/sim.db）：演示的表也建上、一起拷，迁过去的库能用 app.sim --database-url 接着演示
+            for q in db.pg_script_sql(_demo_schema()):
+                tgt.execute(q, ())
         cols_of = _target_columns(tgt)
 
         # 2. 对表、对列
-        have = _source_tables(src)
-        ours = [t for t in db.tables() if t in cols_of]
+        ours = [t for t in db.tables() + demo if t in cols_of]
         if not any(t in have for t in ("tickets", "chats", "messages")):
             raise Stop(f"{source} 里没有工单、群、消息表，不像 Collie 的库")
         plan: list[tuple[str, list[tuple[str, str, bool]]]] = []
@@ -315,6 +334,8 @@ def main() -> None:
     if not url.startswith(("postgresql://", "postgres://")):
         sys.exit("新库要写 --to postgresql://用户:密码@主机:端口/库名，或者在 .env 里设 DATABASE_URL=postgresql://…"
                  + ("" if not args.to else "（--to 只认 postgresql:// 开头）"))
+    if p := db.url_problem(url):
+        sys.exit(f"新库地址的{p}")
     try:
         import psycopg  # noqa: F401
     except ImportError:
