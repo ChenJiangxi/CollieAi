@@ -12,8 +12,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from .. import (agents, alarms, approvals, channels, consult, db, minutes, people, roles, signoff, tickets, transfer,
-                warroom)
+from .. import (agents, alarms, approvals, channels, consult, db, identity, minutes, people, roles, signoff, tickets,
+                transfer, warroom)
 from .. import timeutil as tu
 from ..cards import STATUS, status_label
 from ..config import get_settings
@@ -99,9 +99,10 @@ async def ticket_filter(user: dict, chat: str, status: str, assignee: str, q: st
         where.append("status!='dropped'")
     if assignee == "none":
         where.append("assignee_open_id=''")
-    elif assignee:
-        where.append("assignee_open_id=?")
-        args.append(assignee)
+    elif assignee:  # 按人：他各平台的账号负责的都算
+        ids_a = identity.aliases(assignee)
+        where.append(f"assignee_open_id IN ({_in(ids_a)})")
+        args += ids_a
     q = q.strip()[:60]
     if q:
         conds = [f"{f} LIKE ? ESCAPE '\\'" for f in SEARCH_FIELDS]
@@ -112,8 +113,8 @@ async def ticket_filter(user: dict, chat: str, status: str, assignee: str, q: st
             args_q.append(int(m[1]))
         hit = await db.fetchall(f"SELECT DISTINCT open_id FROM members WHERE name LIKE ? ESCAPE '\\' "
                                 f"AND chat_id IN ({_in(ids)})", [_like(q), *ids])
-        if hit:  # 人名：负责人、提出人或协办人
-            people_ids = [r["open_id"] for r in hit]
+        if hit:  # 人名：负责人、提出人或协办人（连同他在别的平台的账号）
+            people_ids = list(dict.fromkeys(x for r in hit for x in identity.aliases(r["open_id"])))
             conds.append(f"assignee_open_id IN ({_in(people_ids)}) OR reporter_open_id IN ({_in(people_ids)})")
             args_q += people_ids * 2
             conds += ["collaborators LIKE ?"] * len(people_ids)
@@ -149,7 +150,9 @@ async def list_tickets(chat: str = "", status: str = "", assignee: str = "", q: 
     return {
         "user": _me(user), "total": total, "offset": offset, "page_size": PAGE_SIZE, "items": items,
         "chats": [{"chat_id": c["chat_id"], "name": c["name"], "external": bool(c.get("external"))} for c in chats],
-        "assignees": sorted(({"open_id": r["id"], "name": _who(names, r["id"])} for r in assignees),
+        # 同一个人几个平台的账号只列一次（筛选时会展开成他全部账号）
+        "assignees": sorted(({"open_id": x, "name": _who(names, x)}
+                             for x in dict.fromkeys(identity.canonical(r["id"]) for r in assignees)),
                             key=lambda x: x["name"]),
         "status_labels": {k: v[0] for k, v in STATUS.items()},
     }

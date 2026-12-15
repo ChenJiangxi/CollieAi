@@ -45,6 +45,9 @@ class FeishuChannel(Channel):
                                 max_bytes: int = 8 * 1024 * 1024) -> tuple[bytes, str]:
         return await fs.download_resource(message_id, key, kind, max_bytes)
 
+    async def user_contacts(self, user_ids: list[str]) -> dict[str, dict]:
+        return await fs.users_contacts(user_ids)
+
     async def chat_info(self, chat_id: str) -> dict:
         return await fs.chat_info(chat_id)
 

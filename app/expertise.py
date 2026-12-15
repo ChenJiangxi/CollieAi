@@ -2,12 +2,13 @@
 
 用在三处：没人认领时建议负责人；@Collie「谁懂 540T」「李明擅长什么」；看板上的关键人风险（某类问题几乎都压在一个人身上）。
 设备、件号的写法常不统一（「B线」「冲压 B 线」），比较时去掉空格和符号，再看谁包含谁。
+按人汇总（identity.py）：同一个人在飞书、钉钉、企业微信上处理的单算在一起；结果里的 open_id 是他最近处理那张单用的账号。
 """
 
 import re
 from collections import defaultdict
 
-from . import db
+from . import db, identity
 from . import timeutil as tu
 
 
@@ -54,8 +55,8 @@ async def experts_for(equipment: str = "", part: str = "", process: str = "", ca
             score += 1
         if category and category == t["category"]:
             score += 0.5
-        p = people.setdefault(t["assignee_open_id"], {"open_id": t["assignee_open_id"], "count": 0, "score": 0.0,
-                                                      "examples": []})
+        p = people.setdefault(identity.key(t["assignee_open_id"]), {"open_id": t["assignee_open_id"], "count": 0,
+                                                                    "score": 0.0, "examples": []})
         p["count"] += 1
         p["score"] += score
         if len(p["examples"]) < 3:
@@ -64,12 +65,13 @@ async def experts_for(equipment: str = "", part: str = "", process: str = "", ca
 
 
 async def suggest_assignee(t: dict, chat_ids: list[str] | None) -> tuple[str, int]:
-    """没人认领的新单：处理过两次以上同类问题、而且在这个群里的人。"""
+    """没人认领的新单：处理过两次以上同类问题、而且在这个群里的人（返回他在这个群里的账号）。"""
     members = {r["open_id"] for r in await db.fetchall("SELECT open_id FROM members WHERE chat_id=?", (t["chat_id"],))}
     for p in await experts_for(t.get("equipment") or "", t.get("part") or "", t.get("process") or "",
                                t.get("category") or "", chat_ids):
-        if p["count"] >= 2 and p["open_id"] in members:
-            return p["open_id"], p["count"]
+        here = identity.pick_in(p["open_id"], members)
+        if p["count"] >= 2 and here:
+            return here, p["count"]
     return "", 0
 
 
@@ -83,7 +85,8 @@ async def find(topic: str, chat_ids: list[str] | None, days: int = 365) -> list[
         hay = norm(" ".join(str(t[k] or "") for k in ("title", "equipment", "part", "process", "result")))
         if key not in hay:
             continue
-        p = people.setdefault(t["assignee_open_id"], {"open_id": t["assignee_open_id"], "count": 0, "examples": []})
+        p = people.setdefault(identity.key(t["assignee_open_id"]), {"open_id": t["assignee_open_id"], "count": 0,
+                                                                    "examples": []})
         p["count"] += 1
         if len(p["examples"]) < 3:
             p["examples"].append({"id": t["id"], "title": t["title"], "date": tu.fmt_model(t["closed_at"])[:10]})
@@ -95,8 +98,9 @@ def _top(counter: dict[str, int], n: int = 5) -> list[dict]:
 
 
 async def profile(open_id: str, chat_ids: list[str] | None, days: int = 365) -> dict:
-    """一个人处理过什么：总数、近 90 天、常碰的设备/件号/工序/类别、处理用时中位数。"""
-    rows = [t for t in await _closed(chat_ids, days) if t["assignee_open_id"] == open_id]
+    """一个人处理过什么（他各平台的账号合在一起）：总数、近 90 天、常碰的设备/件号/工序/类别、处理用时中位数。"""
+    mine = set(identity.aliases(open_id))
+    rows = [t for t in await _closed(chat_ids, days) if t["assignee_open_id"] in mine]
     by = {k: defaultdict(int) for k in ("equipment", "part", "process", "category")}
     spans = []
     for t in rows:
@@ -122,7 +126,9 @@ async def concentration(chat_ids: list[str] | None, days: int = 90, min_cases: i
                         share: float = 0.75) -> list[dict]:
     """关键人风险：同一设备或件号的问题够多、而且大部分是同一个人处理的。"""
     groups: dict[str, dict] = {}
+    latest: dict[str, str] = {}  # 人 -> 他最近处理时用的账号
     for t in await _closed(chat_ids, days):
+        latest.setdefault(identity.key(t["assignee_open_id"]), t["assignee_open_id"])
         for kind in ("equipment", "part"):
             if not t[kind]:
                 continue
@@ -130,12 +136,13 @@ async def concentration(chat_ids: list[str] | None, days: int = 90, min_cases: i
             g = groups.setdefault(k, {"label": t[kind], "kind": "设备" if kind == "equipment" else "件号",
                                       "total": 0, "by": defaultdict(int)})
             g["total"] += 1
-            g["by"][t["assignee_open_id"]] += 1
+            g["by"][identity.key(t["assignee_open_id"])] += 1
     out = []
     for g in groups.values():
         if g["total"] < min_cases:
             continue
-        oid, n = max(g["by"].items(), key=lambda x: x[1])
+        who, n = max(g["by"].items(), key=lambda x: x[1])
         if n / g["total"] >= share:
-            out.append({"label": g["label"], "kind": g["kind"], "total": g["total"], "open_id": oid, "count": n})
+            out.append({"label": g["label"], "kind": g["kind"], "total": g["total"], "open_id": latest.get(who, who),
+                        "count": n})
     return sorted(out, key=lambda x: -x["total"])

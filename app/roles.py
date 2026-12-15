@@ -4,13 +4,14 @@
 - 管理权限（改群设置和角色、批标准做法、撤别人的单……）：全局管理员、群主，加上本群或全厂的负责人、主管、厂长；
 - 验收：提出人、本群或全厂的验收人，以及有管理权限的人；
 - 要找某个角色的人（超时上报找负责人、会签找质量……）：先找本群的，本群没设再找全厂的。
-旧版群设置里的 supervisors、acceptors 在启动时迁成本群的负责人、验收人（migrate），之后以这张表为准。"""
+旧版群设置里的 supervisors、acceptors 在启动时迁成本群的负责人、验收人（migrate），之后以这张表为准。
+角色记在某个平台的账号上，判断时按人算（identity.py）：他在别的平台的账号也有这个角色；找人时换成群所在平台的账号。"""
 
 import json
 import logging
 import re
 
-from . import db
+from . import db, identity
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -39,21 +40,31 @@ async def holders(chat_id: str, role: str) -> list[str]:
     rows = await db.fetchall("SELECT chat_id, open_id FROM roles WHERE role=? AND chat_id IN (?, ?) ORDER BY created_at, open_id",
                              (role, chat_id, GLOBAL))
     local = [r["open_id"] for r in rows if r["chat_id"] == chat_id]
-    return local or [r["open_id"] for r in rows if r["chat_id"] == GLOBAL]
+    ids = local or [r["open_id"] for r in rows if r["chat_id"] == GLOBAL]
+    # 全厂角色可能记在别的平台的账号上：换成这个群所在平台上他的账号（没有就原样）
+    return list(dict.fromkeys(identity.local_id(x, chat_id) for x in ids)) if chat_id != GLOBAL else ids
+
+
+def _who(open_id: str) -> tuple[str, list[str]]:
+    """SQL 里「这个人」的条件：他所有平台的账号。"""
+    ids = identity.aliases(open_id)
+    return f"open_id IN ({','.join('?' * len(ids))})", ids
 
 
 async def has(chat_id: str, open_id: str, *names: str) -> bool:
     """这个人在本群或全厂担任其中任一角色。"""
     if not (open_id and names):
         return False
-    row = await db.fetchone(f"SELECT 1 FROM roles WHERE open_id=? AND chat_id IN (?, ?) AND role IN ({','.join('?' * len(names))}) LIMIT 1",
-                            (open_id, chat_id, GLOBAL, *names))
+    who, ids = _who(open_id)
+    row = await db.fetchone(f"SELECT 1 FROM roles WHERE {who} AND chat_id IN (?, ?) AND role IN ({','.join('?' * len(names))}) LIMIT 1",
+                            (*ids, chat_id, GLOBAL, *names))
     return bool(row)
 
 
 async def roles_of(open_id: str, chat_id: str) -> list[str]:
     """这个人在本群担任的角色（含全厂通用的）。"""
-    rows = await db.fetchall("SELECT DISTINCT role FROM roles WHERE open_id=? AND chat_id IN (?, ?)", (open_id, chat_id, GLOBAL))
+    who, ids = _who(open_id)
+    rows = await db.fetchall(f"SELECT DISTINCT role FROM roles WHERE {who} AND chat_id IN (?, ?)", (*ids, chat_id, GLOBAL))
     return sorted((r["role"] for r in rows), key=_order)
 
 
@@ -75,8 +86,9 @@ async def in_chat(chat_id: str) -> dict[str, list[str]]:
 
 async def managed_chats(open_id: str) -> list[str] | None:
     """他以负责人、主管、厂长身份管哪些群；担任的是全厂通用的就返回 None（所有群）。"""
-    rows = await db.fetchall(f"SELECT DISTINCT chat_id FROM roles WHERE open_id=? AND role IN ({','.join('?' * len(MANAGER_ROLES))})",
-                             (open_id, *MANAGER_ROLES))
+    who, ids = _who(open_id)
+    rows = await db.fetchall(f"SELECT DISTINCT chat_id FROM roles WHERE {who} AND role IN ({','.join('?' * len(MANAGER_ROLES))})",
+                             (*ids, *MANAGER_ROLES))
     chats = [r["chat_id"] for r in rows]
     return None if GLOBAL in chats else chats
 

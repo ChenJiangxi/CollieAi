@@ -22,7 +22,7 @@
 
 import logging
 
-from . import agents, cards, channels, db, delegations, entities, people, report, tickets, warroom
+from . import agents, cards, channels, db, delegations, entities, identity, people, report, tickets, warroom
 from . import timeutil as tu
 from .config import get_settings
 from .expertise import concentration, norm
@@ -222,6 +222,7 @@ async def _key_person() -> None:
                 break
             if r["kind"] == "设备" and entities.AREA.search(r["label"].strip()):
                 continue  # 写的是整条线、整个车间：线上各种问题都算进去了，说「靠同一个人」没意义
+            r = {**r, "open_id": identity.local_id(r["open_id"], chat_id)}  # @ 他用本群所在平台的账号
             key = f"{'equipment' if r['kind'] == '设备' else 'part'}:{norm(r['label'])}:{r['open_id']}"
             if await _seen("key_person", key, chat_id, KEY_PERSON_COOLDOWN) or await _mentored(chat_id, r["open_id"], r["label"]):
                 continue

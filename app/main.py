@@ -9,7 +9,7 @@ import sys
 
 import uvicorn
 
-from . import agents, bitable, db, events, feishu, llm, preflight, roles, worker
+from . import agents, bitable, db, events, feishu, identity, llm, preflight, roles, worker
 from .config import get_settings
 from .webhook import app
 
@@ -37,6 +37,7 @@ async def amain() -> None:
     await db.connect()
     await roles.migrate()  # 旧群设置里的负责人、验收人迁成角色（只在第一次有事做）
     await agents.init()  # 岗位助手：补内置的、读进内存，旧工单第一次补归属
+    await identity.init()  # 统一身份：群成员里没登记的账号登记上，账号和人的对应读进内存
     try:
         bot = await feishu.bot_info()
     except feishu.FeishuError as e:

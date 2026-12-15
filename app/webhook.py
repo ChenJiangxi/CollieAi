@@ -26,7 +26,7 @@ from .config import get_settings
 
 app = FastAPI(title="collieAi", docs_url=None, redoc_url=None)
 
-from .admin import agents as admin_agents, api as admin_api, auth as admin_auth, collab as admin_collab, export as admin_export, knowledge as admin_knowledge, pages as admin_pages  # noqa: E402  管理者看板 /admin
+from .admin import agents as admin_agents, api as admin_api, auth as admin_auth, collab as admin_collab, export as admin_export, knowledge as admin_knowledge, pages as admin_pages, persons as admin_persons  # noqa: E402  管理者看板 /admin
 
 app.include_router(admin_auth.router)
 app.include_router(admin_api.router)
@@ -35,6 +35,7 @@ app.include_router(admin_knowledge.router)
 app.include_router(admin_collab.router)
 app.include_router(admin_agents.router)
 app.include_router(admin_export.router)
+app.include_router(admin_persons.router)
 
 
 class Alarm(BaseModel):

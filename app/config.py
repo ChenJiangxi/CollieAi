@@ -87,6 +87,10 @@ class Settings:
     # 会议待办：「全部确认建单」后按截止时间写进责任人的飞书日程（1 开，要开通日历权限）
     calendar_sync: bool = field(default_factory=lambda: _env("CALENDAR_SYNC") == "1")
 
+    # 统一身份（identity.py）：读群成员时去平台通讯录读手机号、邮箱（只存哈希），同号的几个平台账号自动归为一个人。
+    # auto 接了两个以上平台才读；on 一直读（飞书要开通讯录手机号、邮箱权限）；off 不读，只靠绑定码和看板手动合并
+    identity_match: str = field(default_factory=lambda: _env("IDENTITY_MATCH", default="auto").lower())
+
     alarm_token: str = field(default_factory=lambda: _env("ALARM_TOKEN"))
     # 管理者看板：对外访问地址（飞书登录回调用，比如 https://collie.example.com），会话签名密钥（不填就由 App Secret 派生）
     public_base_url: str = field(default_factory=lambda: _env("PUBLIC_BASE_URL"))

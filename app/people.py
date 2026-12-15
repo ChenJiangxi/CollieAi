@@ -1,10 +1,12 @@
-"""群和群成员：名字缓存、群设置、谁有管理权限（角色见 roles.py）。"""
+"""群和群成员：名字缓存、群设置、谁有管理权限（角色见 roles.py）。
+
+权限按人算（identity.py）：同一个人在飞书、钉钉、企业微信的账号，任一个是全局管理员、群主或在群里，就都算。"""
 
 import asyncio
 import json
 import logging
 
-from . import channels, db, roles
+from . import channels, db, identity, roles
 from . import timeutil as tu
 from .config import get_settings
 
@@ -72,6 +74,10 @@ async def ensure_chat(chat_id: str, force: bool = False) -> dict:
                         "INSERT INTO members(chat_id, open_id, name, updated_at) VALUES(?,?,?,?) "
                         "ON CONFLICT(chat_id, open_id) DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at",
                         (chat_id, m.get("member_id", ""), m.get("name", ""), now))
+                try:  # 统一身份：登记账号，需要时后台读手机号邮箱归并
+                    await identity.observe_members(chat_id, members)
+                except Exception:
+                    log.exception("登记群 %s 成员的身份失败", chat_id)
                 chat = await db.fetchone("SELECT * FROM chats WHERE chat_id=?", (chat_id,))
             except channels.ChannelError as e:
                 log.warning("读群 %s 信息失败：%s", chat_id, e)
@@ -161,7 +167,9 @@ async def pull_in(chat_id: str, open_id: str) -> tuple[str, str]:
 
 
 def is_admin(open_id: str) -> bool:
-    return bool(open_id) and open_id in get_settings().admin_open_ids
+    """全局管理员（ADMIN_OPEN_IDS 里是飞书 open_id；同一个人在钉钉、企微的账号也算）。"""
+    admins = get_settings().admin_open_ids
+    return bool(open_id) and any(x in admins for x in identity.aliases(open_id))
 
 
 def knowledge_scope(chat: dict | None) -> str:
@@ -181,10 +189,11 @@ async def knowledge_chats(chat_id: str) -> list[str]:
 
 
 async def visible_chats(open_id: str) -> list[str] | None:
-    """这个人能看哪些群的工单：他在的群；全局管理员返回 None（全部）。"""
+    """这个人能看哪些群的工单：他（任一平台的账号）在的群；全局管理员返回 None（全部）。"""
     if is_admin(open_id):
         return None
-    rows = await db.fetchall("SELECT chat_id FROM members WHERE open_id=?", (open_id,))
+    ids = identity.aliases(open_id)
+    rows = await db.fetchall(f"SELECT DISTINCT chat_id FROM members WHERE open_id IN ({','.join('?' * len(ids))})", ids)
     return [r["chat_id"] for r in rows]
 
 
@@ -197,10 +206,10 @@ async def is_manager(chat_id: str, open_id: str) -> bool:
     """全局管理员、群主，本群或全厂的负责人、主管、厂长。"""
     if not open_id:
         return False
-    if open_id in get_settings().admin_open_ids:
+    if is_admin(open_id):
         return True
     chat = await ensure_chat(chat_id)
-    if chat and chat.get("owner_open_id") == open_id:
+    if chat and chat.get("owner_open_id") and identity.same(chat["owner_open_id"], open_id):
         return True
     return await roles.has(chat_id, open_id, *roles.MANAGER_ROLES)
 

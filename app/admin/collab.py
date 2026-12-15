@@ -12,7 +12,7 @@ from collections import defaultdict
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
-from .. import approvals, db, delegations, people, signoff, tickets
+from .. import approvals, db, delegations, identity, people, signoff, tickets
 from .. import timeutil as tu
 from .api import _chats, _in
 from .auth import current
@@ -199,18 +199,29 @@ async def _load(ids: list[str], names: dict, chat_names: dict, now: int) -> list
                                          "note": f"{role}审批，等了 {tu.duration(now - since)}",
                                          "late": now - since >= SLOW})
 
-    # 现在谁在请假、谁在替谁（不分群：有一个群在请假就标出来）
+    # 现在谁在请假、谁在替谁（不分群：有一个群在请假就标出来）。都按人算（identity.py）
     away: dict[str, list[str]] = defaultdict(list)
     acting: dict[str, list[str]] = defaultdict(list)
     for d in await delegations.in_effect():
         if d["start_at"] <= now:
-            away[d["open_id"]].append(d["delegate"])
-            acting[d["delegate"]].append(d["open_id"])
+            away[identity.key(d["open_id"])].append(d["delegate"])
+            acting[identity.key(d["delegate"])].append(d["open_id"])
 
-    out = []
+    # 同一个人在几个平台上的活合在一起
+    merged: dict[str, dict] = {}
+    first: dict[str, str] = {}
     for oid, L in load.items():
         if not oid or oid in SYSTEM:
             continue
+        k = identity.key(oid)
+        first.setdefault(k, oid)
+        M = merged.setdefault(k, {"own": [], "collab": [], "approve": [], "sign": [], "accept": []})
+        for kind, lst in L.items():
+            M[kind] += lst
+
+    out = []
+    for k, L in merged.items():
+        oid = first[k]
         decide = len(L["approve"]) + len(L["sign"]) + len(L["accept"])
         kinds = [("负责", "own"), ("协办", "collab"), ("审批", "approve"), ("会签", "sign"), ("验收", "accept")]
         items = [{"kind": label, **x} for label, k in kinds for x in L[k]]
@@ -219,8 +230,8 @@ async def _load(ids: list[str], names: dict, chat_names: dict, now: int) -> list
             "overdue": sum(1 for x in L["own"] if x["late"]), "collab": len(L["collab"]),
             "approve": len(L["approve"]), "sign": len(L["sign"]), "accept": len(L["accept"]), "decide": decide,
             "late": sum(1 for x in items if x["late"]),
-            "away": "、".join(dict.fromkeys(_who(names, x) for x in away.get(oid, []))),
-            "acting": "、".join(dict.fromkeys(_who(names, x) for x in acting.get(oid, []))),
+            "away": "、".join(dict.fromkeys(_who(names, x) for x in away.get(k, []))),
+            "acting": "、".join(dict.fromkeys(_who(names, x) for x in acting.get(k, []))),
             "items": items[:MAX_ITEMS], "more": max(0, len(items) - MAX_ITEMS),
         })
     out.sort(key=lambda x: (-(x["own"] + x["collab"] + x["decide"]), -x["late"], x["name"]))

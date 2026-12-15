@@ -29,7 +29,7 @@ if os.environ.get("SIM_AGENT_BOTS", "1") != "0":
         os.environ.setdefault(f"AGENT_{_key.upper()}_APP_ID", f"sim_app_{_key}")
         os.environ.setdefault(f"AGENT_{_key.upper()}_APP_SECRET", "sim")
 
-from .. import agents, db, events, llm, preflight, roles, worker  # noqa: E402  环境变量要先于配置读取
+from .. import agents, db, events, identity, llm, preflight, roles, worker  # noqa: E402  环境变量要先于配置读取
 from ..config import get_settings  # noqa: E402
 from ..webhook import app  # noqa: E402
 from . import backend, seed, web  # noqa: E402
@@ -55,6 +55,7 @@ async def amain() -> None:
     seed.prepare_files()
     await seed.run()
     await agents.init()  # 种子写完再补归属：种子里的单直接写库，没走 tickets.create
+    await identity.init()  # 种子里的群成员登记成账号
     await agents.probe_apps()  # 记下各助手机器人的名字：群里 @质量助手 时认得出
     app.include_router(web.router)
     worker_task = asyncio.create_task(worker.loop(), name="worker")

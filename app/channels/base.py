@@ -101,6 +101,12 @@ class Channel:
                                 max_bytes: int = 8 * 1024 * 1024) -> tuple[bytes, str]:
         return b"", ""
 
+    # ---- 人 ----
+    async def user_contacts(self, user_ids: list[str]) -> dict[str, dict]:
+        """统一身份用：这些人在通讯录里的 {编号: {name, mobile, email}}。读不到的（没权限、平台不给）不放进结果；
+        平台不支持就返回空，只能靠绑定码手动绑（identity.py）。一次最多 50 个。"""
+        return {}
+
     # ---- 群 ----
     async def chat_info(self, chat_id: str) -> dict:
         """{name, owner_id, external}：和飞书「获取群信息」返回的这几项同名。"""

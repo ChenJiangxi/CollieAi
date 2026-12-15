@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>人员 · 管理者看板 · Collie</title>
+<link rel="stylesheet" href="/admin/assets/base.css">
+<style>
+  a.go { text-decoration: none; }
+  a.go:hover { text-decoration: underline; }
+  .s { font-size: 12px; color: var(--ink-3); }
+  .zero { color: var(--ink-3); }
+  .late { color: var(--red); }
+  .nowrap { white-space: nowrap; }
+  .tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+  .tools input[type="search"] { flex: 1; min-width: 200px; max-width: 320px; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+  .accts { display: flex; flex-direction: column; gap: 4px; }
+  .acct { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+  .pf { font-size: 11px; border-radius: 4px; padding: 0 6px; line-height: 18px; white-space: nowrap; background: var(--hover); color: var(--ink-2); }
+  .pf.feishu { background: #e8f0fe; color: #1f5fcc; }
+  .pf.dingtalk { background: #e6f4ff; color: #0a6ebd; }
+  .pf.wecom { background: #e8f5e9; color: var(--green); }
+  .link { border: 0; background: none; padding: 0; font-size: 12px; color: var(--ink-3); text-decoration: underline; }
+  .link:hover { color: var(--ink); }
+  .away { background: #fff1e0; color: #a35a00; }
+  .roles, .areas { display: flex; flex-wrap: wrap; gap: 4px; }
+  td.pick { width: 24px; }
+  .mergebar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); }
+  .mergebar[hidden] { display: none; }
+  .sug { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+  .msg.ok { color: var(--green); }
+  .msg:empty { display: none; }
+  @media (max-width: 760px) { .hide-sm { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <b>管理者看板</b>
+    <nav class="tabs" aria-label="看板页面"><a href="/admin">总览</a><a href="/admin/tickets">工单</a><a href="/admin/collab">协作</a><a href="/admin/knowledge">知识</a><a href="/admin/agents">岗位助手</a><a href="/admin/people" aria-current="page">人员</a><a href="/admin/chats">群设置</a></nav>
+    <span class="grow"></span>
+    <select id="f-chat" aria-label="群"><option value="">全部群</option></select>
+    <span class="who" id="who"></span>
+  </div>
+</header>
+<main id="main" aria-live="polite"><div class="empty">加载中……</div></main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const params = new URLSearchParams(location.search);
+let chat = params.get("chat") || "", q = params.get("q") || "", filled = false, data = null;
+const picked = [];  // 选中要合并的人（账号编号），最多两个
+
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  if (r.status === 401) { location.href = "/admin/login"; throw new Error("没登录"); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.detail || "加载失败");
+  return d;
+}
+
+async function load(note) {
+  const p = new URLSearchParams();
+  if (chat) p.set("chat", chat);
+  if (q) p.set("q", q);
+  history.replaceState(null, "", "/admin/people" + (p.toString() ? "?" + p : ""));
+  try { data = await api(`/admin/api/persons?${p}`); }
+  catch (e) { $("#main").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  const d = data;
+  $("#who").innerHTML = `${esc(d.user.name)} · ${d.user.role === "admin" ? "全局管理员" : "群负责人"}<a href="/admin/logout">退出</a>`;
+  if (!filled) {
+    $("#f-chat").insertAdjacentHTML("beforeend", d.chats.map((c) => `<option value="${esc(c.chat_id)}">${esc(c.name)}${c.platform !== "飞书" ? "（" + esc(c.platform) + "）" : ""}</option>`).join(""));
+    $("#f-chat").value = chat; filled = true;
+  }
+  picked.length = 0;
+  $("#main").innerHTML = suggestBlock(d) + peopleBlock(d);
+  if (note) { $("#msg").textContent = note; $("#msg").classList.add("ok"); }
+  bind();
+}
+
+function suggestBlock(d) {
+  if (!d.suggest.length) return "";
+  const byId = Object.fromEntries(d.persons.map((p) => [p.id, p]));
+  return `<section aria-labelledby="h-sg"><h2 id="h-sg">可能是同一个人 <small>名字一样，账号在不同平台上</small></h2>
+    <div class="list">${d.suggest.map((x) => `<div class="sug"><b>${esc(x.name)}</b>
+      <span>${esc(x.labels[0])}</span><span class="s">和</span><span>${esc(x.labels[1])}</span>
+      ${byId[x.a] && byId[x.b] ? `<span class="s">${esc(byId[x.a].chats.slice(0, 2).join("、") || "不在群里")} / ${esc(byId[x.b].chats.slice(0, 2).join("、") || "不在群里")}</span>` : ""}
+      ${d.can_merge ? `<button class="btn" data-merge="${esc(x.a)}" data-drop="${esc(x.b)}" data-name="${esc(x.name)}">合并</button>` : ""}</div>`).join("")}</div>
+    ${d.can_merge ? "" : '<div class="s" style="margin-top:8px">合并要全局管理员来做；本人也可以在一个平台对 Collie 说「绑定账号」，再到另一个平台说「绑定 码」。</div>'}</section>`;
+}
+
+const num = (n, cls = "") => n ? `<span class="${cls}">${n}</span>` : '<span class="zero">0</span>';
+
+function account(a, p, d) {
+  const marks = [a.mobile && "手机号", a.email && "邮箱"].filter(Boolean);
+  const tip = (marks.length ? `读到了${marks.join("、")}（只存哈希）` : "没读到手机号、邮箱") + (a.how ? `；${a.how}${a.at ? " · " + a.at : ""}` : "");
+  return `<span class="acct"><span class="pf ${esc(a.platform)}" title="${esc(tip)}">${esc(a.label)}</span>
+    ${a.name && a.name !== p.name ? `<span>${esc(a.name)}</span>` : ""}${a.how ? `<span class="s">${esc(a.how)}</span>` : ""}
+    ${d.can_merge && p.accounts.length > 1 ? `<button class="link" data-split="${esc(a.user_id)}" data-label="${esc(a.label)}" data-name="${esc(p.name)}">拆开</button>` : ""}</span>`;
+}
+
+function peopleBlock(d) {
+  const rows = d.persons.map((p) => `<tr>
+    ${d.can_merge ? `<td class="pick"><input type="checkbox" data-pick="${esc(p.id)}" aria-label="选中 ${esc(p.name)}"></td>` : ""}
+    <td class="nowrap"><a class="go" href="/admin/tickets?assignee=${encodeURIComponent(p.id)}&status=active"><b>${esc(p.name)}</b></a>
+      ${p.away ? `<div><span class="tag away">请假，${esc(p.away)}代理</span></div>` : ""}</td>
+    <td><div class="accts">${p.accounts.map((a) => account(a, p, d)).join("")}</div></td>
+    <td class="hide-sm">${p.roles.length ? `<div class="roles">${p.roles.map((r) => `<span class="chip">${esc(r)}</span>`).join("")}</div>` : ""}
+      <div class="s">${esc(p.chats.join("、") || "不在群里")}</div></td>
+    <td class="n">${num(p.own)}${p.overdue ? `<div class="s late">${p.overdue} 张超时</div>` : ""}</td>
+    <td class="n">${num(p.collab)}</td>
+    <td class="n">${num(p.closed)}${p.closed ? `<div class="s">中位 ${esc(p.median)}</div>` : ""}</td>
+    <td class="hide-sm">${p.areas.length ? `<div class="areas">${p.areas.map((a) => `<span class="chip">${esc(a)}</span>`).join("")}</div>` : '<span class="zero">—</span>'}</td></tr>`).join("");
+  const head = `<tr>${d.can_merge ? '<th class="pick"></th>' : ""}<th>人</th><th>账号</th><th class="hide-sm">角色和群</th>
+    <th class="n">负责在办</th><th class="n">协办</th><th class="n">近 ${d.days} 天结案</th><th class="hide-sm">常处理</th></tr>`;
+  return `<section aria-labelledby="h-pp"><h2 id="h-pp">人员 <small>${d.persons.length} 人${d.multi ? ` · ${d.multi} 人有几个平台的账号` : ""}</small></h2>
+    <div class="tools"><input type="search" id="f-q" placeholder="名字" aria-label="按名字找" value="${esc(q)}">
+      ${d.can_merge ? `<div class="mergebar" id="mergebar" hidden><span id="merge-text"></span><button class="btn primary" id="merge-go">合并</button><button class="btn" id="merge-clear">取消</button></div>` : ""}</div>
+    <div class="msg s" id="msg" role="status"></div>
+    ${rows ? `<table>${head}${rows}</table>` : '<div class="empty">没有找到人。</div>'}
+    ${d.more ? `<div class="s" style="margin-top:8px">还有 ${d.more} 人没列出，按群或名字筛一下。</div>` : ""}</section>`;
+}
+
+function nameOf(id) { return (data.persons.find((p) => p.id === id) || {}).name || "某同事"; }
+
+async function doMerge(keep, drop) {
+  const a = nameOf(keep), b = nameOf(drop);
+  if (!confirm(`把「${b}」并到「${a}」名下，算同一个人？\n合并后他几个平台的账号负责的单、角色、能看的群都合在一起算，早间私信只发一份。拆开可以在账号旁点「拆开」。`)) return;
+  try { const r = await api("/admin/api/persons/merge", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ keep, drop }) }); await load(r.message); }
+  catch (e) { $("#msg").textContent = e.message; $("#msg").className = "msg s bad"; }
+}
+
+function syncBar() {
+  const bar = $("#mergebar");
+  if (!bar) return;
+  bar.hidden = !picked.length;
+  $("#merge-go").disabled = picked.length !== 2;
+  $("#merge-text").textContent = picked.length === 2 ? `把「${nameOf(picked[1])}」并到「${nameOf(picked[0])}」` : `已选「${nameOf(picked[0] || "")}」，再选一个人`;
+}
+
+function bind() {
+  const box = $("#f-q");
+  box.onkeydown = (e) => { if (e.key === "Enter") { q = box.value.trim(); load(); } };
+  box.onsearch = () => { q = box.value.trim(); load(); };
+  document.querySelectorAll("[data-pick]").forEach((c) => c.onchange = () => {
+    const id = c.dataset.pick, i = picked.indexOf(id);
+    if (c.checked && i < 0) {
+      picked.push(id);
+      if (picked.length > 2) { const old = picked.shift(); const o = document.querySelector(`[data-pick="${CSS.escape(old)}"]`); if (o) o.checked = false; }
+    } else if (!c.checked && i >= 0) picked.splice(i, 1);
+    syncBar();
+  });
+  if ($("#merge-go")) {
+    $("#merge-go").onclick = () => picked.length === 2 && doMerge(picked[0], picked[1]);
+    $("#merge-clear").onclick = () => { picked.length = 0; document.querySelectorAll("[data-pick]").forEach((c) => c.checked = false); syncBar(); };
+  }
+  document.querySelectorAll("[data-merge]").forEach((b) => b.onclick = () => doMerge(b.dataset.merge, b.dataset.drop));
+  document.querySelectorAll("[data-split]").forEach((b) => b.onclick = async () => {
+    if (!confirm(`把${b.dataset.name}的这个${b.dataset.label}账号拆出来，单独算一个人？\n以后不会再按手机号邮箱自动并回去。`)) return;
+    b.disabled = true;
+    try { const r = await api("/admin/api/persons/split", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ user_id: b.dataset.split }) }); await load(r.message); }
+    catch (e) { b.disabled = false; $("#msg").textContent = e.message; $("#msg").className = "msg s bad"; }
+  });
+}
+
+$("#f-chat").onchange = (e) => { chat = e.target.value; load(); };
+load();
+</script>
+</body>
+</html>

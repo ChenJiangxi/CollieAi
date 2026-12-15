@@ -2,7 +2,7 @@
 
 import json
 
-from .. import db, people, roles
+from .. import db, identity, people, roles
 from .. import timeutil as tu
 
 STAMPING = "oc_sim_stamping"
@@ -56,6 +56,14 @@ ROLES = [
 ]
 
 # 以前的处理经验（演示「以前类似的」）
+# 统一身份：李明在钉钉上的账号和飞书账号手机号相同，自动归为一个人；赵磊在企业微信上的账号没读到手机号，
+# 看板人员页提示「可能是同一个人」，由管理员合并或本人用绑定码绑。钉钉、企微的群在第 30 项加，到时沿用这两个编号
+IDENTITIES = [
+    ("ou_sim_li", "李明", "13800000101"),
+    ("ding:sim_li", "李明", "+86 138 0000 0101"),
+    ("wecom:sim_zhao", "赵磊", ""),
+]
+
 EXPERIENCES = [
     (STAMPING, "左门内板 R 角开裂", "左门内板 R 角处连续开裂，一个批次 30 多件",
      "模具拉延间隙偏小，加上这批料延伸率偏低", "模具间隙 +0.05 mm，R 角抛光，首件复检合格后恢复生产；这批料单独隔离",
@@ -378,6 +386,8 @@ async def run() -> None:
         await people.update_settings(chat_id, settings)
     for chat_id, role, oid in ROLES:
         await roles.assign(chat_id, role, oid, "seed")
+    for uid, name, mobile in IDENTITIES:
+        await identity.observe(uid, name, mobile)
     now = tu.now()
     for (chat_id, title, symptom, cause, action, equipment, part, process, keywords, ago, spent, handler) in EXPERIENCES:
         eid = await db.execute(

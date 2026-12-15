@@ -166,6 +166,8 @@ def check(sim: bool = False) -> tuple[list[str], list[str]]:
     errors += bad_ints()
     for name, v, what in bad_times():
         errors.append(f"{name}={v} 认不出：写成 HH:MM（比如 08:30），不要{what}就写 off")
+    if s.identity_match not in ("auto", "on", "off"):
+        errors.append(f"IDENTITY_MATCH={s.identity_match} 认不出：写 auto（接了两个以上平台才按手机号邮箱归并）、on 或 off")
     if s.session_secret and len(s.session_secret) < 16:
         errors.append("SESSION_SECRET 太短（至少 16 位），看板登录的 cookie 容易被伪造：换成 32 位以上的随机串")
 

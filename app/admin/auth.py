@@ -16,7 +16,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from .. import db, people, roles
+from .. import db, identity, people, roles
 from ..config import get_settings
 
 router = APIRouter(prefix="/admin")
@@ -63,13 +63,14 @@ def verify(token: str | None) -> dict | None:
 
 async def scope_for(open_id: str) -> tuple[str, list[str] | None]:
     """（角色, 能看的群）。全局管理员返回 None 表示全部；不是任何群的群主、负责人、主管、厂长返回空列表。
-    全厂通用的负责人、主管、厂长能看所有群，但仍按 manager 算（看不到模型用量这类全局管理员才有的东西）。"""
+    全厂通用的负责人、主管、厂长能看所有群，但仍按 manager 算（看不到模型用量这类全局管理员才有的东西）。
+    按人算：他在钉钉、企业微信的账号是哪个群的群主、负责人，用飞书登录看板也能看那个群。"""
     if people.is_admin(open_id):
         return "admin", None
     by_role = await roles.managed_chats(open_id)
     managed = []
     for c in await db.fetchall("SELECT * FROM chats"):
-        if c.get("owner_open_id") == open_id or by_role is None or c["chat_id"] in by_role:
+        if identity.same(c.get("owner_open_id") or "", open_id) or by_role is None or c["chat_id"] in by_role:
             managed.append(c["chat_id"])
     return "manager", managed
 

@@ -20,8 +20,8 @@ import json
 import logging
 import re
 
-from . import (agents, channels, db, delegations, entities, expertise, handover, knowledge, learning, llm, people,
-               roles, tickets, usage)
+from . import (agents, channels, db, delegations, entities, expertise, handover, identity, knowledge, learning, llm,
+               people, roles, tickets, usage)
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -98,15 +98,18 @@ async def pick_handler(chat_id: str, equipment: str, part: str = "", process: st
     here = await _members(chat_id)
     scope = await people.knowledge_chats(chat_id)
     experts = await expertise.experts_for(equipment, part, process, "设备", scope) if (equipment or part) else []
-    count = {p["open_id"]: p["count"] for p in experts}
-    order = {p["open_id"]: i for i, p in enumerate(experts)}
+    # 按人比（identity.py）：他在别的平台处理过的也算，派单用他在本群的账号
+    count = {identity.key(p["open_id"]): p["count"] for p in experts}
+    order = {identity.key(p["open_id"]): i for i, p in enumerate(experts)}
     picks: list[tuple[str, str]] = []
-    for oid in sorted(await roles.holders(chat_id, "设备"), key=lambda o: order.get(o, len(experts))):
+    for oid in sorted(await roles.holders(chat_id, "设备"), key=lambda o: order.get(identity.key(o), len(experts))):
         if here is None or oid in here:
-            picks.append((oid, "本群设备" + (f"，处理过 {count[oid]} 次这台设备的问题" if count.get(oid) else "")))
+            n = count.get(identity.key(oid))
+            picks.append((oid, "本群设备" + (f"，处理过 {n} 次这台设备的问题" if n else "")))
     for p in experts:
-        if (here is None or p["open_id"] in here) and p["open_id"] not in [x for x, _ in picks]:
-            picks.append((p["open_id"], f"处理过 {p['count']} 次这台设备的问题"))
+        oid = p["open_id"] if here is None else identity.pick_in(p["open_id"], here)
+        if oid and not any(identity.same(oid, x) for x, _ in picks):
+            picks.append((oid, f"处理过 {p['count']} 次这台设备的问题"))
     for oid, why in picks:
         if not await delegations.away(oid, chat_id):
             return oid, why

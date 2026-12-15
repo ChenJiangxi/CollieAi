@@ -5,7 +5,7 @@ import logging
 import re
 
 from . import (agents, alarms, approvals, bitable, channels, consult, datasources, db, decisions, delegations, digest,
-               docs, entities, expertise, feishu, handover, knowledge, learning, links, llm, mentoring, minutes,
+               docs, entities, expertise, feishu, handover, identity, knowledge, learning, links, llm, mentoring, minutes,
                onboarding, patrol, people, prompts, report, roles, signoff, tickets, transfer, warroom)
 from . import timeutil as tu
 from .cards import STATUS, status_label
@@ -186,6 +186,10 @@ TOOLS = [
         "scope": {"type": "string", "enum": ["this_chat", "mine"],
                   "description": "this_chat 本群相关的（默认）；mine 提问人请假的或在替别人代理的"}}),
     _fn("open_bitable", "开通或打开汇总所有工单、经验、标准做法和规矩的多维表，并给提问人开权限（只有全局管理员能用）", {}),
+    _fn("link_account", "把提问人在飞书、钉钉、企业微信上的账号打通，算同一个人（「绑定账号」「我钉钉上也是我」「绑定 123456」）。"
+        "不带码：给提问人私信一个 6 位绑定码，10 分钟内到另一个平台对 Collie 说「绑定 码」；带码：把这个账号和拿码的账号归为同一个人。"
+        "只能绑提问人自己的账号；绑错了找全局管理员在看板人员页拆开", {
+            "code": {"type": "string", "description": "在另一个平台拿到的 6 位绑定码；还没有码就不填"}}),
 ]
 
 
@@ -274,8 +278,9 @@ async def resolve_person(ctx: Ctx, name: str | None) -> str | None:
             (ctx.asker,)):
         return None
     rows = await db.fetchall("SELECT DISTINCT open_id FROM members WHERE name=?", (name,))
-    if len(rows) == 1:
-        return rows[0]["open_id"]
+    found = list(identity.group(r["open_id"] for r in rows).values())
+    if len(found) == 1:  # 同一个人在几个平台上的账号算一个，用他在本群所在平台的账号
+        return identity.local_id(found[0][0], ctx.chat_id)
     return None
 
 
@@ -955,12 +960,60 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         text, has = await report.build_stats(ctx.chat_id, days)
         return {"统计": re.sub(r"<[^>]+>", "", text) if has else f"最近 {days} 天本群没有工单"}
 
+    if name == "link_account":
+        code = re.sub(r"\D", "", str(args.get("code") or ""))
+        if code:
+            ok, msg = await identity.redeem(code, ctx.asker)
+            return {"ok": ok, "说明": msg}
+        sent = await _send_bind_code(ctx)
+        return {"ok": bool(sent), "说明": sent or "私信发不出去：请他直接私聊我说「绑定账号」",
+                "注意": "回复里不要写绑定码"}
+
     if name == "whoami":
+        others = [f"{a['label']}（{a['how'] or '同一个人'}）" for a in await identity.accounts(ctx.asker)
+                  if a["user_id"] != ctx.asker]
         return {"open_id": ctx.asker, "本群 chat_id": ctx.chat_id, "全局管理员": people.is_admin(ctx.asker),
+                "打通的其他平台账号": others or "没有（在另一个平台对我说「绑定账号」可以打通）",
                 "本群管理权限": await people.is_manager(ctx.chat_id, ctx.asker) if ctx.chat_type != "p2p" else False,
                 "本群角色": await roles.roles_of(ctx.asker, ctx.chat_id) if ctx.chat_type != "p2p" else []}
 
     return {"error": f"没有工具 {name}"}
+
+
+BIND = re.compile(r"^(?:@\S+\s*)*(?:绑定|bind)\s*(?:账号|帐号)?\s*[:：]?\s*(\d{6})?\s*[。.!！]?$", re.I)
+
+
+def _others(uid: str) -> str:
+    here = channels.platform_of(uid)
+    return "或".join(label for p, (label, _) in channels.PLATFORMS.items() if p != here)
+
+
+def _bind_text(uid: str, code: str) -> str:
+    return (f"你的绑定码：{code}（10 分钟内有效）。到{_others(uid)}里私聊 Collie，或在群里 @Collie 说「绑定 {code}」，"
+            "两个账号就算同一个人。码不要发给别人。")
+
+
+async def _send_bind_code(ctx: Ctx) -> str:
+    """私信给提问人一个绑定码。返回给他看的说明（码不在里面）；私信发不出去返回空串。"""
+    code = await identity.issue_code(ctx.asker)
+    try:
+        await channels.send_text_to_user(ctx.asker, _bind_text(ctx.asker, code))
+    except channels.ChannelError as e:
+        log.info("私信绑定码失败：%s", e)
+        return ""
+    return f"绑定码已经私信发你了，10 分钟内到{_others(ctx.asker)}里对我说「绑定 码」。"
+
+
+async def _quick_bind(ctx: Ctx, text: str) -> str | None:
+    """「绑定账号」「绑定 123456」不用过模型，直接办。不是这两句返回 None。"""
+    m = BIND.match(text.strip())
+    if not m:
+        return None
+    if m[1]:
+        return (await identity.redeem(m[1], ctx.asker))[1]
+    if ctx.chat_type == "p2p":  # 私聊里直接回码
+        return _bind_text(ctx.asker, await identity.issue_code(ctx.asker))
+    return await _send_bind_code(ctx) or "私信发不出去。直接私聊我说「绑定账号」，我把绑定码回在私聊里。"
 
 
 def _clean(text: str) -> str:
@@ -986,6 +1039,13 @@ async def handle(message: dict, mentions: dict[str, str], named: str = "") -> No
     ctx = await Ctx(chat_id, chat_type, asker, mentions).load()
     ctx.text = (message.get("text") or "").strip()
     ctx.message_id = message.get("message_id") or ""
+    quick = await _quick_bind(ctx, ctx.text)
+    if quick is not None:  # 绑定账号：码只走私信，不过模型
+        try:
+            await channels.reply_text(message["message_id"], quick)
+        except channels.ChannelError as e:
+            log.error("回复消息失败：%s", e)
+        return
     agent = await _who_answers(ctx, named)
     ctx.agent = agent["key"] if agent else ""
     if ctx.agent and message.get("id"):  # 记下由哪个助手答，看板岗位助手页数「被问了几次」

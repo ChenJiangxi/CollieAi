@@ -2,8 +2,9 @@
 - 每人早间待办（PERSONAL_DIGEST_TIME，默认 08:30）：你负责的单、你协办的、你代理的、等你验收的、会签的、审批的、
   你在跟学的。没有就不发。请假的人（delegations.py）开头加一句「你在请假，单子李明在跟」，
   等他验收、会签、审批的算到代理人头上，代理人多一段「你代理的」。
+  按人发（identity.py）：同一个人在飞书、钉钉、企业微信的账号上的事合成一份，发到他最近常用的那个账号。
 - 管理者组织体检（每周一 WEEKLY_REPORT_TIME）：管的群这一周的关键数字，加模型写的「最该关注的 3 件事」，
-  以及等批准的标准做法；配了 PUBLIC_BASE_URL 就附看板链接。
+  以及等批准的标准做法；配了 PUBLIC_BASE_URL 就附看板链接。同一个人也只发一份。
 私信要求对方在应用的可用范围里；发不出去只记日志。
 """
 
@@ -11,7 +12,7 @@ import json
 import logging
 from collections import defaultdict
 
-from . import approvals, cards, channels, db, delegations, llm, people, roles, signoff, tickets
+from . import approvals, cards, channels, db, delegations, identity, llm, people, roles, signoff, tickets
 from . import timeutil as tu
 from .config import get_settings
 
@@ -72,46 +73,72 @@ async def personal_due() -> None:
                 people_items[oid]["accept"].append(t)
     for oid, pairs in (await approvals.waiting_on()).items():  # 轮到他那一级的审批
         people_items[oid]["approve"].extend(pairs)
-    for oid, items in list(people_items.items())[:300]:
-        sections = []
-        if items["mine"]:
-            sections.append("**今天要处理的**\n" + "\n".join([await _line(t) for t in items["mine"][:10]]))
-        if items["collab"]:
-            lines = []
-            for t in items["collab"][:10]:
-                owner = await people.name_of(t["assignee_open_id"], t["chat_id"]) if t["assignee_open_id"] else "未定"
-                lines.append(f"{await _line(t)}｜负责人 {owner}")
-            sections.append("**你协办的**\n" + "\n".join(lines))
-        if items["proxy"]:
-            lines = []
-            for t in items["proxy"][:10]:
-                lines.append(f"{await _line(t)}｜代 {await people.name_of(t['assignee_open_id'], t['chat_id'])}")
-            sections.append("**你代理的**（负责人请假，提醒和验收会找你）\n" + "\n".join(lines))
-        if items["accept"]:
-            sections.append("**等你验收的**\n" + "\n".join([await _line(t) for t in items["accept"][:10]]))
-        if items["sign"]:
-            sections.append("**等你会签的**\n" + "\n".join([f"{await _line(t)}｜签 {'、'.join(rs)}"
-                                                          for t, rs in items["sign"][:10]]))
-        if items["approve"]:
-            lines = []
-            for a, role in items["approve"][:10]:
-                req = await people.name_of(a["requester"], a["chat_id"]) if a.get("requester") else "群里"
-                lines.append(f"· {approvals.code(a['id'])} {a['kind']}：{a['title']}｜{req} 申请｜你批 {role}")
-            sections.append("**等你审批的**\n" + "\n".join(lines))
-        if items["follow"]:
-            sections.append("**你在跟学的**\n" + "\n".join([await _line(t) for t in items["follow"][:5]]))
-        if not sections:
-            continue
-        leave = await delegations.leave_line(oid)
+    for ids in list(identity.group(people_items).values())[:300]:
+        await _send_personal(ids, _combine([people_items[x] for x in ids]))
+
+
+def _row(x) -> dict:
+    return x[0] if isinstance(x, tuple) else x
+
+
+def _combine(parts: list[dict[str, list]]) -> dict[str, list]:
+    """同一个人几个账号上的事合在一起，同一张单（同一个审批）只列一次。"""
+    out: dict[str, list] = {}
+    for items in parts:
+        for k, lst in items.items():
+            have = out.setdefault(k, [])
+            seen = {_row(x)["id"] for x in have}
+            for x in lst:
+                if _row(x)["id"] not in seen:
+                    have.append(x)
+                    seen.add(_row(x)["id"])
+    return out
+
+
+async def _send_personal(ids: list[str], items: dict[str, list]) -> None:
+    """给一个人（ids 是他有事的那几个账号）发早间待办。"""
+    sections = []
+    if items["mine"]:
+        sections.append("**今天要处理的**\n" + "\n".join([await _line(t) for t in items["mine"][:10]]))
+    if items["collab"]:
+        lines = []
+        for t in items["collab"][:10]:
+            owner = await people.name_of(t["assignee_open_id"], t["chat_id"]) if t["assignee_open_id"] else "未定"
+            lines.append(f"{await _line(t)}｜负责人 {owner}")
+        sections.append("**你协办的**\n" + "\n".join(lines))
+    if items["proxy"]:
+        lines = []
+        for t in items["proxy"][:10]:
+            lines.append(f"{await _line(t)}｜代 {await people.name_of(t['assignee_open_id'], t['chat_id'])}")
+        sections.append("**你代理的**（负责人请假，提醒和验收会找你）\n" + "\n".join(lines))
+    if items["accept"]:
+        sections.append("**等你验收的**\n" + "\n".join([await _line(t) for t in items["accept"][:10]]))
+    if items["sign"]:
+        sections.append("**等你会签的**\n" + "\n".join([f"{await _line(t)}｜签 {'、'.join(rs)}"
+                                                      for t, rs in items["sign"][:10]]))
+    if items["approve"]:
+        lines = []
+        for a, role in items["approve"][:10]:
+            req = await people.name_of(a["requester"], a["chat_id"]) if a.get("requester") else "群里"
+            lines.append(f"· {approvals.code(a['id'])} {a['kind']}：{a['title']}｜{req} 申请｜你批 {role}")
+        sections.append("**等你审批的**\n" + "\n".join(lines))
+    if items["follow"]:
+        sections.append("**你在跟学的**\n" + "\n".join([await _line(t) for t in items["follow"][:5]]))
+    if not sections:
+        return
+    for x in ids:
+        leave = await delegations.leave_line(x)
         if leave:  # 他自己在请假：开头说一句谁在跟
             sections.insert(0, f"<font color='grey'>{leave}</font>")
-        name = await people.name_of(oid)
-        card = cards.plain_card("\n\n".join(sections) + "\n\n<font color='grey'>处理完在群里的卡片上点「处理完了」，"
-                                                          "或者在群里说一声。</font>", f"早上好，{name}", "blue")
-        try:
-            await channels.send_card_to_user(oid, card)
-        except channels.ChannelError as e:
-            log.info("给 %s 发早间待办失败（可能不在应用可用范围里）：%s", name, e)
+            break
+    to = await identity.preferred(ids)
+    name = await people.name_of(to)
+    card = cards.plain_card("\n\n".join(sections) + "\n\n<font color='grey'>处理完在群里的卡片上点「处理完了」，"
+                                                      "或者在群里说一声。</font>", f"早上好，{name}", "blue")
+    try:
+        await channels.send_card_to_user(to, card)
+    except channels.ChannelError as e:
+        log.info("给 %s 发早间待办失败（可能不在应用可用范围里）：%s", name, e)
 
 
 async def managers_due() -> None:
@@ -127,7 +154,8 @@ async def managers_due() -> None:
         if c.get("owner_open_id"):
             managers.add(c["owner_open_id"])
     managers.update(await roles.anyone_with(*roles.MANAGER_ROLES))
-    for oid in list(managers)[:100]:
+    for ids in list(identity.group(sorted(managers)).values())[:100]:  # 同一个人只发一份，发到常用的账号
+        oid = await identity.preferred(ids)
         try:
             await send_manager_digest(oid)
         except Exception:

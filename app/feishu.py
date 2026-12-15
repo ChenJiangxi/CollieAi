@@ -166,6 +166,23 @@ async def user_id_of(open_id: str) -> str:
     return uid
 
 
+async def users_contacts(open_ids: list[str]) -> dict[str, dict]:
+    """统一身份用：{open_id: {name, mobile, email}}（「批量获取用户信息」GET /open-apis/contact/v3/users/batch，
+    SDK BatchUserRequest，user_ids 一次最多 50 个）。手机号要 contact:user.phone:readonly，邮箱要
+    contact:user.email:readonly（企业邮箱 enterprise_email 优先），没开的字段飞书不返回；人要在应用的通讯录权限范围里。"""
+    ids = [x for x in open_ids if x][:50]
+    if not ids:
+        return {}
+    d = await call("GET", "/open-apis/contact/v3/users/batch", {"user_ids": ids, "user_id_type": "open_id"})
+    out = {}
+    for u in d.get("items") or []:
+        oid = u.get("open_id") or ""
+        if oid:
+            out[oid] = {"name": u.get("name") or "", "mobile": u.get("mobile") or "",
+                        "email": u.get("enterprise_email") or u.get("email") or ""}
+    return out
+
+
 async def main_open_id(user_id: str = "", union_id: str = "") -> str:
     """岗位助手自己的应用收到的按钮回调：操作人换回主机器人命名空间里的 open_id（系统里记的都是它）。"""
     from . import db

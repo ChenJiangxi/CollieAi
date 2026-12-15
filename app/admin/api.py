@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from .. import db, decisions as decisions_mod, expertise, learning, mentoring, people, usage
+from .. import db, decisions as decisions_mod, expertise, identity, learning, mentoring, people, usage
 from .. import timeutil as tu
 from ..cards import STATUS
 from .auth import COOKIE, current, verify
@@ -154,12 +154,15 @@ async def overview(days: int = 30, user: dict = Depends(current)) -> dict:
     for r in await expertise.concentration(ids, 90):
         risks.append({**r, "name": await people.name_of(r["open_id"])})
 
-    handled: dict[str, list[dict]] = defaultdict(list)
+    handled: dict[str, list[dict]] = defaultdict(list)  # 按人（identity.py）：几个平台的账号算一个人
+    first: dict[str, str] = {}
     for t in closed:
         if t["assignee_open_id"]:
-            handled[t["assignee_open_id"]].append(t)
+            handled[identity.key(t["assignee_open_id"])].append(t)
+            first.setdefault(identity.key(t["assignee_open_id"]), t["assignee_open_id"])
     team_people = []
-    for oid, ts in sorted(handled.items(), key=lambda x: -len(x[1]))[:10]:
+    for k, ts in sorted(handled.items(), key=lambda x: -len(x[1]))[:10]:
+        oid = first[k]
         areas: dict[str, int] = defaultdict(int)
         for t in ts:
             for k in ("equipment", "part"):

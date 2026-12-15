@@ -8,6 +8,7 @@
 
 岗位助手配了自己飞书应用的（AGENT_QUALITY_APP_ID 这类环境变量有值），另外查它的凭据、机器人、长连接和权限，
 以及主机器人读通讯录换 user_id 的权限（助手用自己的机器人 @ 人、收按钮回调时要换算）。
+统一身份（IDENTITY_MATCH）要按手机号邮箱归并时，查飞书读手机号、邮箱的权限，以及库里已经打通了几个人。
 
 密钥照常从环境变量读（比如 secret exec FEISHU_APP_ID FEISHU_APP_SECRET DEEPSEEK_API_KEY -- ...）。
 只读：不建库、不改库；只有加了 --send、--dm 才会真的发消息。模型每家调两次，每次几十个 token。
@@ -280,6 +281,59 @@ def check_db(r: Report) -> None:
         r.add(WARN, "磁盘", f"{parent} 所在磁盘只剩 {free:.1f} GB", "清理磁盘，或者把 DB_PATH 放到大一点的盘上")
     _check_approval_roles(r, path)
     _check_backup(r)
+
+
+def _identity_counts() -> tuple[int, int] | None:
+    """（登记的人数, 有几个平台账号的人数）；库还没有或没有这张表返回 None。"""
+    path = Path(get_settings().db_path)
+    if not path.exists():
+        return None
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        try:
+            n = con.execute("SELECT COUNT(DISTINCT person_id) FROM identities").fetchone()[0]
+            multi = con.execute("SELECT COUNT(*) FROM (SELECT person_id FROM identities GROUP BY person_id "
+                                "HAVING COUNT(*) > 1)").fetchone()[0]
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    return n, multi
+
+
+async def check_identity(r: Report) -> None:
+    from . import channels
+    s = get_settings()
+    r.head("统一身份")
+    counts = _identity_counts()
+    if counts:
+        r.add(OK, "已登记", f"{counts[0]} 人，其中 {counts[1]} 人打通了几个平台的账号")
+    labels = [c.label for c in channels.enabled()]
+    if s.identity_match == "off":
+        r.add(OK, "按手机号邮箱自动归并", "关着（IDENTITY_MATCH=off），只靠绑定码和看板人员页合并")
+        return
+    if s.identity_match == "auto" and len(labels) <= 1:
+        r.add(OK, "按手机号邮箱自动归并", f"只接了{''.join(labels) or '飞书'}，先不读；接上第二个平台后自动开始")
+        return
+    r.add(OK, "按手机号邮箱自动归并", f"开着（{'、'.join(labels)}），手机号、邮箱只存哈希")
+    if not (s.feishu_app_id and s.feishu_app_secret):
+        return
+    try:
+        d = await feishu.call("GET", "/open-apis/application/v6/scopes")
+    except feishu.FeishuError as e:
+        r.add(SKIP, "飞书读手机号邮箱", f"查不到权限列表（{e.code} {e.msg}）")
+        return
+    granted = {x.get("scope_name") for x in d.get("scopes") or [] if x.get("grant_status") == 1}
+    got = [label for label, name in (("手机号", "contact:user.phone:readonly"), ("邮箱", "contact:user.email:readonly"))
+           if name in granted]
+    base = granted & {"contact:contact.base:readonly", "contact:user.base:readonly", "contact:contact:readonly_as_app"}
+    if got and base:
+        r.add(OK, "飞书读手机号邮箱", "、".join(got))
+    else:
+        r.add(WARN, "飞书读手机号邮箱", "已开通的权限里没有" + ("读用户基本信息" if not base else "手机号、邮箱"),
+              f"到 {_console()} 「权限管理」开通「获取用户手机号」contact:user.phone:readonly 或「获取用户邮箱信息」"
+              "contact:user.email:readonly，以及「获取用户基本信息」contact:user.base:readonly，通讯录权限范围选全部成员；\n"
+              "不开也能用：本人在一个平台对 Collie 说「绑定账号」，再到另一个平台说「绑定 码」")
 
 
 def _check_approval_roles(r: Report, path: Path) -> None:
@@ -831,6 +885,7 @@ async def amain(args: argparse.Namespace) -> int:
     try:
         await check_feishu(r, args.chat, args.send, args.dm)
         await check_agents(r)
+        await check_identity(r)
     finally:
         await feishu.close()
     await check_datasources(r)

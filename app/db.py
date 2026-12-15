@@ -499,6 +499,31 @@ CREATE TABLE IF NOT EXISTS user_ids (
 CREATE INDEX IF NOT EXISTS user_ids_user ON user_ids(user_id);
 CREATE INDEX IF NOT EXISTS user_ids_union ON user_ids(union_id);
 
+-- 统一身份（见 identity.py）：一个人（persons）在飞书、钉钉、企业微信上的账号（identities）。
+-- user_id 就是系统里到处用的编号（飞书 open_id 原样，钉钉 ding:…，企业微信 wecom:…）；没登记的账号自己算一个人
+CREATE TABLE IF NOT EXISTS persons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS identities (
+  user_id TEXT PRIMARY KEY,
+  person_id INTEGER NOT NULL,
+  platform TEXT DEFAULT 'feishu',
+  name TEXT DEFAULT '',
+  mobile_hash TEXT DEFAULT '',      -- 手机号、邮箱只存哈希（盐在 kv identity_salt）
+  email_hash TEXT DEFAULT '',
+  linked_by TEXT DEFAULT '',        -- 怎么和这个人归到一起的：空（一开始就是）、mobile、email、code、admin；split 是管理员拆出来的，不再自动归并
+  linked_actor TEXT DEFAULT '',     -- 绑定、合并、拆开是谁做的
+  linked_at INTEGER DEFAULT 0,
+  checked_at INTEGER DEFAULT 0,     -- 上次去平台通讯录读手机号邮箱的时间
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS identities_person ON identities(person_id);
+CREATE INDEX IF NOT EXISTS identities_mobile ON identities(mobile_hash);
+CREATE INDEX IF NOT EXISTS identities_email ON identities(email_hash);
+
 CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
