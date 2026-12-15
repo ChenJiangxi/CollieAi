@@ -3,8 +3,8 @@
 触发：
 - 自动：工单进入处理中（建单即派、确认建单），或者处理中改了级别、类别以后，按群设置 consult 判断：
   off 不自动；high（默认）只对高优先级的单；all 不论级别。主责之外至少还有一个助手和这张单明显相关
-  （agents.ranking 得分 ≥ STRONG_SCORE：类别、设备、件号对上，或者命中两个关键字）才会商。每张单自动只会商一次；
-  外部群、超了模型预算时不自动会商。
+  （agents.ranking 得分 ≥ STRONG_SCORE：类别、设备、件号对上，或者命中两个关键字；或者它管的风险监控正查出
+  这张单的件号、设备，比如库存不够——见 watch_hits）才会商。每张单自动只会商一次；外部群、超了模型预算时不自动会商。
 - 手动：@Collie「#12 会商一下」「让质量和设备一起看看 #12」（assistant 的 consult_ticket），可以点名助手；
   没点名就拉上和这张单沾边的助手（得分 ≥ agents.MIN_SCORE），只有一个助手沾边时请人说再拉谁。
 
@@ -28,6 +28,7 @@ from . import agents, bg, cards, db, decisions, delegations, entities, feishu, k
     prompts, usage, warroom
 from . import timeutil as tu
 from .config import get_settings
+from .expertise import norm
 
 log = logging.getLogger(__name__)
 
@@ -71,9 +72,10 @@ def find_agent(word: str) -> dict | None:
     return None
 
 
-def participants(t: dict, named: list[str] | None = None) -> tuple[list[str], list[str]]:
+def participants(t: dict, named: list[str] | None = None, watched: list[str] | None = None) -> tuple[list[str], list[str]]:
     """手动会商拉哪些助手（key，主责在前），以及点名了但认不出或已停用的名字。
-    点了名就是主责加点名的；没点名（或者点完还不够两个）再拉上和这张单沾边的。"""
+    点了名就是主责加点名的；没点名（或者点完还不够两个）再拉上风险监控正查出这张单的助手（watched，见 watch_agents）
+    和其他沾边的。"""
     ranked = _ranked(t)
     lead = _lead(t, ranked)
     keys = [lead["key"]] if lead else []
@@ -86,8 +88,44 @@ def participants(t: dict, named: list[str] | None = None) -> tuple[list[str], li
             unknown.append(str(w).strip())
     keys = list(dict.fromkeys(keys))
     if len(keys) < 2:
-        keys = list(dict.fromkeys(keys + [a["key"] for _, a in ranked]))
+        keys = list(dict.fromkeys(keys + list(watched or []) + [a["key"] for _, a in ranked]))
     return keys[:MAX_AGENTS], unknown
+
+
+async def watch_hits(t: dict, scope: list[str] | None = None) -> list[dict]:
+    """风险监控最近一次查出来、现在还在的行里，提到这张单件号或设备的：[{agent, name, at, rows}]。
+    会商材料里写上（开裂隔离了一批件，物料助手看得到这个件号的库存还能撑几天），管这个监控的助手也拉进会商。
+    最近一次没查出东西的（风险已经没了）、设备告警类的（直接派单，见 alarms.from_watch）不算；整条线、整个车间太宽不比。"""
+    from . import datasources
+
+    words = [norm(t.get("part"))]
+    eq = (t.get("equipment") or "").strip()
+    if eq and not entities.AREA.search(eq):
+        words.append(norm(eq))
+    words = [w for w in words if len(w) >= 3]  # 「S5」这种两个字的太短，容易在别的行里碰上
+    if not words:
+        return []
+    scope = scope if scope is not None else await people.knowledge_chats(t["chat_id"])
+    out = []
+    for w in datasources.config().get("watches") or []:
+        name = w.get("name")
+        if not name or w.get("alarm") or w.get("chat") not in scope:
+            continue
+        st = await db.fetchone("SELECT last_hash FROM watch_state WHERE name=?", (name,))
+        if not st or not st.get("last_hash"):
+            continue
+        saved = await db.kv_get(f"watch_rows:{name}") or {}
+        rows = [r for r in saved.get("rows") or [] if isinstance(r, dict)
+                and any(x in norm(" ".join(str(v) for v in r.values())) for x in words)]
+        if rows:
+            out.append({"agent": agents.watch_owner(w), "name": name, "at": saved.get("at") or 0, "rows": rows[:5]})
+    return out
+
+
+async def watch_agents(t: dict) -> list[str]:
+    """风险监控正查出这张单件号、设备的那些监控归哪些在用的助手（key）。"""
+    return list(dict.fromkeys(h["agent"] for h in await watch_hits(t) if h["agent"]
+                              and (a := agents.get(h["agent"])) and a["enabled"]))
 
 
 async def wants(t: dict) -> list[str]:
@@ -104,7 +142,9 @@ async def wants(t: dict) -> list[str]:
     lead = _lead(t, ranked)
     if not lead:
         return []
-    others = [a["key"] for s, a in ranked if s >= STRONG_SCORE and a["key"] != lead["key"]]
+    others = [k for k in await watch_agents(t) if k != lead["key"]]  # 有监控数据的排前面：它手里有实数
+    others += [a["key"] for s, a in ranked if s >= STRONG_SCORE and a["key"] != lead["key"]]
+    others = list(dict.fromkeys(others))
     if not others:
         return []
     if await db.fetchone("SELECT 1 FROM consults WHERE ticket_id=? LIMIT 1", (t["id"],)):
@@ -264,6 +304,14 @@ async def material(t: dict, focus: str = "") -> str:
         if prof.get("处理过的人"):
             lines.append("处理过的人：" + "、".join(f"{p['人']} {p['次数']} 次" for p in prof["处理过的人"]))
 
+    hits = await watch_hits(t, scope)
+    if hits:
+        lines.append("风险监控最近查到的（和这张单的件号、设备有关，数字照写）：")
+        for h in hits:
+            owner = f"{agents.name_of(h['agent'])}管，" if h["agent"] else ""
+            lines.append(f"「{h['name']}」（{owner}{tu.fmt_model(h['at'])} 查）：")
+            lines += ["；".join(f"{k} {v}" for k, v in r.items())[:200] for r in h["rows"]]
+
     q = " ".join(str(t.get(k) or "") for k in ("title", "equipment", "part", "process", "detail"))
     stds = await learning.search_standards(q, scope, 2)
     exps = [e for e in await knowledge.search(q, 4, scope) if e.get("ticket_id") != t["id"]]
@@ -294,7 +342,7 @@ def _clip(v, source: str, n: int = TEXT_LEN) -> str:
     if isinstance(v, list):
         v = "；".join(str(x) for x in v if x)
     v = _drop_unknown_refs(str(v or "").replace("**", "").strip(), source)
-    v = re.sub(r"\s+", " ", v).strip("，,；; ")
+    v = re.sub(r"\s+", " ", v).strip("，,；;。 ")
     return v if len(v) <= n else v[:n - 1] + "…"
 
 
@@ -425,8 +473,11 @@ async def card_for(c: dict, t: dict) -> dict:
     if c["status"] == "open":
         ids = await deciders(t)
         cover = await delegations.cover(ids, t["chat_id"])
-        who = " ".join(feishu.card_at(cover.get(x) or x) + (f"（代 {await people.name_of(x, t['chat_id'])}）"
-                                                            if cover.get(x) else "") for x in ids)
+        parts = []  # 不能写成带 await 的生成器表达式交给 join：那是异步生成器，join 会报错
+        for x in ids:
+            parts.append(feishu.card_at(cover.get(x) or x)
+                         + (f"（代 {await people.name_of(x, t['chat_id'])}）" if cover.get(x) else ""))
+        who = " ".join(parts)
     return cards.consult_card(c, t, said, _load(c, "summary"), head, who)
 
 

@@ -648,7 +648,8 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             return {"error": f"#{t['id']} 已经是「{status_label(t)}」了，不用再会商"}
         if not agents.enabled():
             return {"error": "岗位助手都停用了，没法会商"}
-        keys, unknown = consult.participants(t, [str(x) for x in args.get("agents") or []])
+        keys, unknown = consult.participants(t, [str(x) for x in args.get("agents") or []],
+                                             await consult.watch_agents(t))
         if len(keys) < 2:
             names = "、".join(a["name"] for a in agents.enabled())
             only = agents.name_of(keys[0]) if keys else ""

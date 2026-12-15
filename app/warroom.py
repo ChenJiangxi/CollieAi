@@ -34,8 +34,14 @@ def mode_of(chat: dict | None) -> str:
     return m if m in MODES else "high"
 
 
+# 「下午可能要停线」「怕停产」「避免停线」「停线风险」说的是还没停：去掉这些说法再看
+MAYBE_STOP = re.compile(r"(可能|也许|或许|会不会|担心|怕|避免|防止|以免|免得|不至于|不会|没有|没|不|未)[要会得]?"
+                        r"(停线|停产|断线)|(停线|停产|断线)(的)?风险")
+
+
 def is_stop_line(t: dict) -> bool:
-    return bool(STOP_LINE.search(f"{t.get('title') or ''} {t.get('detail') or ''}"))
+    text = MAYBE_STOP.sub("", f"{t.get('title') or ''} {t.get('detail') or ''}")
+    return bool(STOP_LINE.search(text))
 
 
 def wants(t: dict, mode: str) -> str:
@@ -152,9 +158,17 @@ async def open_for(tid: int, actor: str, reason: str = "", tell_origin: bool = T
         return False, "没有可以拉进群的人：这张单还没有负责人和提出人"
     name = _name(t)
     bot = get_settings().bot_name
+    desc, uuid = f"#{tid} {t['title']}（{bot} 临时组建的抢修群）", f"collie-wr-{tid}-{t['created_at']}"
+    own = feishu.OWN_APPS.get(t.get("agent") or "")  # 跟这张单的助手有自己的机器人：一起拉进群，卡片由它发
     try:
-        info = await feishu.create_chat(name, members, f"#{tid} {t['title']}（{bot} 临时组建的抢修群）",
-                                        uuid=f"collie-wr-{tid}-{t['created_at']}")
+        try:
+            info = await feishu.create_chat(name, members, desc, uuid=uuid, bot_ids=[own.app_id] if own else None)
+        except feishu.FeishuError as e:
+            if not own:
+                raise
+            # 它的机器人拉不进（应用没发布、可用范围不含建群的人……）：不带它再建一次，群里由主机器人替它说
+            log.warning("#%s 建抢修群时拉不进%s的机器人（%s），只拉人", tid, own.name, e)
+            info = await feishu.create_chat(name, members, desc, uuid=uuid + "-n")
     except feishu.FeishuError as e:
         await db.release(key)
         log.warning("#%s 建抢修群失败：%s", tid, e)

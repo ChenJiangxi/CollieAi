@@ -10,6 +10,7 @@ from . import approvals, bg, db, decisions, links, llm, people, prompts, roles, 
 from . import timeutil as tu
 from .cards import STATUS
 from .config import get_settings
+from .expertise import norm
 
 log = logging.getLogger(__name__)
 
@@ -200,7 +201,7 @@ async def run(chat_id: str) -> None:
         return
     cx = {"chat_id": chat_id, "oid_of": oid_of, "by_code": by_code, "active": {t["id"]: t for t in active},
           "chat_code": chat_code, "rules": {d["id"] for d in rules}, "new_ids": new_ids,
-          "recent_titles": {t["title"] for t in recent_closed}}
+          "recent_titles": {norm(t["title"]) for t in recent_closed}}
     for a in actions[:10]:
         if not isinstance(a, dict):
             continue
@@ -273,6 +274,36 @@ async def _notify(cx: dict, tid: int, a: dict) -> None:
                 log.info("#%s 没同步到 %s：%s", tid, target, msg)
 
 
+def _same_title(a: str, b: str) -> bool:
+    """同一件事的标题：去掉空格、符号后相同，或者一个包含另一个（短的至少 6 个字，
+    「左门内板 R 角连续开裂」和「左门内板R角连续开裂12件」）。"""
+    x, y = norm(a), norm(b)
+    if not x or not y:
+        return False
+    short, long_ = sorted((x, y), key=len)
+    return x == y or (len(short) >= 6 and short in long_)
+
+
+async def _merge_duplicate(cx: dict, t: dict, a: dict, refs: list[dict]) -> None:
+    """识别出来的新单其实是本群还没结束的同一张单：只补那张单没有的负责人、截止，以及升成高优先级。"""
+    oid_of, chat_id = cx["oid_of"], cx["chat_id"]
+    changes: dict = {}
+    if not t.get("assignee_open_id") and oid_of.get(str(a.get("assignee") or "")):
+        changes["assignee_open_id"] = oid_of[str(a["assignee"])]
+    due = _future(tu.parse(a.get("due")))
+    if not t.get("due_at") and due:
+        changes["due_at"] = due
+    if a.get("priority") == "高" and t.get("priority") != "高":
+        changes["priority"] = "高"
+    if not changes:
+        log.info("识别出的「%s」和 #%s 是同一件事，不另建", a.get("title"), t["id"])
+        return
+    log.info("识别出的「%s」和 #%s 是同一件事，改成补进那张单：%s", a.get("title"), t["id"], list(changes))
+    await tickets.update(t["id"], changes, "bot", str(a.get("reason") or ""), notify=t["status"] != "draft",
+                         quote=await _quote(refs, cx["new_ids"], chat_id), requester=_speaker(refs, cx["new_ids"]))
+    cx["active"][t["id"]] = await tickets.get(t["id"]) or t
+
+
 async def _apply(cx: dict, a: dict) -> None:
     chat_id, oid_of, by_code, active = cx["chat_id"], cx["oid_of"], cx["by_code"], cx["active"]
     kind = a.get("type") or a.get("action") or a.get("kind")  # 模型偶尔不用 type 这个键
@@ -333,12 +364,15 @@ async def _apply(cx: dict, a: dict) -> None:
         title = str(a.get("title") or "").strip()
         if not title:
             return
-        for t in active.values():  # 防重复：同群同标题的还没结束
-            if t["title"] == title:
-                return
-        if title in cx["recent_titles"]:  # 24 小时内刚结束的同一件事
+        fresh = not refs or any(m["id"] in cx["new_ids"] for m in refs)
+        dup = next((t for t in active.values() if _same_title(t["title"], title)), None)
+        if dup:  # 防重复：同群同一件事还没结束（标题只差空格、符号也算）
+            if fresh:  # 模型把补充的话当成了新单：它带的负责人、截止、高优先级补进那张单（那张单已有的不改）
+                await _merge_duplicate(cx, dup, a, refs)
             return
-        if refs and not any(m["id"] in cx["new_ids"] for m in refs):
+        if norm(title) in cx["recent_titles"]:  # 24 小时内刚结束的同一件事
+            return
+        if not fresh:
             log.info("识别出的「%s」只依据旧消息，不建单", title)
             return
         reporter = oid_of.get(str(a.get("reporter") or "")) or (refs[0]["sender_open_id"] if refs else "")

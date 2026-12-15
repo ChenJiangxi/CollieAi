@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from .. import alarms, bg, db, events, minutes, people, worker
+from .. import agents, alarms, bg, db, events, feishu, minutes, people, worker
 from .. import timeutil as tu
 from ..cards import status_label
 from ..config import get_settings
@@ -16,6 +16,16 @@ from . import backend, seed
 
 router = APIRouter(prefix="/sim")
 PAGE = Path(__file__).parent / "static" / "index.html"
+
+# 岗位助手机器人的头像底色（内置五个固定，自定义的用灰色）
+AGENT_COLORS = {"plan": "#3370ff", "quality": "#7f3bf5", "equipment": "#ff8800", "material": "#04b49c",
+                "safety": "#f54a45"}
+
+
+def _agent_bots() -> list[dict]:
+    """演示里各岗位助手「自己的机器人」：open_id、名字、头像底色；at 表示现在能 @ 它（在用、配了应用）。"""
+    return [{"open_id": backend.agent_bot(a["key"]), "name": a["name"], "color": AGENT_COLORS.get(a["key"], "#646a73"),
+             "at": a["key"] in feishu.OWN_APPS} for a in agents.all_agents()]
 
 
 @router.get("", response_class=HTMLResponse)
@@ -29,11 +39,14 @@ async def bootstrap() -> dict:
     members = await db.fetchall("SELECT * FROM sim_members")
     names = {oid: n for oid, (n, _t) in seed.PEOPLE.items()}
     names.update(seed.APPS)
+    bots = _agent_bots()
+    names.update({b["open_id"]: b["name"] for b in bots})
     names[backend.BOT_OPEN_ID] = get_settings().bot_name
     war = {r["chat_id"] for r in await db.fetchall("SELECT chat_id FROM ticket_links WHERE kind='war_room'")}
     return {
         "bot": {"open_id": backend.BOT_OPEN_ID, "name": get_settings().bot_name},
         "apps": list(seed.APPS),
+        "agents": bots,
         "roster": backend.roster(),
         "chats": [{"chat_id": c["chat_id"], "name": c["name"], "external": bool(c["external"]),
                    "owner": c["owner_open_id"], "war_room": c["chat_id"] in war,

@@ -22,6 +22,12 @@ os.environ.setdefault("ADMIN_OPEN_IDS", "ou_sim_chen")  # 演示里陈静（生�
 os.environ.setdefault("DATASOURCES_FILE", str(ROOT / "data" / "sim_datasources.json"))  # 模拟 MES 的只读查询
 os.environ.setdefault("BACKUP_TIME", "off")  # 演示数据不备份
 os.environ.setdefault("CALENDAR_SYNC", "1")  # 会议待办写日程：演示里显示成「私信（演示）」里的飞书日历邀请
+# 五个内置岗位助手在演示里各有「自己的飞书应用」（假的，backend 接住），群里以各自的机器人发言、各有头像；
+# SIM_AGENT_BOTS=0 时不配，看主机器人替它们说话（卡片标题加「质量助手 · 」）的样子
+if os.environ.get("SIM_AGENT_BOTS", "1") != "0":
+    for _key in ("plan", "quality", "equipment", "material", "safety"):
+        os.environ.setdefault(f"AGENT_{_key.upper()}_APP_ID", f"sim_app_{_key}")
+        os.environ.setdefault(f"AGENT_{_key.upper()}_APP_SECRET", "sim")
 
 from .. import agents, db, events, llm, preflight, roles, worker  # noqa: E402  环境变量要先于配置读取
 from ..config import get_settings  # noqa: E402
@@ -49,6 +55,7 @@ async def amain() -> None:
     seed.prepare_files()
     await seed.run()
     await agents.init()  # 种子写完再补归属：种子里的单直接写库，没走 tickets.create
+    await agents.probe_apps()  # 记下各助手机器人的名字：群里 @质量助手 时认得出
     app.include_router(web.router)
     worker_task = asyncio.create_task(worker.loop(), name="worker")
     logging.info("演示页面：http://%s:%s/sim", s.http_host, s.http_port)

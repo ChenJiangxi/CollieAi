@@ -473,16 +473,21 @@ async def chat_members(chat_id: str) -> list[dict]:
     return items
 
 
-async def create_chat(name: str, user_ids: list[str], description: str = "", uuid: str = "") -> dict:
+async def create_chat(name: str, user_ids: list[str], description: str = "", uuid: str = "",
+                      bot_ids: list[str] | None = None) -> dict:
     """机器人建群（抢修群）。不指定群主，飞书默认建群的机器人当群主；user_ids 一次最多 50 人，要在应用的可用范围里。
+    bot_ids 是一起拉进群的其他机器人的 App ID（请求体 bot_id_list，一次最多 5 个）：跟这张单的岗位助手配了自己的应用时，
+    把它的机器人也拉进来，它才能在新群里用自己的身份说话。
     uuid 用来去重：同一个 uuid 10 小时内只建成一次。返回群信息，里面有 chat_id。
     权限：im:chat 或 im:chat:create（官方文档「创建群」）。建群接口没有「新成员能看历史消息」的字段，按飞书默认。"""
     params = {"user_id_type": "open_id"}
     if uuid:
         params["uuid"] = uuid[:50]
-    return await call("POST", "/open-apis/im/v1/chats", params,
-                      {"name": name, "description": description, "user_id_list": user_ids[:50],
-                       "chat_mode": "group", "chat_type": "private"})
+    body = {"name": name, "description": description, "user_id_list": user_ids[:50], "chat_mode": "group",
+            "chat_type": "private"}
+    if bot_ids:
+        body["bot_id_list"] = bot_ids[:5]
+    return await call("POST", "/open-apis/im/v1/chats", params, body)
 
 
 async def rename_chat(chat_id: str, name: str) -> None:

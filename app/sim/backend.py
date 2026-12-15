@@ -12,6 +12,16 @@ from .. import timeutil as tu
 from ..config import get_settings
 
 BOT_OPEN_ID = "ou_sim_bot"
+AGENT_PREFIX = "ou_sim_agent_"  # 岗位助手在演示里各有一个「自己的机器人」：ou_sim_agent_quality……
+
+
+def agent_bot(key: str) -> str:
+    return AGENT_PREFIX + key
+
+
+def agent_of(open_id: str) -> str:
+    """演示里岗位助手机器人的 open_id -> 助手 key；不是助手返回空串。"""
+    return open_id[len(AGENT_PREFIX):] if open_id.startswith(AGENT_PREFIX) else ""
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sim_chats (
@@ -79,24 +89,41 @@ async def _chat_of(message_id: str) -> str:
 # ---------- 替换 app.feishu 的接口 ----------
 
 async def bot_info(app=None) -> dict:
+    if app is not None:  # 岗位助手自己的机器人：名字就是助手的名字（群里 @质量助手 时按它认）
+        return {"open_id": agent_bot(app.key), "app_name": app.name, "activate_status": 2}
     return {"open_id": BOT_OPEN_ID, "app_name": get_settings().bot_name, "activate_status": 2}
 
 
 # 发消息只替换底层的三个接口（post_message、reply_message、update_message）：上面一层的 send_text、send_card……
-# 照常跑，岗位助手替说话时加的「质量助手 · 」前缀在演示里也看得到
+# 照常跑。演示启动时给五个内置助手配了假的「自己的飞书应用」（__main__ 里的 AGENT_*_APP_ID），
+# 所以它们说的话走 feishu._deliver 里用自己机器人发的那一支，网页上是各自的头像；
+# 用 SIM_AGENT_BOTS=0 启动就回到「主机器人替它说、加『质量助手 · 』前缀」的样子
 
 def _kind(msg_type: str) -> str:
     return "text" if msg_type == "text" else "card"
 
 
+def _sender(app) -> str:
+    return agent_bot(app.key) if app is not None else BOT_OPEN_ID
+
+
 async def post_message(receive_id_type: str, receive_id: str, msg_type: str, content: dict, app=None) -> str:
     if receive_id_type == "open_id":  # 私信：都放进「私信（演示）」窗口，标明发给谁
         return await _dm(receive_id, msg_type, content)
-    return await _insert(receive_id, BOT_OPEN_ID, _kind(msg_type), content)
+    return await _insert(receive_id, _sender(app), _kind(msg_type), content)
 
 
 async def reply_message(message_id: str, msg_type: str, content: dict, app=None) -> str:
-    return await _insert(await _chat_of(message_id), BOT_OPEN_ID, _kind(msg_type), content, message_id)
+    return await _insert(await _chat_of(message_id), _sender(app), _kind(msg_type), content, message_id)
+
+
+async def user_id_of(open_id: str) -> str:
+    """演示里只有一套 open_id：助手的机器人 @ 人时不用换成 user_id。"""
+    return open_id
+
+
+async def main_open_id(user_id: str = "", union_id: str = "") -> str:
+    return user_id or union_id
 
 
 async def update_message(message_id: str, content: dict, app=None) -> None:
@@ -138,8 +165,9 @@ async def chat_members(chat_id: str) -> list[dict]:
     return [{"member_id": r["open_id"], "name": r["name"]} for r in rows]
 
 
-async def create_chat(name: str, user_ids: list[str], description: str = "", uuid: str = "") -> dict:
-    """建群：Collie 当群主，左栏多一个群。"""
+async def create_chat(name: str, user_ids: list[str], description: str = "", uuid: str = "",
+                      bot_ids: list[str] | None = None) -> dict:
+    """建群：Collie 当群主，左栏多一个群。演示里岗位助手的机器人在哪个群都能说话，bot_ids 不用管。"""
     from .seed import PEOPLE
 
     chat_id = f"oc_sim_{uuid_mod.uuid4().hex[:12]}"
@@ -251,7 +279,8 @@ async def _unsupported(*_a, **_k):
 
 REPLACED = {
     "bot_info": bot_info, "post_message": post_message, "reply_message": reply_message,
-    "update_message": update_message, "chat_info": chat_info, "chat_members": chat_members,
+    "update_message": update_message, "user_id_of": user_id_of, "main_open_id": main_open_id,
+    "chat_info": chat_info, "chat_members": chat_members,
     "download_resource": download_resource, "create_chat": create_chat, "rename_chat": rename_chat,
     "add_chat_members": add_chat_members,
     "minute_info": minute_info, "minute_artifacts": minute_artifacts, "minute_transcript": minute_transcript,
@@ -287,8 +316,13 @@ async def post_app_message(chat_id: str, sender: str, text: str) -> str:
 
 async def post_user_message(chat_id: str, sender: str, text: str, parent_id: str = "") -> str:
     """把网页上发的话存下来，并按飞书事件的格式交给 events.on_message。"""
+    from .. import agents
+
     names = {r["name"]: r["open_id"] for r in
              await db.fetchall("SELECT open_id, name FROM sim_members WHERE chat_id=?", (chat_id,))}
+    for v in feishu.OWN_APPS.values():  # @质量助手：@ 的是它自己的机器人（飞书事件里 mentions 带机器人名字）
+        if (a := agents.get(v.key)) and a["enabled"]:
+            names[a["name"]] = agent_bot(v.key)
     names[get_settings().bot_name] = BOT_OPEN_ID
     mentions: list[dict] = []
     wire = text

@@ -141,6 +141,22 @@ SCRIPTS = [
         ("ou_sim_zhao", "@Collie 送料机异响那张单截止改到后天下午五点，轴承要等厂家寄过来"),
         ("ou_sim_zhang", "@Collie 送料机延期我同意，轴承到了马上换"),
     ]},
+    # 岗位助手两段（演示里五个助手各用自己的机器人发言、各有头像）。
+    # 开裂牵涉质量、模具和来料：确认建单后高优先级的单自动会商，质量助手主责，设备助手看模具，物料助手拿
+    # 「低于安全库存的物料」监控的数说隔离以后左门内板还能撑多久，Collie 汇总成会商卡片，群主张建国拍板
+    {"title": "冲压：开裂会商（岗位助手）", "chat_id": STAMPING, "lines": [
+        ("ou_sim_liu", "左门内板 R 角又开裂了，连着 12 件，这次用的是新供应商的 B2401 批次来料"),
+        ("ou_sim_zhang", "B 线先停，加急处理。@李明 你看下拉延模，上周刚保养过，间隙按理不该变。在制品 2160 件全部隔离"),
+        ("ou_sim_wang", "我去抽 B2401 的料测延伸率，半小时出结果"),
+        ("ou_sim_zhang", "@Collie 开裂这张单的会商，就按第 1 个做法定"),
+    ]},
+    # 物料助手：启动时它已经在总装群发过「低于安全库存的物料」预警；线边缺料的单归它跟（卡片由它发），
+    # 群里 @物料助手 问库存，它查模拟 MES 回答还能撑几天、影响哪些订单
+    {"title": "总装：物料助手报库存风险", "chat_id": ASSEMBLY, "lines": [
+        ("ou_sim_zhou", "左后视镜线边只剩两箱了，供应商说下午那批要晚到，S5 下午可能要停线"),
+        ("ou_sim_chen", "@物料助手 左后视镜和左门内板现在的库存还能撑几天？会影响哪些订单"),
+        ("ou_sim_chen", "@孙浩 左后视镜你跟一下，今天下班前要有准确的到货时间"),
+    ]},
     {"title": "总装：问业务数据", "chat_id": ASSEMBLY, "lines": [
         ("ou_sim_chen", "@Collie 这周哪些订单有交付风险"),
         ("ou_sim_chen", "@Collie 左门内板库存还够几天"),
@@ -290,6 +306,7 @@ def prepare_files() -> None:
 CREATE TABLE orders (order_no TEXT, customer TEXT, model TEXT, qty INTEGER, done_qty INTEGER, due_date TEXT, status TEXT);
 CREATE TABLE inventory (part TEXT, part_name TEXT, on_hand INTEGER, safety_stock INTEGER, daily_use INTEGER, unit TEXT);
 CREATE TABLE production (day TEXT, line TEXT, model TEXT, planned INTEGER, actual INTEGER);
+CREATE TABLE bom (model TEXT, part TEXT, part_name TEXT, qty_per INTEGER);
 """)
         conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?,?,?)", [
             ("SO-24117", "华东经销商", "A3 轿车", 600, 560, d(2), "在产"),
@@ -304,6 +321,11 @@ CREATE TABLE production (day TEXT, line TEXT, model TEXT, planned INTEGER, actua
             ("P-RDO-02", "右门外板", 2600, 1200, 400, "件"),
             ("P-M10", "M10 螺栓", 18000, 10000, 3000, "个"),
             ("P-LRM-01", "左后视镜", 240, 300, 150, "件"),
+        ])
+        conn.executemany("INSERT INTO bom VALUES (?,?,?,?)", [  # 哪个车型用哪些件：物料助手据此说缺料影响哪些订单
+            ("A3 轿车", "P-LDI-01", "左门内板", 1), ("A3 轿车", "P-RDO-02", "右门外板", 1),
+            ("A3 轿车", "P-LRM-01", "左后视镜", 1), ("A3 轿车", "P-M10", "M10 螺栓", 24),
+            ("S5 SUV", "P-LRM-01", "左后视镜", 1), ("S5 SUV", "P-M10", "M10 螺栓", 30),
         ])
         conn.executemany("INSERT INTO production VALUES (?,?,?,?,?)", [
             (d(-i), line, model, 420, 420 - (i * 13 % 90)) for i in range(1, 8)
@@ -320,6 +342,7 @@ CREATE TABLE production (day TEXT, line TEXT, model TEXT, planned INTEGER, actua
                 "inventory": "库存：part 物料号, part_name 物料名称, on_hand 现有库存, safety_stock 安全库存, "
                              "daily_use 每天用量, unit 单位",
                 "production": "每日产量：day 日期(YYYY-MM-DD), line 产线, model 车型, planned 计划产量, actual 实际产量",
+                "bom": "物料清单：model 车型, part 物料号, part_name 物料名称, qty_per 每台用量",
             }}],
         "watches": [{
             "name": "本周交付风险", "source": "mes", "chat": ASSEMBLY, "every_minutes": 240,

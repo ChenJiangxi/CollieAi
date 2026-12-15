@@ -210,6 +210,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const nameOf = (id) => state.boot.names[id] || "某同事";
+const agentOf = (id) => (state.boot.agents || []).find((a) => a.open_id === id);  // 岗位助手自己的机器人
+const atAgents = () => (state.boot.agents || []).filter((a) => a.at).map((a) => a.name);
 const colorOf = (id) => { let h = 0; for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; };
 
 function md(src) {
@@ -223,7 +225,7 @@ function md(src) {
 
 function userText(text) {
   let h = esc(text);
-  const names = [...currentChat().members.map((m) => m.name), state.boot.bot.name].sort((a, b) => b.length - a.length);
+  const names = [...currentChat().members.map((m) => m.name), state.boot.bot.name, ...atAgents()].sort((a, b) => b.length - a.length);
   for (const n of names) h = h.split("@" + esc(n)).join(`<span class="at">@${esc(n)}</span>`);
   return h;
 }
@@ -323,12 +325,14 @@ async function clickCard(messageId, value, btn) {
 function renderMessage(m) {
   const row = document.createElement("div");
   row.className = "msg"; row.id = "m-" + m.message_id;
-  const isBot = m.sender === state.boot.bot.open_id;
+  const agent = agentOf(m.sender);
+  const isBot = m.sender === state.boot.bot.open_id || !!agent;  // Collie 和岗位助手：文字按卡片 Markdown 渲染
   const isApp = (state.boot.apps || []).includes(m.sender);  // 其他机器人，比如设备监控平台
   const name = nameOf(m.sender);
   const member = currentChat().members.find((x) => x.open_id === m.sender);
-  const title = isApp ? "机器人" : member?.title;
-  row.innerHTML = `<div class="avatar ${isBot || isApp ? "bot" : ""}" style="${isBot ? "" : "background:" + colorOf(m.sender)}">${esc(name.slice(0, 1))}</div>
+  const title = agent ? "岗位助手" : isApp ? "机器人" : member?.title;
+  const bg = agent ? agent.color : m.sender === state.boot.bot.open_id ? "" : colorOf(m.sender);
+  row.innerHTML = `<div class="avatar ${isBot || isApp ? "bot" : ""}" style="${bg ? "background:" + bg : ""}">${esc(name.slice(0, 1))}</div>
     <div class="body"><div class="who"><span class="n">${esc(name)}</span>${title ? `<span>${esc(title)}</span>` : ""}<span>${esc(m.time)}</span></div></div>`;
   const body = row.querySelector(".body");
   if (m.quote) {
@@ -432,7 +436,7 @@ function openChat(chatId, sender) {
   const sel = $("#as");
   sel.innerHTML = c.members.map((m) => `<option value="${m.open_id}">${esc(m.name)}${m.title ? " · " + esc(m.title) : ""}</option>`).join("");
   if (sender) sel.value = sender;
-  $("#chips").innerHTML = [state.boot.bot.name, ...c.members.map((m) => m.name)]
+  $("#chips").innerHTML = [state.boot.bot.name, ...atAgents(), ...c.members.map((m) => m.name)]
     .map((n) => `<button class="chip" data-at="${esc(n)}">@${esc(n)}</button>`).join(" ");
   drawChats(); drawAll(); drawScripts(); loadTickets(); poll();
 }
