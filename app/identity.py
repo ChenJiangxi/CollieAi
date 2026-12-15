@@ -22,7 +22,7 @@ import logging
 import re
 import secrets
 
-from . import bg, channels, db
+from . import bg, channels, cluster, db
 from . import timeutil as tu
 from .config import get_settings
 
@@ -43,11 +43,16 @@ _ids: dict[int, list[str]] = {}    # 人 -> 账号（先登记的在前）
 # ---------- 查（同步，读内存） ----------
 
 async def load() -> None:
-    """启动时把账号和人的对应读进内存。"""
+    """启动时把账号和人的对应读进内存；拆成多进程时别的进程登记、合并、拆开以后也调（cluster.changed）。
+    先读完再一次换掉，换的中间没有 await：读的过程中别的协程查到的还是旧的，不会查到一半是空的。"""
+    rows = await db.fetchall("SELECT user_id, person_id FROM identities ORDER BY person_id, created_at, user_id")
     _person.clear()
     _ids.clear()
-    for r in await db.fetchall("SELECT user_id, person_id FROM identities ORDER BY person_id, created_at, user_id"):
+    for r in rows:
         _put(r["user_id"], r["person_id"])
+
+
+cluster.on_change("identity", load)
 
 
 def _put(uid: str, pid: int) -> None:
@@ -188,6 +193,7 @@ async def observe(uid: str, name: str = "", mobile: str = "", email: str = "") -
         if await db.insert_ignore("INSERT OR IGNORE INTO identities(user_id, person_id, platform, name, created_at) "
                                   "VALUES(?,?,?,?,?)", (uid, pid, channels.platform_of(uid), name, now)):
             _put(uid, pid)
+            await cluster.changed("identity")
         else:  # 同时有别的协程先登记了
             await db.execute("DELETE FROM persons WHERE id=?", (pid,))
         row = await db.fetchone("SELECT * FROM identities WHERE user_id=?", (uid,))
@@ -288,6 +294,7 @@ async def _merge(keep: int, drop: int, how: str, actor: str = "") -> bool:
     await db.execute("DELETE FROM persons WHERE id=?", (drop,))
     for r in moved:
         _put(r["user_id"], keep)
+    await cluster.changed("identity")
     log.info("统一身份：%s 并到人 %s（%s%s）", "、".join(r["user_id"] for r in moved), keep, HOW.get(how, how),
              f"，{actor} 操作" if actor else "")
     return True
@@ -326,6 +333,7 @@ async def split(uid: str, actor: str) -> bool:
     await db.execute("UPDATE identities SET person_id=?, linked_by='split', linked_actor=?, linked_at=? WHERE user_id=?",
                      (pid, actor, now, uid))
     _put(uid, pid)
+    await cluster.changed("identity")
     log.info("统一身份：%s 拆出来单独算一个人（%s 操作）", uid, actor)
     return True
 

@@ -24,8 +24,8 @@ import json
 import logging
 import re
 
-from . import (agents, bg, cards, channels, db, decisions, delegations, entities, identity, knowledge, learning, llm,
-               people, prompts, usage, warroom)
+from . import (agents, cards, channels, cluster, db, decisions, delegations, entities, identity, jobs, knowledge, learning,
+               llm, people, prompts, usage, warroom)
 from . import timeutil as tu
 from .config import get_settings
 from .expertise import norm
@@ -39,8 +39,6 @@ MAX_OPTIONS = 3
 TEXT_LEN = 80
 STALE = 10 * 60    # 「各助手在写」超过这么久还没出来（进程重启过），允许重新会商
 CONCLUSION_LEN = 200
-
-_busy: set[int] = set()  # 正在发起或进行会商的单：同一张单同时只跑一轮
 
 
 def _ranked(t: dict) -> list[tuple[int, dict]]:
@@ -170,27 +168,21 @@ async def start(t: dict, keys: list[str], actor: str, trigger: str, focus: str =
     from . import tickets
 
     tid = t["id"]
-    if tid in _busy:
-        return False, "这张单正在会商，意见出来会发在工单卡片下面", 0
-    _busy.add(tid)  # 先占上再查库：同时来的另一次（确认建单和升级同时触发）在这里就挡住
-    try:
+    # 查库到建好会商记录之间锁住这张单：同时来的另一次（确认建单和升级同时触发，或者另一个进程）等这边建好，
+    # 再查就看到「正在会商」。建好以后靠记录的 status='running' 挡（跑完、失败会改掉，进程重启过的 STALE 后放开）
+    async with cluster.hold(f"consult:{tid}", ttl=30):
         if trigger == "auto" and await db.fetchone("SELECT 1 FROM consults WHERE ticket_id=? LIMIT 1", (tid,)):
-            _busy.discard(tid)
             return False, "这张单已经会商过", 0
         if await db.fetchone("SELECT 1 FROM consults WHERE ticket_id=? AND status='running' AND created_at>?",
                              (tid, tu.now() - STALE)):
-            _busy.discard(tid)
             return False, "这张单正在会商，意见出来会发在工单卡片下面", 0
         cid = await db.execute(
             "INSERT INTO consults(ticket_id, chat_id, lead, agents, trigger, requested_by, focus, created_at) "
             "VALUES(?,?,?,?,?,?,?,?)", (tid, t["chat_id"], keys[0], json.dumps(keys), trigger,
                                         "" if actor == "bot" else actor, focus[:200], tu.now()))
-        await tickets.log_event(tid, actor, "consult", {"consult": cid, "action": "start", "lead": keys[0], "agents": keys,
-                                                         "trigger": trigger, **({"focus": focus[:200]} if focus else {})})
-    except Exception:
-        _busy.discard(tid)
-        raise
-    bg.spawn(_run(cid), f"consult_{tid}")
+    await tickets.log_event(tid, actor, "consult", {"consult": cid, "action": "start", "lead": keys[0], "agents": keys,
+                                                     "trigger": trigger, **({"focus": focus[:200]} if focus else {})})
+    jobs.later("consult", cid, cid, name=f"consult_{tid}")
     names = [agents.name_of(k) for k in keys]
     return True, f"{names[0]}主责，{'、'.join(names[1:])}参加", cid
 
@@ -390,6 +382,8 @@ async def _run(cid: int) -> None:
     from . import patrol, tickets
 
     c = await get(cid)
+    if c and c["status"] != "running":  # 已经跑完（任务队列里被中断后又重做的那一次）
+        return
     try:
         t = await tickets.get(c["ticket_id"]) if c else None
         if not c or not t:
@@ -445,9 +439,6 @@ async def _run(cid: int) -> None:
     except Exception:
         log.exception("会商 %s 出错", cid)
         await db.execute("UPDATE consults SET status='failed' WHERE id=? AND status='running'", (cid,))
-    finally:
-        if c:
-            _busy.discard(c["ticket_id"])
 
 
 async def card_for(c: dict, t: dict) -> dict:

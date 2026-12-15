@@ -204,7 +204,48 @@ def _check_pg(r: Report) -> None:
             r.add(FAIL, "数据表", f"读不了：{e.__class__.__name__}: {str(e)[:120]}", "核对 DATABASE_URL 里的用户对这个库有没有读写权限")
         _check_fulltext(r)
         _check_approval_roles(r)
+        _check_procs(r)
     _check_backup(r)
+
+
+def _check_procs(r: Report) -> None:
+    """PostgreSQL 上在跑的进程（可能拆成了几个）：谁当着 worker 主、各平台的连接在哪个进程上、任务队列排着几件。"""
+    try:
+        con = db.readonly()
+        try:
+            now = time.time()
+            procs = con.execute("SELECT role, COUNT(*) FROM procs WHERE seen_at>%s GROUP BY role ORDER BY role",
+                                (now - 60,)).fetchall()
+            leases = dict(con.execute("SELECT name, owner FROM leases WHERE expires_at>%s "
+                                      "AND (name='worker' OR name LIKE 'conn:%%')", (now,)).fetchall())
+            jobs = dict(con.execute("SELECT state, COUNT(*) FROM jobs GROUP BY state").fetchall())
+            oldest = con.execute("SELECT MIN(run_at) FROM jobs WHERE state='wait'").fetchone()[0]
+        finally:
+            con.close()
+    except db.errors():
+        return  # 旧库还没有这几张表：启动一次服务就有了
+    if not procs:
+        r.add(WARN, "进程", "没有进程在报到：服务没在跑（或者刚停）", "启动服务（python -m app.main，拆进程的按 SETUP「多进程」起）")
+        return
+    def where(owner: str) -> str:  # 主机名:进程号
+        return ":".join(owner.split(":")[:2])
+
+    names = {"feishu": "飞书", "dingtalk": "钉钉", "wecom": "企业微信"}
+    conns = "；".join(f"{names.get(k[5:], k[5:])}连接在 {where(v)}" for k, v in sorted(leases.items()) if k.startswith("conn:"))
+    r.add(OK, "进程", "、".join(f"{role} {n} 个" for role, n in procs) + (f"；{conns}" if conns else ""))
+    if "worker" in leases:
+        r.add(OK, "定时轮询", f"worker 主在 {where(leases['worker'])}")
+    else:
+        r.add(WARN, "定时轮询", "没有进程当 worker 主：到期提醒、日报、备份都没在跑",
+              "起一个 python -m app.main --role worker 的进程（或者不写 --role，一个进程全做）")
+    waiting, running = int(jobs.get("wait") or 0), int(jobs.get("run") or 0)
+    late = now - float(oldest) if oldest else 0
+    text = f"排着 {waiting} 件、正在做 {running} 件（群聊识别、整理经验等）"
+    if late > 600:
+        r.add(WARN, "任务队列", f"{text}，最早一件到点 {int(late // 60)} 分钟了还没人做",
+              "worker 进程没在跑，或者模型慢、忙不过来：看 worker 的日志，必要时多起一个 worker 或调大 JOB_CONCURRENCY")
+    else:
+        r.add(OK, "任务队列", text)
 
 
 def _check_fulltext(r: Report) -> None:

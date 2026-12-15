@@ -69,7 +69,7 @@ docker compose up -d --build
 
 启动时会先校验配置，写错的项一次列全再退出；数据库每天 03:30 在线备份到 `data/backup/`（只留最新一份），镜像自带健康检查。每条日志带请求号和工单号，`docker stop` 时等手上的事做完再退出；模型服务、平台接口连着出错或收消息的连接断开超过 10 分钟，Collie 私信全局管理员。恢复步骤、日志和故障提醒见 [`docs/SETUP.md`](docs/SETUP.md#运维启动校验每天备份健康检查日志退出故障提醒)。
 
-数据默认存在 SQLite（`data/collie.db`），不用另装数据库；规模大了可以设 `DATABASE_URL=postgresql://…` 改用 PostgreSQL，已有数据用 `python -m app.migrate` 整库搬过去并核对行数，见 [`docs/SETUP.md`](docs/SETUP.md#数据库sqlite-或-postgresql)。
+数据默认存在 SQLite（`data/collie.db`），不用另装数据库；规模大了可以设 `DATABASE_URL=postgresql://…` 改用 PostgreSQL，已有数据用 `python -m app.migrate` 整库搬过去并核对行数，见 [`docs/SETUP.md`](docs/SETUP.md#数据库sqlite-或-postgresql)。用 PostgreSQL 后还可以拆成看板、收消息的连接、定时任务几类进程分开跑（`docker-compose.cluster.yml`），识别、整理经验这类模型活排进库里的任务队列，见 [`docs/SETUP.md`](docs/SETUP.md#多进程postgresql)。
 
 飞书开放平台权限清单、长连接事件/回调配置、配置与密钥、体检命令、`@Collie` 完整指令、设备告警 Webhook 接口与代码模块说明见 [`docs/SETUP.md`](docs/SETUP.md)；钉钉、企业微信怎么建应用、要开哪些权限、能做和不能做的，见其中的「钉钉」「企业微信」两节。
 

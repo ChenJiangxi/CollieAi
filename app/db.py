@@ -576,6 +576,58 @@ CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- 多进程（cluster.py，只在 PostgreSQL 上写）：在跑的进程，每 15 秒报一次到；holds 是它拿着的租约（JSON 列表）
+CREATE TABLE IF NOT EXISTS procs (
+  name TEXT PRIMARY KEY,
+  role TEXT NOT NULL,
+  host TEXT DEFAULT '',
+  pid INTEGER DEFAULT 0,
+  holds TEXT DEFAULT '[]',
+  started_at REAL NOT NULL,
+  seen_at REAL NOT NULL
+);
+
+-- 租约（cluster.py，只在 PostgreSQL 上写）：同一时刻只该有一个进程做的事（worker 主、各平台收消息的连接），
+-- 以及跨进程的锁（告警按群、会商按单、多维表、拉人按群）。到 expires_at 没续上就算放掉了
+CREATE TABLE IF NOT EXISTS leases (
+  name TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,
+  expires_at REAL NOT NULL,
+  since REAL NOT NULL
+);
+
+-- 任务队列（jobs.py，只在 PostgreSQL 上用；SQLite 单进程时在本进程直接跑）：识别、整理经验这类要调模型的活。
+-- 同一 (kind, key) 只有一行：state wait 等着、run 正在跑（owner 是哪个进程）。群聊识别按群防抖：first_at 是第一次排上的
+-- 时刻；跑的时候又排进来的记 again 和 next_*，跑完按它重新等。fails 是连着失败几次（定重试间隔）
+CREATE TABLE IF NOT EXISTS jobs (
+  kind TEXT NOT NULL,
+  key TEXT NOT NULL,
+  payload TEXT DEFAULT '{}',
+  state TEXT NOT NULL DEFAULT 'wait',
+  run_at REAL NOT NULL,
+  first_at REAL NOT NULL,
+  again INTEGER DEFAULT 0,
+  next_run_at REAL DEFAULT 0,
+  next_first_at REAL DEFAULT 0,
+  owner TEXT DEFAULT '',
+  started_at REAL DEFAULT 0,
+  fails INTEGER DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (kind, key)
+);
+CREATE INDEX IF NOT EXISTS jobs_due ON jobs(state, run_at);
+
+-- 企业微信长连接同时只能有一条，发消息也走这条：拆成多进程后，没拿着连接的进程（worker 的提醒、web 的看板操作）
+-- 要发的先放这里，由拿着连接的进程发出去（channels/wecom.py）
+CREATE TABLE IF NOT EXISTS outbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  platform TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  body TEXT NOT NULL,
+  reply_to TEXT DEFAULT '',
+  created_at REAL NOT NULL
+);
 """
 
 
@@ -1068,11 +1120,21 @@ async def kv_set(key: str, value: Any) -> None:
 
 
 async def once(key: str, mark: int) -> bool:
-    """每天（每周）只做一次的事：kv 里记的还没到 mark（今天 0 点、本周一 0 点）就记上 mark 并返回 True。"""
-    if (await kv_get(key, 0) or 0) >= mark:
+    """每天（每周）只做一次的事：kv 里记的还没到 mark（今天 0 点、本周一 0 点）就记上 mark 并返回 True。
+    先插、插不进再按读到的旧值改（旧值变了就改不到）：几个进程同时做（换 worker 主的那一会儿）也只有一个返回 True。"""
+    new = json.dumps(mark)
+    if await insert_ignore("INSERT OR IGNORE INTO kv(key, value) VALUES(?, ?)", (key, new)):
+        return True
+    row = await fetchone("SELECT value FROM kv WHERE key=?", (key,))
+    if not row:
         return False
-    await kv_set(key, mark)
-    return True
+    try:
+        old = json.loads(row["value"])
+    except ValueError:
+        old = 0
+    if isinstance(old, (int, float)) and old >= mark:
+        return False
+    return bool(await update("UPDATE kv SET value=? WHERE key=? AND value=?", (new, key, row["value"])))
 
 
 def json_dict(v) -> dict:

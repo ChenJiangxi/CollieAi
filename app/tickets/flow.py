@@ -2,8 +2,8 @@
 
 import logging
 
-from .. import (agents, bg, cards, channels, db, delegations, identity, knowledge, learning, links, people, roles,
-                signoff, warroom)
+from .. import (agents, bg, cards, channels, db, delegations, identity, jobs, knowledge, learning, links, people,
+                roles, signoff, warroom)
 from .. import timeutil as tu
 from .core import (RACE, SYSTEM_ACTORS, say, actor_name, at_collaborators, collaborators_of, get, log_event, person,
                    post_card, refresh)
@@ -174,7 +174,7 @@ async def _close(t: dict, actor: str) -> tuple[bool, str]:
     await _after_end(t, "工单已结案")
     await refresh(t, "正在把处理过程整理进经验库……")
     bg.spawn(links.announce_closed(t), f"links_closed_{t['id']}")
-    bg.spawn(_archive(t["id"]), f"archive_{t['id']}")  # 整理经验要调模型，不挡着按钮回应
+    jobs.later("archive", t["id"], t["id"], name=f"archive_{t['id']}")  # 整理经验要调模型，不挡着按钮回应
     return True, "已结案"
 
 
@@ -188,18 +188,26 @@ async def _after_end(t: dict, why: str) -> None:
     bg.spawn(minutes.calendar_follow(t["id"]), f"calendar_{t['id']}")
 
 
+def _archived(e: dict) -> str:
+    who = agents.name_of(e.get("agent") or "")  # 知识署名：跟这张单的助手整理的
+    return (f"{who + '已把' if who else ''}处理过程{'整理' if who else '已存'}进经验库 E-{e['id']}，"
+            f"用时 {tu.duration(e.get('duration_seconds'))}")
+
+
 async def _archive(tid: int) -> None:
     t = await get(tid)
     if not t:
+        return
+    done = await db.fetchone("SELECT * FROM experiences WHERE ticket_id=? ORDER BY id LIMIT 1", (tid,))
+    if done:  # 已经整理过（任务队列里做到一半被中断、又重做的那一次）：只把卡片补上，不再存一条
+        await refresh(t, _archived(done))
         return
     footer = "经验整理失败，处理结果仍保留在工单里"
     e = None
     try:
         e = await knowledge.archive(t)
         if e:
-            who = agents.name_of(e.get("agent") or "")  # 知识署名：跟这张单的助手整理的
-            footer = (f"{who + '已把' if who else ''}处理过程{'整理' if who else '已存'}进经验库 E-{e['id']}，"
-                      f"用时 {tu.duration(e.get('duration_seconds'))}")
+            footer = _archived(e)
     except Exception:
         log.exception("#%s 存经验失败", tid)
     learning.after_archive(t, e)  # 采纳反馈、是否该起草标准做法

@@ -62,6 +62,8 @@ RESPOND_WINDOW = 23 * 3600   # 收到消息后 24 小时内能带它的 req_id �
 URL_WINDOW = 3300            # response_url 一小时内有效，提前 5 分钟不用
 MEDIA_WINDOW = 280           # 图片、文件的下载链接 5 分钟内有效
 KICKED_WAIT = 300            # 被同一个机器人的另一个长连接顶掉后，5 分钟后再连
+RELAY_POLL = 1               # 拆成多进程时：拿着长连接的进程多久看一次别的进程要发的（outbox）
+RELAY_TTL = 3600             # outbox 里放了多久还没发出去就不发了
 NAME_RETRY = 86400           # 查人名失败后一天内不再查
 MAX_BUTTONS = 6              # 按钮交互卡片最多 6 个按钮
 TOKEN_EXPIRED = {40001, 40014, 42001}
@@ -377,6 +379,9 @@ class WeComChannel(ApiChannel):
             batch.items.append(item)
             return
         if self.mode() == "ws":
+            if self._relayed():  # 长连接在别的进程上：放进 outbox，由那个进程发
+                await self._to_outbox(chat_id, item.body, reply_to)
+                return
             if reply_to:
                 req = self._reqs.get(reply_to)
                 if req and time.time() - req[1] < RESPOND_WINDOW:
@@ -394,6 +399,51 @@ class WeComChannel(ApiChannel):
         if not url:
             raise self._err(403, NO_PUSH, "aibot/response")
         await self._post_url(url, item.body)
+
+    # ---------- 拆成多进程：经拿着长连接的进程发 ----------
+
+    def _relayed(self) -> bool:
+        """这个进程没拿着企业微信长连接（PostgreSQL 上拆成多进程：worker 发提醒、web 的看板操作），要经拿着的进程发。"""
+        from .. import cluster
+
+        return cluster.shared() and not cluster.holds_conn("wecom")
+
+    async def _to_outbox(self, chat_id: str, body: dict, reply_to: str) -> None:
+        from .. import db
+
+        await db.execute("INSERT INTO outbox(platform, chat_id, body, reply_to, created_at) VALUES(?,?,?,?,?)",
+                         (self.platform, chat_id, json.dumps(body, ensure_ascii=False), reply_to, time.time()))
+
+    async def relay(self) -> None:
+        """拿着长连接的进程一直跑：别的进程放进 outbox 的消息，按放进去的先后经长连接发出去（每秒看一次）。
+        先发再删：连接断着时不取，发到一半断了的留着，连上再发；放了一小时还没发出去的丢掉（记日志）。
+        发失败（平台回了错误）只记日志、照样删掉：放的那边早已当成发出去了，不像直接发那样能当场改发文字。
+        回执超时也删掉（多半已经发出去了，免得重复）。只有拿着长连接租约的一个进程在跑，不会两个进程同时发同一条。"""
+        from .. import db
+
+        while True:
+            await asyncio.sleep(RELAY_POLL)
+            if self._ws is None or not self.conn["connected_at"]:
+                continue
+            try:
+                rows = await db.fetchall("SELECT id, chat_id, body, reply_to, created_at FROM outbox WHERE platform=? "
+                                         "ORDER BY id LIMIT 20", (self.platform,))
+                for r in rows:
+                    if time.time() - float(r["created_at"] or 0) <= RELAY_TTL:
+                        try:
+                            await self._deliver(r["chat_id"], _Item("", json.loads(r["body"])), r["reply_to"] or "")
+                        except ChannelError as e:
+                            if e.code == -1 and (self._ws is None or not self.conn["connected_at"]):
+                                break  # 连接断了：这条和后面的留着，连上再发
+                            log.warning("企业微信：别的进程要发到 %s 的一条没发出去：%s", r["chat_id"], e)
+                        except Exception:  # noqa: BLE001  内容坏了这类：记日志，删掉，别卡住后面的
+                            log.exception("企业微信：别的进程要发到 %s 的一条发送出错", r["chat_id"])
+                    else:
+                        log.warning("企业微信：别的进程要发到 %s 的一条放了一小时还没发出去（长连接一直没连上），丢掉",
+                                    r["chat_id"])
+                    await db.execute("DELETE FROM outbox WHERE id=?", (r["id"],))
+            except Exception:  # noqa: BLE001  库暂时连不上：下一秒再取
+                log.warning("企业微信：取别的进程要发的消息出错", exc_info=True)
 
     def _take_url(self, chat_id: str, prefer: str = "") -> str:
         """回调模式：这个会话里最近一个还没用过、没过期的 response_url（用一次就作废）。"""

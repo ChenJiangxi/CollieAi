@@ -15,7 +15,7 @@
 import logging
 import re
 
-from . import bg, cards, channels, db, feishu, llm, people, tickets, warroom
+from . import cards, channels, db, feishu, jobs, llm, people, tickets, warroom
 from . import timeutil as tu
 from .config import get_settings
 
@@ -66,7 +66,8 @@ async def handle(chat_id: str, message_id: str, text: str, sender: str = "") -> 
         return True
     for tok in tokens:
         if await _claim(tok, chat_id):
-            bg.spawn(process(chat_id, tok, message_id=message_id, requester=sender), f"minutes_{tok}")
+            jobs.later("minutes", f"{tok}_{chat_id}", chat_id, tok, message_id=message_id, requester=sender,
+                       name=f"minutes_{tok}")
     return bool(tokens)
 
 
@@ -126,7 +127,8 @@ async def on_generated(ev: dict) -> None:
     owner = info.get("owner_id") or ""
     for chat_id in chats:
         if await _claim(token, chat_id):
-            bg.spawn(process(chat_id, token, requester=owner, info=info, auto=True), f"minutes_{token}_{chat_id}")
+            jobs.later("minutes", f"{token}_{chat_id}", chat_id, token, requester=owner, info=info, auto=True,
+                       name=f"minutes_{token}_{chat_id}")
 
 
 def _clip(text: str, head: int = 5000, tail: int = 10000) -> str:

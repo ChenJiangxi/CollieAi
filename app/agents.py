@@ -19,7 +19,7 @@ import logging
 import os
 import re
 
-from . import channels, db, feishu
+from . import bg, channels, cluster, db, feishu
 from . import timeutil as tu
 from .expertise import norm, same
 
@@ -131,14 +131,34 @@ async def init() -> None:
 
 
 async def reload() -> None:
-    """重读助手列表，登记发言身份。"""
-    global _cache
-    _cache = [_parse(r) for r in await db.fetchall("SELECT * FROM agents ORDER BY sort, key")]
+    """重读助手列表，登记发言身份。看板改了助手后调；拆成多进程时告诉别的进程也重读（cluster.changed）。"""
+    await _reread()
+    await cluster.changed("agents")
+
+
+async def _reread() -> None:
+    global _cache, _down_elsewhere
+    rows = await db.fetchall("SELECT * FROM agents ORDER BY sort, key")
+    if cluster.shared() and not cluster.holds_conn("feishu"):  # 长连接在别的进程上：那边记下的「用不了」也算
+        got = await db.kv_get(DOWN_KEY, {})
+        _down_elsewhere = {str(k): str(v) for k, v in got.items()} if isinstance(got, dict) else {}
+    else:
+        _down_elsewhere = {}
+    _cache = [_parse(r) for r in rows]
     _register()
 
 
 _down: dict[str, str] = {}      # 自己的飞书应用暂时用不了的助手 -> 原因（长连接没连上、凭据不对），先用主机器人发
+_down_elsewhere: dict[str, str] = {}  # 拆成多进程时：收飞书消息的进程记下的（它的长连接断了），见 DOWN_KEY
+DOWN_KEY = "agents_ws_down"
 BOT_NAMES: dict[str, str] = {}  # 助手自己机器人在飞书里的名字 -> key（群里 @ 它时认出是谁）
+
+cluster.on_change("agents", _reread)
+
+
+def down_reason(key: str) -> str:
+    """这个助手自己的飞书应用现在用不了的原因（空串是能用）。"""
+    return _down.get(key) or _down_elsewhere.get(key, "")
 
 
 def _register() -> None:
@@ -148,7 +168,7 @@ def _register() -> None:
         if not a["enabled"]:
             continue
         app_id, secret = app_credentials(a)
-        ok = bool(app_id and secret) and a["key"] not in _down
+        ok = bool(app_id and secret) and not down_reason(a["key"])
         voices[a["key"]] = feishu.Voice(a["key"], a["name"], app_id if ok else "", secret if ok else "")
     feishu.VOICES.clear()
     feishu.VOICES.update(voices)
@@ -162,12 +182,33 @@ def app_down(key: str, why: str) -> None:
         log.warning("岗位助手 %s 自己的飞书应用暂时用不了（%s），先用主机器人发", name_of(key) or key, why)
     _down[key] = why
     _register()
+    _share_down()
 
 
 def app_up(key: str) -> None:
     if _down.pop(key, None) is not None:
         log.info("岗位助手 %s 自己的飞书应用恢复了", name_of(key) or key)
         _register()
+        _share_down()
+
+
+def _share_down() -> None:
+    """拆成多进程时：长连接断了、恢复了是收飞书消息的进程看到的，记进库，别的进程（worker 发提醒、web）也改用主机器人发。
+    长连接的回调线程里调的，写库放到后台。"""
+    if not (cluster.shared() and cluster.holds_conn("feishu")):
+        return
+
+    bg.spawn(publish_down(), "agents_down")
+
+
+async def publish_down() -> None:
+    """把这个进程（收飞书消息的）看到的「哪些助手自己的应用用不了」记进库：接手飞书长连接时调一次，盖掉上一个进程留下的。"""
+    global _down_elsewhere
+    if cluster.shared() and cluster.holds_conn("feishu"):
+        _down_elsewhere = {}  # 启动时（还没接手）读进来的是上一个进程留下的，以这个进程为准
+        _register()
+        await db.kv_set(DOWN_KEY, dict(_down))
+        await cluster.changed("agents")
 
 
 def own_apps() -> list[feishu.Voice]:

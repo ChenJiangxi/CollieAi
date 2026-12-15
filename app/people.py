@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 
-from . import channels, db, identity, roles
+from . import channels, cluster, db, identity, roles
 from . import timeutil as tu
 from .config import get_settings
 
@@ -14,7 +14,6 @@ log = logging.getLogger(__name__)
 
 MEMBER_TTL = 6 * 3600
 _locks: dict[str, asyncio.Lock] = {}
-_pull_locks: dict[str, asyncio.Lock] = {}  # 同一个群拉人要串行：飞书对同一个群的并发拉人会报 232019
 
 # 拉人进群失败的说明（错误码见官方文档「将用户或机器人拉入群聊」，没在真实飞书里逐个试过）
 PULL_ERRORS = {
@@ -168,8 +167,8 @@ async def in_chat(chat_id: str, open_id: str) -> bool | None:
 async def pull_in(chat_id: str, open_id: str) -> tuple[str, str]:
     """确保这个人在群里，不在就拉进来。返回（结果, 原因）：
     in 本来就在；pulled 拉进来了；pending 群开了入群审批，等群主同意；failed 拉不进来（原因写在第二项）。"""
-    lock = _pull_locks.setdefault(chat_id, asyncio.Lock())
-    async with lock:
+    # 同一个群拉人要串行：飞书对同一个群的并发拉人会报 232019（拆成多进程时是库里的锁）
+    async with cluster.hold(f"pull:{chat_id}", ttl=60):
         here = await in_chat(chat_id, open_id)
         if here is None:  # 查不了成员就看缓存：缓存里有就当他在，没有再试着拉
             here = bool(await db.fetchone("SELECT 1 FROM members WHERE chat_id=? AND open_id=? AND left_at=0",

@@ -1,6 +1,7 @@
 """HTTP 入口：健康检查，以及给设备、MES、巡检系统推告警用的接口（按群设置 auto_dispatch 直接派单或出待确认卡，见 alarms.py）。
 
-GET /healthz：飞书长连接在跑、数据库能读、提醒轮询最近 20 分钟内跑完过一轮，才回 200，否则 503 并写明哪项不对。
+GET /healthz：飞书长连接在跑、数据库能读、提醒轮询最近 10 分钟内跑完过一轮，才回 200，否则 503 并写明哪项不对。
+  拆成多进程（app/cluster.py）时每个进程只看自己做的那部分，返回里 role 是这个进程的分工，备着的写 standby。
   接了钉钉、企业微信的，返回里多一项 dingtalk / wecom（长连接的状态：已连上、正在连或出错原因；企业微信回调模式是
   最近一次收到回调的时间），它们不影响 200 / 503。
   Docker 的 HEALTHCHECK 用 python -m app.healthcheck 调它。
@@ -25,7 +26,6 @@ import hmac
 import json
 import logging
 import re
-import time
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -111,34 +111,56 @@ class Alarm(BaseModel):
     due_minutes: int | None = None
 
 
-WORKER_STALL = 20 * 60  # 提醒轮询多久没跑完一轮算卡住（一轮里会调模型写摘要，正常也可能要几分钟）
+WORKER_STALL = 10 * 60  # 提醒轮询多久没跑完一轮算卡住（备份和调模型的摘要、体检另走一条循环，提醒这条正常几秒就跑完）
 
 
-@app.get("/healthz")
 async def healthz() -> dict:
+    """这个进程做的事（cluster.ROLE）是不是都正常。拆成多进程时每个进程都有自己的 /healthz：web 看数据库；connector 看它
+    拿着的收消息连接（没拿到、备着的不算不健康）；worker 主看提醒轮询，备着的 worker 只报一下主那边多久前跑完一轮。"""
+    from . import channels, cluster
+
     problems = []
-    if not get_settings().sim_mode and not events.ws_alive():  # 演示模式不连飞书
-        problems.append("飞书长连接没在运行")
+    sim = get_settings().sim_mode
+    out: dict = {"ok": True, "role": cluster.ROLE}
+    if cluster.connects("feishu") and not sim:  # 演示模式不连飞书
+        if cluster.holds_conn("feishu"):
+            out["feishu_ws"] = events.ws_alive()
+            if not events.ws_alive():
+                problems.append("飞书长连接没在运行")
+        else:
+            out["feishu_ws"] = "standby"  # 飞书长连接在别的 connector 进程上，这个备着
     try:
         await asyncio.wait_for(db.fetchone("SELECT 1"), timeout=5)
     except Exception as e:  # noqa: BLE001  库没连上、被锁住、超时都算
         # 接口不登录就能访问：只说哪项不对，异常原文（可能带库文件路径）写日志
         logging.getLogger(__name__).warning("健康检查读数据库失败：%s %s", e.__class__.__name__, e)
         problems.append(f"数据库读不了（{e.__class__.__name__}，详情见日志）")
-    idle = time.monotonic() - worker.HEARTBEAT if worker.HEARTBEAT else None
-    if idle is not None and idle > WORKER_STALL:
-        problems.append(f"提醒轮询 {int(idle // 60)} 分钟没跑完一轮，可能卡住了")
+    if cluster.runs("worker"):
+        idle = await worker.last_beat() if not problems else None
+        out["worker"] = "leader" if cluster.holds("worker") else "standby"
+        out["worker_idle_seconds"] = int(idle) if idle is not None else None
+        if cluster.holds("worker") and idle is not None and idle > WORKER_STALL:
+            problems.append(f"提醒轮询 {int(idle // 60)} 分钟没跑完一轮，可能卡住了")
     if problems:
         raise HTTPException(503, "；".join(problems))
-    out = {"ok": True, "feishu_ws": events.ws_alive(), "worker_idle_seconds": int(idle) if idle is not None else None,
-           "time": tu.fmt_model(tu.now())}
+    out["time"] = tu.fmt_model(tu.now())
     if failing := ops.failing():  # 模型服务、平台接口连着出错的（只报，不算不健康；久了会私信管理员）
         out["failing"] = failing
-    from . import channels
     for ch in channels.enabled():  # 钉钉 Stream、企业微信长连接等：只报状态，不算不健康（断了自己重连，不该连飞书一起重启）
-        if ch.status():
-            out[ch.platform] = ch.status()
+        if ch.platform == "feishu":
+            continue
+        if ch.connected() is None:  # 企业微信回调模式：没有连接，回调打到 web 进程，在 web 进程里报最近一次收到的时间
+            if cluster.runs("web") and ch.status():
+                out[ch.platform] = ch.status()
+        elif cluster.connects(ch.platform):
+            out[ch.platform] = (ch.status() or "没在运行") if cluster.holds_conn(ch.platform) else "standby"
     return out
+
+
+app.add_api_route("/healthz", healthz, methods=["GET"])
+# connector、worker 进程只开 /healthz（Docker 的 HEALTHCHECK 用），不开看板和接口
+health_app = FastAPI(title="collieAi", docs_url=None, redoc_url=None)
+health_app.add_api_route("/healthz", healthz, methods=["GET"])
 
 
 @app.post("/api/alarm")

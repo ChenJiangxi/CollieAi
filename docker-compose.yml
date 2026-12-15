@@ -1,5 +1,6 @@
 # 私有化部署：docker compose up -d --build
 # 密钥不写进文件：从宿主机环境变量透传（比如 secret exec ... -- docker compose up -d --build）
+# 一个进程、SQLite。要 PostgreSQL 加拆成几个进程用 docker-compose.cluster.yml（见 docs/SETUP.md「多进程」），两个别同时起
 services:
   collie:
     build: .

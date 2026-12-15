@@ -27,6 +27,7 @@ INT_VARS = [
     ("HTTP_TIMEOUT", "http_timeout", 1, None), ("HTTP_RETRIES", "http_retries", 0, 5),
     ("SHUTDOWN_GRACE_SECONDS", "shutdown_grace_seconds", 0, None), ("ALERT_AFTER_MINUTES", "alert_after_minutes", 0, None),
     ("DB_POOL_SIZE", "db_pool_size", 2, None),
+    ("JOB_CONCURRENCY", "job_concurrency", 1, 64),
 ]
 # （环境变量, Settings 字段, 管什么）；写 off 表示不做
 TIME_VARS = [("DAILY_REPORT_TIME", "daily_report_time", "群日报"), ("WEEKLY_REPORT_TIME", "weekly_report_time", "周一周报"),
@@ -261,7 +262,21 @@ def check(sim: bool = False) -> tuple[list[str], list[str]]:
         err, warn = datasources_problem()
         errors += [err] if err else []
         warns += [warn] if warn else []
+        errors += cluster_problems(warns)
     return errors, warns
+
+
+def cluster_problems(warns: list[str]) -> list[str]:
+    """拆成多进程（--role）的写法：要 PostgreSQL；connector 选的平台要配了。"""
+    from . import channels, cluster
+
+    errors = cluster.problems()
+    if not errors and cluster.ROLE == "connector" and cluster.PLATFORMS:
+        on = {ch.platform for ch in channels.enabled() if ch.platform == "feishu" or ch.connected() is not None}
+        if not set(cluster.PLATFORMS) & on:
+            warns.append(f"--platforms {','.join(cluster.PLATFORMS)}：这几个平台都没配（或者企业微信用的是回调，回调由 web "
+                         "进程收），这个 connector 进程什么都不连")
+    return errors
 
 
 def report(errors: list[str], warns: list[str]) -> str:

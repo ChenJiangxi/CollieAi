@@ -1,0 +1,99 @@
+# 多进程部署（PostgreSQL + web、connector、worker 三类进程），见 docs/SETUP.md「多进程」：
+#   POSTGRES_PASSWORD=… FEISHU_APP_ID=… FEISHU_APP_SECRET=… docker compose -f docker-compose.cluster.yml up -d --build
+# 密钥不写进文件：从宿主机环境变量透传（比如 secret exec ... -- docker compose -f docker-compose.cluster.yml up -d --build）。
+# 一个进程、SQLite 的部署照旧用 docker-compose.yml，两个文件别同时起（会连两次飞书、跑两份提醒）。
+# 从单进程 SQLite 换过来：先停旧的，再按 SETUP「从 SQLite 迁到 PostgreSQL」迁数据。
+
+x-collie: &collie
+  build:
+    context: .
+    args:
+      PG_CLIENT: "1"  # 镜像里装 pg_dump：PostgreSQL 时每天的备份用它（worker 主做）
+  restart: unless-stopped
+  env_file: .env
+  depends_on:
+    postgres:
+      condition: service_healthy
+  environment: &env
+    HTTP_HOST: 0.0.0.0
+    # 密码只用字母和数字（写进地址里，带 @ : / 这些符号要先做 URL 编码）
+    DATABASE_URL: postgresql://collie:${POSTGRES_PASSWORD:?}@postgres:5432/collie
+    FEISHU_APP_ID: ${FEISHU_APP_ID:?}
+    FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:?}
+    LLM_API_KEY: ${LLM_API_KEY:-}
+    DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+    LLM_FALLBACK_API_KEY: ${LLM_FALLBACK_API_KEY:-}
+    VISION_API_KEY: ${VISION_API_KEY:-}
+    SESSION_SECRET: ${SESSION_SECRET:-}
+    ALARM_TOKEN: ${ALARM_TOKEN:-}
+    AGENT_PLAN_APP_ID: ${AGENT_PLAN_APP_ID:-}
+    AGENT_PLAN_APP_SECRET: ${AGENT_PLAN_APP_SECRET:-}
+    AGENT_QUALITY_APP_ID: ${AGENT_QUALITY_APP_ID:-}
+    AGENT_QUALITY_APP_SECRET: ${AGENT_QUALITY_APP_SECRET:-}
+    AGENT_EQUIPMENT_APP_ID: ${AGENT_EQUIPMENT_APP_ID:-}
+    AGENT_EQUIPMENT_APP_SECRET: ${AGENT_EQUIPMENT_APP_SECRET:-}
+    AGENT_MATERIAL_APP_ID: ${AGENT_MATERIAL_APP_ID:-}
+    AGENT_MATERIAL_APP_SECRET: ${AGENT_MATERIAL_APP_SECRET:-}
+    AGENT_SAFETY_APP_ID: ${AGENT_SAFETY_APP_ID:-}
+    AGENT_SAFETY_APP_SECRET: ${AGENT_SAFETY_APP_SECRET:-}
+    DINGTALK_CLIENT_ID: ${DINGTALK_CLIENT_ID:-}
+    DINGTALK_CLIENT_SECRET: ${DINGTALK_CLIENT_SECRET:-}
+    WECOM_BOT_SECRET: ${WECOM_BOT_SECRET:-}
+    WECOM_TOKEN: ${WECOM_TOKEN:-}
+    WECOM_ENCODING_AES_KEY: ${WECOM_ENCODING_AES_KEY:-}
+    WECOM_APP_SECRET: ${WECOM_APP_SECRET:-}
+    # 业务数据源 dsn_env 指定的连接串变量也要加在这里，比如 ERP_DSN: ${ERP_DSN:-}
+  volumes:
+    - ./data:/app/data
+  # docker stop 先发 SIGTERM：等手上的事做完（SHUTDOWN_GRACE_SECONDS，默认 20 秒，再加 3 秒收尾）再退出，这里要比它长
+  stop_grace_period: 30s
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+
+services:
+  postgres:
+    image: postgres:15
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: collie
+      POSTGRES_DB: collie
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      # 排序规则 C：中文名字排序和英文大小写的处理跟 SQLite 一致
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --lc-collate=C --lc-ctype=C"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U collie -d collie"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  # 看板、告警接口、企业微信回调。要开几个就前面放反向代理分发，别都映射同一个端口
+  web:
+    <<: *collie
+    command: ["python", "-m", "app.main", "--role", "web"]
+    ports:
+      - "127.0.0.1:8790:8790"
+
+  # 收消息的连接（配了的平台都连）。想每个平台一个进程：复制几份，各加 --platforms feishu / dingtalk / wecom。
+  # 同一个平台起了两份也只有一份连着，另一份备着，连着的那份没了过一分钟接手
+  connector:
+    <<: *collie
+    command: ["python", "-m", "app.main", "--role", "connector"]
+
+  # 定时轮询（几个 worker 里只有一个跑）和任务队列里的识别、整理经验（几个 worker 一起做）。
+  # 模型活多时可以 docker compose -f docker-compose.cluster.yml up -d --scale worker=2
+  worker:
+    <<: *collie
+    command: ["python", "-m", "app.main", "--role", "worker"]
+
+volumes:
+  pgdata:

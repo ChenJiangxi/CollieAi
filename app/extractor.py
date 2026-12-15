@@ -6,8 +6,8 @@ import logging
 import re
 import time
 
-from . import (approvals, bg, channels, db, decisions, links, llm, logsetup, people, prompts, roles, signoff, tickets,
-               usage)
+from . import (approvals, bg, channels, cluster, db, decisions, jobs, links, llm, logsetup, people, prompts, roles,
+               signoff, tickets, usage)
 from . import timeutil as tu
 from .cards import STATUS
 from .config import get_settings
@@ -40,13 +40,19 @@ def is_trivial(text: str | None) -> bool:
 
 CONTEXT_BEFORE = 30
 MAX_MEMBERS = 80
+VISION_STUCK = 300  # 看图（processed=2）超过这么久还没看完，算中途停了
 
 
 def schedule(chat_id: str) -> None:
-    """有新消息：重新计时。安静 EXTRACT_QUIET_SECONDS 秒后跑；第一条新消息起最多等 EXTRACT_MAX_WAIT_SECONDS 秒。"""
+    """有新消息：重新计时。安静 EXTRACT_QUIET_SECONDS 秒后跑；第一条新消息起最多等 EXTRACT_MAX_WAIT_SECONDS 秒。
+    PostgreSQL（可以拆多进程）时计时记在任务队列里（jobs.py），由 worker 进程识别；SQLite 时在本进程里计时、识别。"""
+    s = get_settings()
+    if jobs.queued():
+        bg.spawn(jobs.submit("extract", chat_id, (chat_id,), delay=s.extract_quiet_seconds,
+                             max_wait=s.extract_max_wait_seconds), f"queue_extract_{chat_id}")
+        return
     if _closing:
         return
-    s = get_settings()
     now = time.monotonic()
     st = _pending.get(chat_id)
     if st is None:
@@ -75,8 +81,32 @@ async def _run_after(chat_id: str, delay: float, st: dict) -> None:
                 raise
             except llm.LLMError as e:
                 log.error("群 %s 识别工单时模型出错：%s", chat_id, e)
+                if getattr(e, "retry", False):  # 模型服务临时出问题，消息已经放回去：过一会儿再试，连着失败就拉长间隔
+                    n = _failures[chat_id] = _failures.get(chat_id, 0) + 1
+                    bg.spawn(_retry_later(chat_id, min(60 * 2 ** (n - 1), 1800)), f"extract_retry_{chat_id}")
+            else:
+                _failures.pop(chat_id, None)
             finally:
                 _claimed.pop(chat_id, None)
+
+
+async def run_job(chat_id: str) -> None:
+    """任务队列（jobs.py）里的一批识别：同一个群同时只有一批（队列保证）。模型临时出问题时抛 jobs.Retry，
+    由队列按连着失败的次数定间隔再试（1、2、4……分钟，最长半小时）。"""
+    with logsetup.scope(req=logsetup.new_id("x")):
+        try:
+            await run(chat_id)
+        except asyncio.CancelledError:  # 退出时被中断：还没按识别结果办事的这批消息放回去（队列也把这件活放回去）
+            ids = _claimed.pop(chat_id, None)
+            if ids:
+                await db.execute(f"UPDATE messages SET processed=0 WHERE id IN ({','.join('?' * len(ids))})", ids)
+            raise
+        except llm.LLMError as e:
+            log.error("群 %s 识别工单时模型出错：%s", chat_id, e)
+            if getattr(e, "retry", False):
+                raise jobs.Retry(60, 1800) from e
+        finally:
+            _claimed.pop(chat_id, None)
 
 
 def stop_waiting() -> int:
@@ -84,6 +114,8 @@ def stop_waiting() -> int:
     返回取消了几个群。"""
     global _closing
     _closing = True
+    if jobs.queued():  # 计时在队列里，留给别的 worker（或下次启动）
+        return 0
     n = 0
     for st in list(_pending.values()):
         if st.get("task") is not None and not st["task"].done():
@@ -94,13 +126,31 @@ def stop_waiting() -> int:
 
 
 async def resume() -> None:
-    """启动时调：识别的等待计时只在内存里，重启前没来得及识别的群消息（一天内），给这些群各排一次；
-    看图做到一半就停了的（processed=2）按原文识别。"""
+    """启动时调：重启前没来得及识别的群消息（一天内），给这些群各排一次；看图做到一半就停了的（processed=2）按原文识别。
+    拆成多进程（PostgreSQL）时别的收消息进程可能正看着图：先只放回 VISION_STUCK 秒以前的，启动前那几分钟里的
+    过 VISION_STUCK 秒再看一遍（那时还没看完就是停了）。"""
     since = tu.now() - 86400
-    await db.execute("UPDATE messages SET processed=0 WHERE processed=2 AND created_at>?", (since,))
+    if cluster.shared():
+        started = tu.now()
+        await db.execute("UPDATE messages SET processed=0 WHERE processed=2 AND created_at>? AND created_at<?",
+                         (since, started - VISION_STUCK))
+        bg.spawn(_release_vision_later(since, started), "extract_retry_vision")  # 退出时直接取消，不用等
+    else:
+        await db.execute("UPDATE messages SET processed=0 WHERE processed=2 AND created_at>?", (since,))
+    await _schedule_pending(since)
+
+
+async def _schedule_pending(since: int) -> None:
     for r in await db.fetchall("SELECT DISTINCT chat_id FROM messages WHERE processed=0 AND mentions_bot=0 "
                                "AND chat_type!='p2p' AND created_at>?", (since,)):
         schedule(r["chat_id"])
+
+
+async def _release_vision_later(since: int, started: int) -> None:
+    await asyncio.sleep(VISION_STUCK)
+    if await db.update("UPDATE messages SET processed=0 WHERE processed=2 AND created_at>? AND created_at<?",
+                       (since, started)):
+        await _schedule_pending(since)
 
 
 async def _retry_later(chat_id: str, delay: int = 60) -> None:
@@ -253,14 +303,12 @@ async def run(chat_id: str) -> None:
     try:
         data = await llm.json_call(prompts.EXTRACT_SYSTEM, user, purpose="extract")
     except llm.LLMError as e:
-        if e.status not in llm.REQUEST_FAULTS:  # 模型服务临时出问题：这批消息放回去，过一会儿再试
+        if e.status not in llm.REQUEST_FAULTS:  # 模型服务临时出问题：这批消息放回去，由调用方过一会儿再试
             await db.execute(f"UPDATE messages SET processed=0 WHERE id IN ({','.join('?' * len(new))})",
                              [m["id"] for m in new])
-            # 连着失败就拉长间隔（1、2、4……分钟，最长半小时），模型服务长时间出问题时不再每分钟每个群试一次
-            n = _failures[chat_id] = _failures.get(chat_id, 0) + 1
-            bg.spawn(_retry_later(chat_id, min(60 * 2 ** (n - 1), 1800)), f"extract_retry_{chat_id}")
+            _claimed.pop(chat_id, None)
+            e.retry = True  # 连着失败就拉长间隔（1、2、4……分钟，最长半小时），模型服务长时间出问题时不再每分钟每个群试一次
         raise
-    _failures.pop(chat_id, None)
     # 从这里开始按识别结果办事：被中断也不再放回去重新识别（办了一半的再识别一遍会重复建单）
     _claimed.pop(chat_id, None)
     actions = data.get("actions") or []

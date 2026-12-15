@@ -12,7 +12,10 @@
 - 私信发到管理员常用的平台；发不出去换他在别的平台的账号；出问题的正是某个平台时先不走那个平台。都发不出去只记日志。
 - 飞书长连接断了进程会退出、由守护进程重启（main.py）：退出前 note_exit 记下，重启后一小时内断了 3 次以上私信一次；
   启动时连不上飞书（startup_failed）试着经钉钉私信一次，6 小时内不重复（守护进程会一直重启）。
-- 连着失败的计数在内存里，重启后重新计（第 39 项拆多进程时挪进数据库）。
+- 连着失败的计数在内存里，每个进程各记各的，重启后重新计。拆成多进程（PostgreSQL）时，同一类故障几个进程可能都看到：
+  谁先到点谁私信（kv 里 ops_alert:类别 记「上次私信的时刻|哪个进程」，按旧值改，改到的那个发；记录的进程已经不在报到了
+  也算没说过），别的进程记下「已经有人说了」，不再重复说；恢复了由先看到的那个进程说一句（删到记录的才说）。收消息的连接只由拿着它的进程看；
+  定时轮询由 worker 主看自己的，其他进程看库里 worker 主记的心跳（没有 worker 在跑也能发现）。
 """
 
 import asyncio
@@ -56,6 +59,7 @@ class Streak:
     count: int = 0
     reason: str = ""
     alerted: int = 0  # 上次私信的时刻，0 表示还没私信过
+    elsewhere: bool = False  # 拆成多进程时：别的进程已经私信过这一类，这个进程不重复说
 
 
 _streaks: dict[str, Streak] = {}
@@ -76,7 +80,7 @@ def failed(kind: str, reason: str = "", since: int | None = None) -> None:
 
 def ok(kind: str) -> None:
     st = _streaks.pop(kind, None)
-    if st and st.alerted:
+    if st and st.alerted:  # 这边说过、或者知道别的进程说过：「恢复了」由清掉记录的那个进程说（_clear_alert）
         _recovered.append((kind, st, tu.now()))
         log.info("%s恢复了（从 %s 起出错 %s 次）", LABELS.get(kind, kind), tu.fmt(st.first), st.count)
 
@@ -97,7 +101,7 @@ async def loop() -> None:
 
 
 async def check() -> None:
-    _watch()
+    await _watch()
     s = get_settings()
     if s.alert_after_minutes <= 0:
         _recovered.clear()
@@ -112,11 +116,21 @@ async def check() -> None:
         if st.alerted and now - st.alerted < REPEAT:
             continue
         again = bool(st.alerted)
+        first = await _first_to_alert(kind, now)
+        if _streaks.get(kind) is not st:  # 等库的工夫里好了：不说了（抢到了就把记录清掉）
+            if first:
+                await _clear_alert(kind)
+            continue
         st.alerted = now
+        st.elsewhere = not first
+        if not first:  # 别的进程刚说过：这边不重复（6 小时后再看要不要说「还没好」）
+            continue
         log.warning("%s从 %s 起连着出错 %s 次，私信全局管理员", LABELS.get(kind, kind), tu.fmt(st.first), st.count)
         await tell_admins(_down_text(kind, st, again), avoid=AVOID.get(kind, ""))
     while _recovered:
         kind, st, at = _recovered.pop(0)
+        if not await _clear_alert(kind):  # 记录已经被别的进程清了（它说过恢复了）：不再说
+            continue
         await tell_admins(f"【{s.bot_name} 运维】{LABELS.get(kind, kind)}恢复了（{tu.fmt(at)}），"
                           f"前后出错 {tu.duration(at - st.first)}。")
     while _notes:
@@ -135,13 +149,16 @@ def _down_text(kind: str, st: Streak, again: bool) -> str:
     return f"{head}{what}。{impact}。逐项检查可以在服务器上运行 python -m app.doctor。"
 
 
-def _watch() -> None:
+async def _watch() -> None:
     """收消息的连接、定时轮询现在好不好：每分钟记一次。"""
-    from . import channels, worker
+    from . import channels, cluster, worker
+    from .webhook import WORKER_STALL
 
     s = get_settings()
     if not s.sim_mode:  # 演示模式不连平台
         for ch in channels.enabled():
+            if not cluster.holds_conn(ch.platform):  # 连接在别的进程上（或这个进程备着）：由拿着它的进程看
+                continue
             up = ch.connected()
             if up is None:
                 continue
@@ -150,13 +167,61 @@ def _watch() -> None:
                 ok(kind)
             else:
                 failed(kind, ch.status() or "没连上")
-    if worker.HEARTBEAT:
-        from .webhook import WORKER_STALL
-        idle = time.monotonic() - worker.HEARTBEAT
-        if idle > WORKER_STALL:
-            failed("worker", f"{int(idle // 60)} 分钟没跑完一轮", since=tu.now() - int(idle))
+    if cluster.shared():
+        try:
+            idle = await worker.last_beat()
+        except Exception:  # noqa: BLE001  库连不上：这一分钟不判断
+            return
+        if idle is None:  # 库里还没有 worker 记过心跳：从这个进程启动算，久了说明根本没有 worker 进程在跑
+            idle = time.time() - cluster.STARTED
+            why = f"{int(idle // 60)} 分钟了还没有 worker 进程跑过一轮（检查 worker 进程有没有起来）"
         else:
-            ok("worker")
+            why = f"{int(idle // 60)} 分钟没跑完一轮"
+    elif worker.HEARTBEAT:
+        idle = time.monotonic() - worker.HEARTBEAT
+        why = f"{int(idle // 60)} 分钟没跑完一轮"
+    else:
+        return
+    if idle > WORKER_STALL:
+        failed("worker", why, since=tu.now() - int(idle))
+    else:
+        ok("worker")
+
+
+async def _first_to_alert(kind: str, now: int) -> bool:
+    """PostgreSQL 上（可能几个进程）：这一类故障 REPEAT 内没有还在跑的进程私信过，就记上「现在|这个进程」、返回 True
+    （按读到的旧值改，同时来的只有一个改得到）。记录是已经不在报到的进程留下的（说完就重启了，没机会说恢复、清记录）
+    也算没说过。SQLite（只有一个进程）直接返回 True。"""
+    from . import cluster, db
+
+    if not cluster.shared():
+        return True
+    key = f"ops_alert:{kind}"
+    mine = f"{now}|{cluster.NAME}"
+    if await db.insert_ignore("INSERT OR IGNORE INTO kv(key, value) VALUES(?, ?)", (key, mine)):
+        return True
+    row = await db.fetchone("SELECT value FROM kv WHERE key=?", (key,))
+    if not row:
+        return False
+    at, _, who = str(row["value"]).partition("|")
+    try:
+        last = int(at)
+    except ValueError:
+        last = 0
+    if now - last < REPEAT and who and await db.fetchone("SELECT 1 FROM procs WHERE name=? AND seen_at>?",
+                                                         (who, time.time() - cluster.ALIVE)):
+        return False
+    return bool(await db.update("UPDATE kv SET value=? WHERE key=? AND value=?", (mine, key, row["value"])))
+
+
+async def _clear_alert(kind: str) -> bool:
+    """看到恢复了：清掉私信记录（以后再出问题马上能说），清到了的才说「恢复了」——几个进程都看到恢复时只说一次。
+    SQLite 直接返回 True。"""
+    from . import cluster, db
+
+    if not cluster.shared():
+        return True
+    return bool(await db.update("DELETE FROM kv WHERE key=?", (f"ops_alert:{kind}",)))
 
 
 async def tell_admins(text: str, avoid: str = "") -> int:

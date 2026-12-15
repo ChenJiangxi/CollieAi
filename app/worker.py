@@ -2,6 +2,10 @@
 岗位助手的巡检和每天一句话小结（patrol.py）。
 提醒要 @ 的人在请假时改 @ 代理人（「@李明（代 孙浩）」，见 delegations.py）。
 
+分两条循环各跑各的：提醒、日报这些不调模型的一条；每天备份和交班摘要、组织体检、风险监控（要调模型，一轮可能要
+几分钟）的一条，岗位助手巡检要用当天监控的结果，跟在监控后面。以前串在一轮里，模型慢、备份大的时候到期提醒跟着晚。
+拆成多进程时只有当上 worker 主的进程跑（cluster.lead），每轮跑完把时刻记进库（kv worker_beat），别的进程据此看轮询卡没卡住。
+
 remind_state：0 还没提醒；1 发过到期前提醒；2 发过到期提醒；3 已找群负责人；4 已提醒提出人验收。
 改截止时间、退回重做会清零。
 """
@@ -10,8 +14,8 @@ import asyncio
 import logging
 import time
 
-from . import (approvals, backup, bg, cards, channels, datasources, db, delegations, digest, handover, logsetup, patrol,
-               people, report, review, tickets, usage)
+from . import (approvals, backup, cards, channels, cluster, datasources, db, delegations, digest, handover, jobs, logsetup,
+               patrol, people, report, review, tickets, usage)
 from . import timeutil as tu
 from .config import get_settings
 
@@ -19,57 +23,101 @@ log = logging.getLogger(__name__)
 
 INTERVAL = 30
 ACCEPT_REMIND_AFTER = 4 * 3600  # 处理完多久没人验收就提醒提出人
-HEARTBEAT = 0.0  # 最近一轮跑完的时刻（time.monotonic）；/healthz 用它判断轮询是不是卡住了，0 表示没在跑
+HEARTBEAT = 0.0  # 提醒这条循环最近一轮跑完的时刻（time.monotonic）；/healthz 用它判断轮询是不是卡住了，0 表示没在跑
+SLOW_BEAT = 0.0  # 调模型那条循环最近一轮跑完的时刻（只在 /healthz 里显示）
+BEAT_KEY = "worker_beat"  # 库里记的提醒循环最近一轮跑完的时刻（time.time()），拆成多进程时别的进程看
 
 
 async def loop() -> None:
+    """两条循环一起跑，直到被取消（退出时由 stop 等这一轮跑完再取消）。"""
     global HEARTBEAT
     HEARTBEAT = time.monotonic()
+    async with asyncio.TaskGroup() as tg:
+        tg.create_task(_every("quick"))
+        tg.create_task(_every("slow"))
+
+
+async def _every(group: str) -> None:
+    global HEARTBEAT, SLOW_BEAT
     while True:
         try:
-            await tick()
+            await run_steps(group)
         except Exception:
-            log.exception("提醒轮询出错")
-        HEARTBEAT = time.monotonic()
+            log.exception("定时轮询出错")
+        if group == "quick":
+            HEARTBEAT = time.monotonic()
+            if cluster.shared():
+                try:
+                    await db.kv_set(BEAT_KEY, time.time())
+                except Exception:  # noqa: BLE001  库暂时连不上：下一轮再记
+                    log.warning("记轮询心跳失败", exc_info=True)
+        else:
+            SLOW_BEAT = time.monotonic()
         await asyncio.sleep(INTERVAL)
 
 
-_tick_lock = asyncio.Lock()
+_locks = {"quick": asyncio.Lock(), "slow": asyncio.Lock()}
 
 
-async def stop(task: asyncio.Task, grace: float) -> None:
-    """退出时：这一轮正在跑就等它跑完（最多 grace 秒，免得提醒发到一半、状态记了一半），再停掉轮询。"""
-    try:
-        await asyncio.wait_for(_tick_lock.acquire(), grace)
-    except asyncio.TimeoutError:
-        log.warning("退出时这一轮定时轮询 %s 秒还没跑完，直接停掉", grace)
-    else:
-        task.cancel()  # 拿着锁取消：它要么在等下一轮，要么在等锁，不会再开始新的一轮
-        _tick_lock.release()
-    task.cancel()
+async def stop(task: asyncio.Task | None, grace: float) -> None:
+    """退出时：正在跑的这一轮等它跑完（最多 grace 秒，免得提醒发到一半、状态记了一半），再停掉轮询。"""
+    if task is None:
+        return
+    deadline = time.monotonic() + max(0.0, grace)
+    got = []
+    for name, lock in _locks.items():
+        try:
+            await asyncio.wait_for(lock.acquire(), max(0.0, deadline - time.monotonic()))
+            got.append(lock)
+        except asyncio.TimeoutError:
+            log.warning("退出时定时轮询（%s）%s 秒还没跑完这一轮，直接停掉", "提醒" if name == "quick" else "调模型的", grace)
+    task.cancel()  # 拿着锁取消：它要么在等下一轮，要么在等锁，不会再开始新的一轮
+    for lock in got:
+        lock.release()
     try:
         await task
     except (asyncio.CancelledError, Exception):  # noqa: BLE001  退出时不管它怎么结束的
         pass
 
 
-async def tick() -> None:
-    async with _tick_lock:  # 定时轮询和演示模式的「快进」可能同时触发，排队跑，免得重复提醒
+async def last_beat() -> float | None:
+    """提醒循环最近一轮跑完离现在几秒：这个进程在跑就看内存；拆成多进程时看库里 worker 主记的（没记过返回 None）。"""
+    if HEARTBEAT and cluster.holds("worker"):
+        return time.monotonic() - HEARTBEAT
+    if not cluster.shared():
+        return time.monotonic() - HEARTBEAT if HEARTBEAT else None
+    at = await db.kv_get(BEAT_KEY, 0)
+    return max(0.0, time.time() - float(at)) if isinstance(at, (int, float)) and at else None
+
+
+def _steps(group: str) -> tuple:
+    if group == "slow":
+        # 每天备份（库大时 pg_dump 要十几分钟，不能拖住提醒），要调模型的（交班摘要、组织体检、风险监控），
+        # 和岗位助手的巡检、每天小结（放在风险监控后面：当天监控查出的事能写进小结）
+        return backup.due, handover.due, digest.managers_due, datasources.run_watches, patrol.due
+    # 提醒、日报这些不调模型、几秒就跑完的
+    return (delegations.due,  # 代理到点开始、到期结束，放在提醒前面：提醒按最新的代理找人
+            reminders, approvals.remind_due, expire_drafts, recover_archives, digest.personal_due,
+            daily_reports, weekly_reports, review.due, cleanup)
+
+
+async def run_steps(group: str) -> None:
+    async with _locks[group]:  # 定时轮询和演示模式的「快进」可能同时触发，排队跑，免得重复提醒
         rid = logsetup.new_id("w")  # 每一轮一个请求号
         # 每一步单独接住异常：某个群的坏设置让一步一直出错，别的步骤（日报、私信、巡检、清理）照常跑
-        for step in (backup.due,  # 放最前面
-                     delegations.due,  # 代理到点开始、到期结束，放在提醒前面：提醒按最新的代理找人
-                     reminders, approvals.remind_due, expire_drafts, recover_archives, handover.due,
-                     digest.personal_due, daily_reports, weekly_reports,  # 日报、周报放在要逐个调模型的组织体检前面
-                     digest.managers_due, review.due, datasources.run_watches,
-                     patrol.due,  # 岗位助手的巡检和每天小结，放在风险监控后面：当天监控查出的事能写进小结
-                     cleanup):
+        for step in _steps(group):
             # 每一步重新进一次：前一步里记事件带上的工单号（log_event）不会串到后面几步的日志里
             with logsetup.scope(req=rid):
                 try:
                     await step()
                 except Exception:
                     log.exception("定时轮询的 %s.%s 出错", step.__module__.rsplit(".", 1)[-1], step.__name__)
+
+
+async def tick() -> None:
+    """两组都跑一轮（演示模式的「快进」用）。"""
+    await run_steps("quick")
+    await run_steps("slow")
 
 
 def _escalate_after(priority: str | None) -> int:
@@ -263,7 +311,7 @@ async def recover_archives() -> None:
         if await db.claim(f"archive_retry:{r['id']}"):
             with logsetup.scope(ticket=r["id"]):
                 log.info("#%s 结案后没整理进经验库（可能中途重启过），补整理", r["id"])
-                bg.spawn(tickets._archive(r["id"]), f"archive_{r['id']}")
+                jobs.later("archive", r["id"], r["id"], name=f"archive_{r['id']}")
 
 
 EXPIRED_REASON = "没人确认，自动收起"

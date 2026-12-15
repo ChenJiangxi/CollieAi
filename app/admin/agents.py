@@ -106,7 +106,7 @@ def _view(a: dict, counts: dict[str, int], recent: dict[str, list[dict]] | None 
         "equipment": d.get("equipment") or [], "parts": d.get("parts") or [],
         "app_id_env": a.get("app_id_env") or "", "app_secret_env": a.get("app_secret_env") or "",
         "app_state": state, "app_text": APP_STATES[state] if a["enabled"] else "已停用，它跟的单由 Collie 发言",
-        "app_down": agents._down.get(a["key"], ""),
+        "app_down": agents.down_reason(a["key"]),
         "open": counts.get(a["key"], 0),
         "modified": bool(default) and (a["name"] != default["name"] or (a.get("role") or "") != default["role"]
                                        or (a.get("persona") or "") != default["persona"]

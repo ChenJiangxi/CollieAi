@@ -10,7 +10,7 @@
 import json
 import logging
 
-from . import agents, bg, cards, channels, db, entities, fulltext, knowledge, llm, people
+from . import agents, cards, channels, db, entities, fulltext, jobs, knowledge, llm, people
 from . import timeutil as tu
 from .expertise import norm, same, variants
 
@@ -388,7 +388,7 @@ async def restore_standard(sid: int, actor: str) -> tuple[bool, str]:
 
 
 def after_archive(t: dict, e: dict | None) -> None:
-    """结案存经验之后的两件事，都在后台跑。"""
-    bg.spawn(record_uses(t), f"uses_{t['id']}")
+    """结案存经验之后的两件事，都要调模型，排进任务队列（SQLite 时本进程后台跑）。"""
+    jobs.later("uses", t["id"], t, name=f"uses_{t['id']}")
     if e:
-        bg.spawn(consider(e), f"standard_{e['id']}")
+        jobs.later("standard", e["id"], e, name=f"standard_{e['id']}")

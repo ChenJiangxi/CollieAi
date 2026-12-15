@@ -66,6 +66,7 @@ OAPI = "https://oapi.dingtalk.com"
 # 变量 msgTitle、staticMsgContent（markdown）、flowStatus（3 是完成）、sys_full_json_obj 里的 msgButtons（request 为真的按钮回传）
 DEFAULT_CARD_TEMPLATE = "382e4302-551d-4880-bf29-a30acfab2e71.schema"
 WEBHOOK_MARGIN = 60          # sessionWebhook 过期前 1 分钟就不用了
+WEBHOOK_KV = "ding_webhook:"  # 拆成多进程时 sessionWebhook 记进 kv（键后面接群号）
 MEMBERS_RETRY = 3600         # 读群成员失败后，一小时内不再试（每条 @ 消息都会触发读群）
 USER_NOT_FOUND = {60121}     # 通讯录里找不到这个人（离职、外部联系人）
 TOKEN_EXPIRED = {40014, 42001}
@@ -343,7 +344,13 @@ class DingTalkChannel(ApiChannel):
 
     async def _via_webhook(self, chat_id: str, text: str, at: list[str], names: dict[str, str]) -> str:
         """有人刚 @ 过 Collie：用那条消息带的 sessionWebhook 发，能真正 @ 到人。过期了或发失败返回空串。"""
+        from .. import cluster, db
         url, expires = self._webhooks.get(chat_id, ("", 0.0))
+        if (not url or expires < time.time() + WEBHOOK_MARGIN) and cluster.shared():
+            # 拆成多进程时消息是收消息的进程收的：它记进库的 sessionWebhook 别的进程（worker 发提醒）也能用
+            got = await db.kv_get(f"{WEBHOOK_KV}{chat_id}")
+            if isinstance(got, list) and len(got) == 2:
+                url, expires = str(got[0]), float(got[1] or 0)
         if not url or expires < time.time() + WEBHOOK_MARGIN:
             return ""
         key, param = self._message(text, names, ids=True)
@@ -361,6 +368,8 @@ class DingTalkChannel(ApiChannel):
         if r.status_code >= 400 or int(data.get("errcode") or 0):
             log.info("钉钉 sessionWebhook 发送失败：%s %s", r.status_code, str(data)[:200])
             self._webhooks.pop(chat_id, None)
+            if cluster.shared():
+                await db.execute("DELETE FROM kv WHERE key=?", (f"{WEBHOOK_KV}{chat_id}",))
             return ""
         mid = self.wrap(f"wh{uuid.uuid4().hex}")  # webhook 不回消息号，自己编一个
         await self._record(mid, chat_id, "", "text")
@@ -602,7 +611,7 @@ class DingTalkChannel(ApiChannel):
 
     async def on_bot_message(self, d: dict) -> None:
         """Stream 推来的一条机器人消息（ChatbotMessage 的原始字段）。"""
-        from .. import db, events, identity, people
+        from .. import cluster, db, events, identity, people
         msg_id, cid = d.get("msgId") or "", d.get("conversationId") or ""
         if not msg_id or not cid:
             return
@@ -617,6 +626,8 @@ class DingTalkChannel(ApiChannel):
             return
         if d.get("sessionWebhook"):
             self._webhooks[chat_id] = (d["sessionWebhook"], int(d.get("sessionWebhookExpiredTime") or 0) / 1000)
+            if cluster.shared():
+                await db.kv_set(f"{WEBHOOK_KV}{chat_id}", list(self._webhooks[chat_id]))
         nick = d.get("senderNick") or ""
         if p2p:
             self._p2p[chat_id] = sender

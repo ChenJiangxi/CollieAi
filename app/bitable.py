@@ -15,7 +15,7 @@ import asyncio
 import json
 import logging
 
-from . import channels, db, feishu, logsetup, people
+from . import channels, cluster, db, feishu, logsetup, people
 from . import timeutil as tu
 from .cards import STATUS, span
 from .config import get_settings
@@ -26,7 +26,14 @@ KEY = "bitable"
 ACTOR = "bitable"
 VERSION = 3  # 2：加了标准做法、规矩两张表和工单的「同步备注」列；3：经验库加「状态」列（在用、已过时）。旧表在拉回前补齐
 RECORD_GONE = {1254043}  # RecordIdNotFound：有人在多维表里删了这一行，下次重新建
-_lock = asyncio.Lock()   # 推送和拉回排队做，免得同一行同时新建两条记录、或者拉回读到推了一半的值
+
+
+
+def _locked():
+    """推送和拉回排队做，免得同一行同时新建两条记录、或者拉回读到推了一半的值。拆成多进程时各进程也排队（库里的锁），
+    拉回一次可能要几分钟，拿着期间自动续。"""
+    return cluster.hold(KEY, ttl=120)
+
 
 DATE = {"date_formatter": "yyyy/MM/dd HH:mm"}
 INT = {"formatter": "0"}
@@ -144,7 +151,7 @@ async def info() -> dict | None:
 
 async def ensure(name: str) -> dict:
     """没有就建一个多维表（工单、经验库、标准做法、规矩四张表），返回 {app_token, url, tickets, experiences, ...}。"""
-    async with _lock:
+    async with _locked():
         cur = await info()
         if cur:
             await _upgrade(cur)
@@ -166,7 +173,7 @@ async def ensure(name: str) -> dict:
 
 
 async def _upgrade(b: dict) -> None:
-    """旧版本建的多维表：补上缺的表和列（标准做法、规矩两张表，工单的「同步备注」，经验库的「状态」）。调用方持有 _lock。"""
+    """旧版本建的多维表：补上缺的表和列（标准做法、规矩两张表，工单的「同步备注」，经验库的「状态」）。调用方持有 _locked()。"""
     if b.get("version", 1) >= VERSION:
         return
     for kind, (title, fields) in TABLES.items():
@@ -298,7 +305,7 @@ BUILDERS = {"tickets": _ticket_fields, "experiences": _experience_fields,
 # ---------- 推送 ----------
 
 async def _push(kind: str, row_id: int, extra: dict | None = None) -> None:
-    """把本地一行推到多维表：还没有记录就新建，有就只推和上次推上去的不一样的列。调用方持有 _lock。"""
+    """把本地一行推到多维表：还没有记录就新建，有就只推和上次推上去的不一样的列。调用方持有 _locked()。"""
     b = await info()
     if not b or not b.get(kind):
         return
@@ -337,14 +344,14 @@ async def _push(kind: str, row_id: int, extra: dict | None = None) -> None:
 async def sync_ticket(t: dict) -> None:
     if not await info():
         return
-    async with _lock:
+    async with _locked():
         await _push("tickets", t["id"])
 
 
 async def sync_experience(e: dict) -> None:
     if not await info():
         return
-    async with _lock:
+    async with _locked():
         await _push("experiences", e["id"])
 
 
@@ -368,7 +375,7 @@ async def push_pending(everything: bool = False) -> None:
                   (since,))]
     for kind, sql, params in plan:
         for r in await db.fetchall(sql, params):
-            async with _lock:  # 一行一锁，别让补推长时间挡住群里的实时推送
+            async with _locked():  # 一行一锁，别让补推长时间挡住群里的实时推送
                 try:
                     await _push(kind, r["id"])
                 except Exception:
@@ -421,7 +428,7 @@ async def pull() -> int:
     b = await info()
     if not b:
         return 0
-    async with _lock:
+    async with _locked():
         await _upgrade(b)
         b = await info()
     done = 0
@@ -431,7 +438,7 @@ async def pull() -> int:
                                                                 ["编号", *PULL_FIELDS], page)
         for rec in items:
             try:
-                async with _lock:
+                async with _locked():
                     done += await _pull_one(rec)
             except Exception:
                 log.exception("拉回多维表记录 %s 出错", rec.get("record_id"))
@@ -558,7 +565,10 @@ async def loop() -> None:
             return
         await asyncio.sleep(minutes * 60)
         with logsetup.scope(req=logsetup.new_id("b")):  # 每次一个请求号；拉回时改单带上的工单号不留到下一次
-            await _sync_once()
+            try:
+                await _sync_once()
+            except Exception:  # noqa: BLE001  库暂时读不了：下次再来（别让循环停掉，它和提醒轮询一起由 worker 主跑）
+                log.exception("多维表同步出错")
 
 
 async def _sync_once() -> None:

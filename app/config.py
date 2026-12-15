@@ -66,6 +66,8 @@ class Settings:
     database_url: str = field(default_factory=lambda: _env("DATABASE_URL"))
     db_path: str = field(default_factory=_db_path)
     db_pool_size: int = field(default_factory=lambda: _int("DB_POOL_SIZE", 10))  # PostgreSQL 每个进程最多开几个连接
+    # 多进程（PostgreSQL）时每个 worker 进程同时做几件排队的活（群聊识别、整理经验……，大多在等模型回话）
+    job_concurrency: int = field(default_factory=lambda: _int("JOB_CONCURRENCY", 4))
 
     # 群里有新消息后，安静多少秒再整理一次；一直有人说话时最多等多久
     extract_quiet_seconds: int = field(default_factory=lambda: _int("EXTRACT_QUIET_SECONDS", 20))

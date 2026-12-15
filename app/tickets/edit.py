@@ -3,9 +3,9 @@
 import json
 import logging
 
-from .. import agents, bg, bitable, cards, channels, db, entities, identity, people, transfer, warroom
+from .. import agents, bg, bitable, cards, channels, db, entities, identity, jobs, people, transfer, warroom
 from .. import timeutil as tu
-from .core import (ACTIVE, EDITABLE, REMIND_RESET, SYSTEM_ACTORS, _add_similar, _moved_text, say, _update_footer,
+from .core import (ACTIVE, EDITABLE, REMIND_RESET, SYSTEM_ACTORS, _moved_text, say, _update_footer,
                    at_collaborators, collaborators_of, get, local, log_event, post_card, refresh)
 from .assign import _agent_takeover, _bring_team, _collab_clause, _proxy_clause, bring_in
 
@@ -52,7 +52,7 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
         else:
             await say(t, f"{at_collaborators(t)} #{tid}「{t['title']}」请你们一起协办{cproxy}，还没定负责人，"
                           f"截止 {tu.fmt(due_at)}。" + (f"{pulled}。" if pulled else ""))
-    bg.spawn(_add_similar(tid), f"similar_{tid}")  # 找以前类似的要调模型，不挡着发卡片
+    jobs.later("similar", tid, tid, name=f"similar_{tid}")  # 找以前类似的要调模型，不挡着发卡片
     bg.spawn(bitable.sync_ticket(t), f"sync_ticket_{tid}")
     if status == "open":
         bg.spawn(warroom.maybe_auto(tid), f"war_room_{tid}")
@@ -135,7 +135,7 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
         proxy = await _proxy_clause(t, [new_owner], actor) if new_owner else ""  # 新负责人请假：同时 @ 代理人
         if new_owner and transfer.wants(t, old_owner, new_owner):
             # 转交：后台写交接摘要（现象、已做、卡在哪、下一步），写好了连同「现在由你负责」一起 @ 新负责人
-            bg.spawn(transfer.handover(tid, eid, old_owner, new_owner, actor, proxy), f"transfer_{tid}_{eid}")
+            jobs.later("transfer", f"{tid}_{eid}", tid, eid, old_owner, new_owner, actor, proxy, name=f"transfer_{tid}_{eid}")
         elif new_owner:
             await say(t, f"{channels.at(new_owner)} #{tid}「{t['title']}」现在由你负责{proxy}，"
                           f"截止 {tu.fmt(t.get('due_at'))}。")
