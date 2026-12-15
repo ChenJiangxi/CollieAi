@@ -26,6 +26,7 @@
   .brand span { color: var(--ink-3); font-size: 12px; white-space: nowrap; }
   .brand .admin-link { margin-left: auto; font-size: 12px; color: var(--ink-2); text-decoration: none; white-space: nowrap; }
   .brand .admin-link:hover { color: var(--ink); }
+  .brand .admin-link + .admin-link { margin-left: 10px; }
   .chats { flex: 1; overflow: auto; padding: 4px 8px; }
   .chat-item { width: 100%; text-align: left; border: 0; background: none; border-radius: 6px; padding: 9px 10px; display: flex; align-items: center; gap: 10px; }
   .chat-item:hover { background: var(--hover); }
@@ -146,7 +147,7 @@
 <body>
 <div class="app">
   <nav class="side" aria-label="群">
-    <div class="brand"><b>Collie</b><span>演示</span><a class="admin-link" href="/admin" target="_blank" rel="noopener" aria-label="打开管理者看板">看板 ↗</a></div>
+    <div class="brand"><b>Collie</b><span>演示</span><a class="admin-link" href="/admin" target="_blank" rel="noopener" aria-label="打开管理者看板">看板 ↗</a><a class="admin-link" href="/m" target="_blank" rel="noopener" aria-label="打开员工手机工作台">手机 ↗</a></div>
     <div class="chats" id="chats"></div>
     <div class="clock">
       <div class="nomodel" id="nomodel" hidden>没配模型：群聊识别建单、@ 问答、整理会议待办不可用；卡片按钮、提醒、告警派单、看板照常</div>

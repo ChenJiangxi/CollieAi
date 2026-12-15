@@ -201,7 +201,7 @@ def creds_problems(sim: bool = False) -> tuple[list[str], list[str]]:
         elif any(not x.startswith("ou_") for x in s.admin_open_ids):
             warns.append("ADMIN_OPEN_IDS 里有不是 ou_ 开头的，不像 open_id（每个应用的 open_id 不一样，换了应用要重新查）")
         if not s.public_base_url:
-            warns.append("PUBLIC_BASE_URL 没设：看板的飞书登录用不了")
+            warns.append("PUBLIC_BASE_URL 没设：看板的飞书登录、手机工作台的飞书和企业微信免登用不了")
         elif not s.public_base_url.startswith(("http://", "https://")):
             warns.append(f"PUBLIC_BASE_URL={s.public_base_url} 不是 https:// 或 http:// 开头，看板登录的回调地址会拼错"
                          "（写成 https://collie.example.com）")

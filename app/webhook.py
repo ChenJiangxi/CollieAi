@@ -52,6 +52,10 @@ app.include_router(admin_persons.router)
 from .setup import web as setup_web  # noqa: E402  配置向导 /setup
 
 app.include_router(setup_web.router)
+from .mobile import auth as mobile_auth, web as mobile_web  # noqa: E402  员工手机工作台 /m
+
+app.include_router(mobile_auth.router)
+app.include_router(mobile_web.router)
 
 
 _UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}

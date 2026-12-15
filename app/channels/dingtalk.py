@@ -67,6 +67,7 @@ OAPI = "https://oapi.dingtalk.com"
 DEFAULT_CARD_TEMPLATE = "382e4302-551d-4880-bf29-a30acfab2e71.schema"
 WEBHOOK_MARGIN = 60          # sessionWebhook 过期前 1 分钟就不用了
 WEBHOOK_KV = "ding_webhook:"  # 拆成多进程时 sessionWebhook 记进 kv（键后面接群号）
+CORP_KV = "dingtalk_corp_id"   # 机器人所在企业的 corpId（手机工作台在钉钉里免登要用，见 app/mobile/auth.py）
 MEMBERS_RETRY = 3600         # 读群成员失败后，一小时内不再试（每条 @ 消息都会触发读群）
 MAX_DEPARTMENTS = 5000      # 导入通讯录最多找多少个部门
 USER_NOT_FOUND = {60121}     # 通讯录里找不到这个人（离职、外部联系人）
@@ -125,6 +126,7 @@ class DingTalkChannel(ApiChannel):
         self._members_failed: dict[str, float] = {}
         self._p2p: dict[str, str] = {}                      # 单聊会话 -> 对方
         self._card_ok = True                                # 卡片模板不能用时，本次运行改发文字
+        self._corp_id = ""                                  # 记进 kv 的 corpId（变了才再写）
         self._thread: threading.Thread | None = None
         self._stream_cli = None  # SDK 的 Stream 客户端（看它的 websocket 是不是开着）
         self.stream = {"connected_at": 0.0, "error": ""}
@@ -658,6 +660,9 @@ class DingTalkChannel(ApiChannel):
                 " VALUES(?,?,?,?,?,?,?)", (mid, self.platform, chat_id, "p2p" if p2p else "group", sender, "in",
                                            int(time.time()))):
             return
+        if (corp_id := d.get("chatbotCorpId") or "") and corp_id != self._corp_id:
+            self._corp_id = corp_id
+            await db.kv_set(CORP_KV, corp_id)  # 工作台地址没带 corpId=$CORPID$ 时，手机工作台靠它在钉钉里免登
         if d.get("sessionWebhook"):
             self._webhooks[chat_id] = (d["sessionWebhook"], int(d.get("sessionWebhookExpiredTime") or 0) / 1000)
             if cluster.shared():

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="same-origin">
+<meta name="theme-color" content="#ffffff">
+<title>Collie</title>
+<link rel="stylesheet" href="/m/assets/m.css">
+</head>
+<body>
+<header class="top"><b id="brand">Collie</b><span class="grow"></span><span class="who" id="who"></span></header>
+<main id="view"><p class="empty">加载中…</p></main>
+<nav class="tabbar" id="tabs" aria-label="工作台" hidden></nav>
+<script>
+"use strict";
+// 手机工作台（app/mobile）：一个页面，#/视图名 切换。每个视图 {key, label, icon, render(el)}，两个以上才显示底部标签栏。
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+let ME = null;
+
+function toLogin() {
+  location.replace("/m/login?next=" + encodeURIComponent(location.pathname + location.search + location.hash));
+}
+
+async function api(path, opts = {}) {
+  const init = {credentials: "same-origin", ...opts, headers: {...(opts.headers || {})}};
+  if (opts.body !== undefined && typeof opts.body !== "string") {
+    init.body = JSON.stringify(opts.body);
+    init.headers["Content-Type"] = "application/json";
+  }
+  const r = await fetch(path, init);
+  if (r.status === 401) { toLogin(); throw new Error("登录过期了，正在重新登录"); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || "出错了（" + r.status + "）");
+  return data;
+}
+
+const ICONS = {
+  me: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>',
+};
+
+const VIEWS = [
+  {key: "me", label: "我", icon: ICONS.me, render: renderMe},
+];
+
+async function renderMe(el) {
+  const me = ME;
+  // 接了几个平台、这个人还有平台没绑上时，告诉他怎么把账号绑成同一个人
+  const missing = me.platforms.some(p => !me.accounts.some(a => a.platform === p));
+  el.innerHTML = `
+    <section class="card">
+      <p class="name">${esc(me.name || "（没有名字）")}</p>
+      <p class="sub">${me.sim ? "演示模式 · " : ""}用${esc(me.label)}登录</p>
+    </section>
+    <section class="card" aria-labelledby="acc-h">
+      <h2 id="acc-h">我的账号</h2>
+      <ul class="list">${me.accounts.map(a => `<li><span>${esc(a.label)}${a.name ? " · " + esc(a.name) : ""}</span>
+        <span class="tag">${a.current ? "这次登录用的" : ""}</span></li>`).join("")}</ul>
+      ${missing ? `<p class="hint">在别的平台也用 ${esc(me.bot)} 的话，在那边对 ${esc(me.bot)} 说「绑定账号」，两边的账号就算同一个人。</p>` : ""}
+    </section>
+    <button class="btn" type="button" id="logout">${me.sim ? "换个人" : "退出登录"}</button>`;
+  $("logout").addEventListener("click", async e => {
+    e.currentTarget.disabled = true;
+    try { await api("/m/api/logout", {method: "POST"}); } catch (_) { /* 退不退得掉都回登录页 */ }
+    location.replace("/m/login?out=1");
+  });
+}
+
+function current() {
+  const key = (location.hash.match(/^#\/([\w-]+)/) || [])[1];
+  return VIEWS.find(v => v.key === key) || VIEWS[0];
+}
+
+async function show() {
+  const v = current();
+  const tabs = $("tabs");
+  tabs.hidden = VIEWS.length < 2;
+  document.body.classList.toggle("has-tabs", !tabs.hidden);
+  tabs.innerHTML = VIEWS.map(x => `<a href="#/${x.key}"${x === v ? ' aria-current="page"' : ""}>${x.icon}<span>${esc(x.label)}</span></a>`).join("");
+  document.title = `${v.label} · ${ME.bot}`;
+  const el = $("view");
+  el.innerHTML = '<p class="empty">加载中…</p>';
+  try {
+    await v.render(el);
+  } catch (e) {
+    el.innerHTML = `<p class="err">${esc(e.message)}</p><button class="btn" type="button" id="again">重试</button>`;
+    $("again").addEventListener("click", show);
+  }
+}
+
+async function boot() {
+  try {
+    ME = await api("/m/api/me");
+  } catch (e) {
+    $("view").innerHTML = `<p class="err">${esc(e.message)}</p><button class="btn" type="button" id="again">重试</button>`;
+    $("again") && $("again").addEventListener("click", () => location.reload());
+    return;
+  }
+  $("brand").textContent = ME.bot;
+  $("who").textContent = ME.name;
+  window.addEventListener("hashchange", show);
+  show();
+}
+boot();
+</script>
+</body>
+</html>

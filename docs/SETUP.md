@@ -690,6 +690,20 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 
 日志里不会出现凭据：httpx 的请求日志（地址里带企业微信的 corpsecret、access_token）不输出，飞书、钉钉 SDK 打出的连接地址里的 ticket、access_key 打码。
 
+## 员工手机工作台（/m）的登录
+
+`/m` 是给每个员工用的手机网页（和看板同一个服务，不只是管理者），在飞书、钉钉、企业微信里打开时免登：员工点开就是自己，不用输账号。三种免登都按官方文档写，还没在真实平台上跑过。都要先配 `PUBLIC_BASE_URL`（对外的 https 地址）。
+
+| 平台 | 后台要做的 | 怎么登录 |
+| --- | --- | --- |
+| 飞书 | Collie 用的那个应用加「网页应用」能力，主页填 `{PUBLIC_BASE_URL}/m`；「安全设置 → 重定向 URL」加上 `{PUBLIC_BASE_URL}/m/login/feishu/callback`；权限和看板登录一样（获取用户基本信息） | 跳到飞书网页授权拿授权码，换成 open_id。飞书客户端里打开不用再点同意；浏览器里打开 `/m/login` 也能点「用飞书登录」扫码 |
+| 钉钉 | Collie 用的那个企业内部应用加「网页应用」（H5 微应用），应用首页（移动端、PC 端）填 `{PUBLIC_BASE_URL}/m/login/dingtalk?corpId=$CORPID$`（`$CORPID$` 原样写，钉钉打开时换成企业的 corpId） | 页面里用钉钉 JSAPI（`dd.getAuthCode`，脚本从钉钉官方 CDN 加载，带完整性校验，文件被换过就不执行）拿免登码，服务端调 `topapi/v2/user/getuserinfo` 换 userid。会话过期后重新登录时地址里没有 corpId，用这台手机上次带过的，再没有就用机器人收消息时记下的。只能在钉钉里打开 |
+| 企业微信 | 要配自建应用（`WECOM_CORP_ID`、`WECOM_APP_SECRET`，就是查人名的那个）：应用的「网页授权及 JS-SDK」里把 `PUBLIC_BASE_URL` 的域名设成可信域名（企业微信要验证域名归属），应用主页填 `{PUBLIC_BASE_URL}/m`，可见范围包含要用的员工 | 网页授权（`snsapi_base`，不弹授权页）拿授权码，调 `/cgi-bin/auth/getuserinfo` 换 userid。机器人收到的是密文 userid 时，按登记过的企业微信账号换算后对上同一个人。只能在企业微信里打开 |
+
+登录后发会话 cookie（`collie_m`，只发给 `/m`，HttpOnly、SameSite=Lax，https 时带 Secure，12 小时），签名和看板的一样，但写明了用途：手机工作台的会话当不了看板的登录，反过来也一样。过期后页面自己回登录页，在平台客户端里会再免登一次。第一次来的员工自动登记进统一身份；一个人在几个平台都有账号时，用哪个平台登录看到的都是这个人的东西（按统一身份算）。
+
+演示模式（`python -m app.sim`）里打开 `/m`（演示页左上角「手机 ↗」），登录页列出演示里所有人，选一个就进去；用手机看可以开浏览器的手机尺寸。
+
 ## 业务数据与风险监控配置
 
 在 `DATASOURCES_FILE`（默认 `data/datasources.json`）里写数据源和监控规则，格式见 `app/datasources.py` 开头的说明。监控查出风险时由哪个岗位助手发，写在这条监控的 `agent` 里（`plan`、`material` 这类助手的 key），不写就按监控名字归，见上面「岗位助手」的巡检。支持 SQLite、PostgreSQL、MySQL；后两种要另装 `asyncpg` 或 `aiomysql`。带密码的连接串放进环境变量，用 `dsn_env` 指定变量名。外部群（有企业外的人）不在 `"chats": "*"` 的范围里，要查必须把群 ID 单独写进 `chats`；全局管理员在外部群里也一样。
@@ -739,6 +753,7 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 | `app/onboarding.py` / `app/mentoring.py` / `app/digest.py` | 新人入门；带教；早间待办与组织体检私信 |
 | `app/privacy.py` | 外部群与模型输入脱敏 |
 | `app/admin/` | 管理者看板：`auth.py` 飞书登录，`api.py` 总览统计，`pages.py` 工单查询和群设置，`collab.py` 协作页（待审批、待会签、代理中、每个人手上的活），`persons.py` 人员页（每个人的各平台账号、角色、手上的活、擅长什么，合并、拆开身份），`agents.py` 岗位助手页（各助手的工作量、建议被采纳的比例、会商次数，改、停用、加自定义助手，勾选巡检，看整理的知识和最近说过的话，试试归属），`knowledge.py` 经验、标准做法、规矩的管理，`export.py` 工单和知识导出 CSV，`static/` 页面和共用样式 |
+| `app/mobile/` | 员工手机工作台 `/m`：`__init__.py` 会话（复用看板的签名，用途 "m"）、登录后回到哪（只认 `/m` 下面的路径），`auth.py` 三个平台的免登（飞书网页授权、钉钉 JSAPI 免登码、企业微信网页授权）和演示里选人登录，`web.py` 页面和接口，`static/` 页面和样式 |
 | `app/reach.py` | 跨平台找人：这个人在群所在平台上有没有账号（`remote`）、群里 @ 他的文字私信转告到他常用的平台（`forward`，`channels.send_text`/`reply_text` 自动调）、派给他时私信工单卡片（`send_ticket`） |
 | `app/sim/` | 本地演示模式（假飞书、剧本、模拟业务库；`platforms.py` 是演示里的钉钉、企业微信：正式渠道代码，平台接口换成演示表） |
 | `app/doctor/` | 体检（`python -m app.doctor`）：逐项检查配置、模型、飞书凭据和权限；配了钉钉时查钉钉凭据、Stream 和接口权限；配了企业微信时查长连接或回调地址、自建应用权限。`report.py` 结果，`basic.py` 配置、数据库、身份、备份、业务数据、服务，`llm_check.py`、`feishu_check.py`、`ding_check.py`、`wecom_check.py`、`agents_check.py` 各一节，`cli.py` 命令入口 |

@@ -41,24 +41,64 @@ def _b64(b: bytes) -> str:
     return base64.urlsafe_b64encode(b).decode().rstrip("=")
 
 
-def sign(data: dict) -> str:
+def sign(data: dict, aud: str = "") -> str:
+    """签一个会话。aud 是用途：看板的不写（和以前发出去的 cookie 一样），手机工作台的是 "m"（见 app/mobile）。"""
+    if aud:
+        data = {**data, "aud": aud}
     payload = _b64(json.dumps(data, ensure_ascii=False).encode())
     sig = _b64(hmac.new(_secret(), payload.encode(), hashlib.sha256).digest())
     return f"{payload}.{sig}"
 
 
-def verify(token: str | None) -> dict | None:
+def verify(token: str | None, aud: str = "") -> dict | None:
+    """验签、看过没过期、用途对不对：手机工作台的会话（随便哪个员工都能登）拿来当看板的 cookie 用不了，反过来也一样。"""
     if not token or "." not in token:
         return None
     payload, sig = token.rsplit(".", 1)
     good = _b64(hmac.new(_secret(), payload.encode(), hashlib.sha256).digest())
-    if not hmac.compare_digest(sig, good):
+    if not hmac.compare_digest(sig.encode("utf-8", "replace"), good.encode()):  # cookie 里有非 ASCII 时 str 比较会抛错
         return None
     try:
         data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
     except ValueError:
         return None
+    if not isinstance(data, dict) or (data.get("aud") or "") != aud:
+        return None
     return data if data.get("exp", 0) > time.time() else None
+
+
+def feishu_authorize_url(redirect_path: str, state: str) -> str:
+    """飞书网页授权的跳转地址（看板登录、手机工作台免登共用）。redirect_path 要加进飞书后台「安全设置 → 重定向 URL」。
+    在飞书客户端里打开时不用再点同意，浏览器里打开时飞书让人扫码或输账号。"""
+    s = get_settings()
+    accounts = s.feishu_domain.replace("://open.", "://accounts.")
+    return f"{accounts}/open-apis/authen/v1/authorize?" + urlencode({
+        "client_id": s.feishu_app_id, "response_type": "code",  # 文档里必填、固定 code
+        "redirect_uri": s.public_base_url.rstrip("/") + redirect_path, "state": state})
+
+
+async def feishu_user(code: str, redirect_path: str) -> dict:
+    """飞书授权码换成用户信息（open_id、name 等）；失败抛 HTTPException（400 授权码不对，502 连不上飞书）。"""
+    s = get_settings()
+    redirect_uri = s.public_base_url.rstrip("/") + redirect_path
+    async with net.client(base_url=s.feishu_domain) as c:
+        try:
+            # 登录码只能用一次：换 token 只在没发出去、被限流时重试；读用户信息是 GET，照常重试
+            r = await net.request(c, "POST", "/open-apis/authen/v2/oauth/token", json={
+                "grant_type": "authorization_code", "client_id": s.feishu_app_id, "client_secret": s.feishu_app_secret,
+                "code": code, "redirect_uri": redirect_uri})
+            tok = r.json()
+            access = tok.get("access_token") or (tok.get("data") or {}).get("access_token")
+            if not access:
+                raise HTTPException(400, f"飞书登录失败：{tok.get('error_description') or tok.get('msg') or tok}")
+            u = (await net.request(c, "GET", "/open-apis/authen/v1/user_info",
+                                   headers={"Authorization": f"Bearer {access}"})).json()
+        except (httpx.HTTPError, ValueError) as e:
+            raise HTTPException(502, f"连不上飞书：{e}") from e
+    info = u.get("data") or {}
+    if not info.get("open_id"):
+        raise HTTPException(400, f"读不到用户信息：{u.get('msg')}")
+    return info
 
 
 async def scope_for(open_id: str) -> tuple[str, list[str] | None]:
@@ -107,10 +147,7 @@ async def login():
     if not s.public_base_url:
         raise HTTPException(500, "没有配置 PUBLIC_BASE_URL，没法走飞书登录")
     state = secrets.token_urlsafe(16)
-    accounts = s.feishu_domain.replace("://open.", "://accounts.")
-    url = f"{accounts}/open-apis/authen/v1/authorize?" + urlencode({
-        "client_id": s.feishu_app_id, "redirect_uri": s.public_base_url.rstrip("/") + "/admin/callback", "state": state})
-    resp = RedirectResponse(url, status_code=302)
+    resp = RedirectResponse(feishu_authorize_url("/admin/callback", state), status_code=302)
     resp.set_cookie(STATE_COOKIE, state, max_age=600, httponly=True, samesite="lax",
                     secure=s.public_base_url.startswith("https"))
     return resp
@@ -118,27 +155,10 @@ async def login():
 
 @router.get("/callback")
 async def callback(request: Request, code: str = "", state: str = ""):
-    s = get_settings()
-    if not code or not state or not hmac.compare_digest(state, request.cookies.get(STATE_COOKIE) or ""):
+    # 编码成 bytes 再比：带非 ASCII 字符的 str 交给 compare_digest 会抛 TypeError（回 500）
+    if not code or not state or not hmac.compare_digest(state.encode(), (request.cookies.get(STATE_COOKIE) or "").encode()):
         raise HTTPException(400, "登录状态不对，请重新登录")
-    redirect_uri = s.public_base_url.rstrip("/") + "/admin/callback"
-    async with net.client(base_url=s.feishu_domain) as c:
-        try:
-            # 登录码只能用一次：换 token 只在没发出去、被限流时重试；读用户信息是 GET，照常重试
-            r = await net.request(c, "POST", "/open-apis/authen/v2/oauth/token", json={
-                "grant_type": "authorization_code", "client_id": s.feishu_app_id, "client_secret": s.feishu_app_secret,
-                "code": code, "redirect_uri": redirect_uri})
-            tok = r.json()
-            access = tok.get("access_token") or (tok.get("data") or {}).get("access_token")
-            if not access:
-                raise HTTPException(400, f"飞书登录失败：{tok.get('error_description') or tok.get('msg') or tok}")
-            u = (await net.request(c, "GET", "/open-apis/authen/v1/user_info",
-                                   headers={"Authorization": f"Bearer {access}"})).json()
-        except (httpx.HTTPError, ValueError) as e:
-            raise HTTPException(502, f"连不上飞书：{e}") from e
-    info = u.get("data") or {}
-    if not info.get("open_id"):
-        raise HTTPException(400, f"读不到用户信息：{u.get('msg')}")
+    info = await feishu_user(code, "/admin/callback")
     resp = _login_response(info["open_id"], info.get("name") or "")
     resp.delete_cookie(STATE_COOKIE)  # state 只用一次
     return resp

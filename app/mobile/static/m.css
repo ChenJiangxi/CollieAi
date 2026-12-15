@@ -1,0 +1,64 @@
+/* 手机工作台的样式：颜色、字体和看板（admin/static/base.css）一致，按手机屏幕排：顶栏、单列卡片、底部标签栏 */
+:root {
+  --ink: #1f2329; --ink-2: #646a73; --ink-3: #8f959e; --line: #e4e6ea; --line-2: #eff0f1;
+  --bg: #f5f6f7; --panel: #fff; --hover: #f2f3f5; --red: #d83931; --green: #2e7d32; --amber: #a35a00; --focus: #3370ff;
+  --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --tabbar: 56px;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { margin: 0; font: 15px/1.55 var(--font); color: var(--ink); background: var(--bg); min-height: 100vh; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+a { color: inherit; }
+
+.top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px; min-height: 52px;
+  padding: env(safe-area-inset-top) 16px 0; background: var(--panel); border-bottom: 1px solid var(--line); }
+.top b { font-size: 17px; }
+.top .grow { flex: 1; }
+.who { font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55vw; }
+
+#view { max-width: 640px; margin: 0 auto; padding: 12px 12px calc(24px + env(safe-area-inset-bottom)); display: grid; gap: 12px; }
+body.has-tabs #view { padding-bottom: calc(var(--tabbar) + 16px + env(safe-area-inset-bottom)); }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+.card h2 { font-size: 13px; font-weight: 400; color: var(--ink-3); margin: 0 0 6px; }
+.name { font-size: 20px; font-weight: 600; margin: 0; }
+.sub { font-size: 13px; color: var(--ink-2); margin: 2px 0 0; }
+.hint { font-size: 13px; color: var(--ink-2); margin: 8px 0 0; }
+.empty { color: var(--ink-3); font-size: 14px; padding: 6px 0; margin: 0; }
+.err { background: #fdecea; color: var(--red); border-radius: 10px; padding: 12px 14px; margin: 0 0 12px; font-size: 14px; }
+
+.list { list-style: none; margin: 0; padding: 0; }
+.list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; border-top: 1px solid var(--line-2); }
+.list li:first-child { border-top: 0; }
+.list .tag { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+
+.btn { display: flex; align-items: center; justify-content: center; min-height: 44px; width: 100%; padding: 0 16px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-size: 15px; text-decoration: none; }
+.btn:active { background: var(--hover); }
+.btn.primary { background: var(--ink); border-color: var(--ink); color: #fff; }
+.btn.primary:active { background: #3a3f46; }
+.btn:disabled { color: var(--ink-3); background: var(--hover); border-color: var(--line); cursor: not-allowed; }
+
+.tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; display: flex; background: var(--panel);
+  border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+.tabbar a { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  min-height: var(--tabbar); font-size: 11px; color: var(--ink-3); text-decoration: none; }
+.tabbar a[aria-current="page"] { color: var(--ink); font-weight: 600; }
+.tabbar svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* 登录页 */
+.center { min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; }
+.login { width: 100%; max-width: 380px; display: grid; gap: 10px; }
+.login h1 { font-size: 20px; margin: 0; }
+.login > p { color: var(--ink-2); margin: 0 0 6px; font-size: 14px; }
+.people { display: grid; gap: 8px; }
+.people a { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 48px; padding: 0 14px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; text-decoration: none; }
+.people a:active { background: var(--hover); }
+.people b { font-weight: 500; }
+.people span { font-size: 12px; color: var(--ink-3); }
+
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

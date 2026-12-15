@@ -234,13 +234,20 @@ class WeComChannel(ApiChannel):
 
     async def plain_userid(self, user_id: str) -> str:
         """机器人收到的 userid -> 明文 userid（本来就是明文的原样返回）。"""
-        raw = self.local(user_id)
-        if raw not in self._plain_ids:
-            d = await self.qyapi("POST", "/cgi-bin/batch/openuserid_to_userid", body={"open_userid_list": [raw]},
+        return (await self.plain_userids([user_id])).get(user_id) or self.local(user_id)
+
+    async def plain_userids(self, user_ids: list[str]) -> dict[str, str]:
+        """一批 userid 换明文（换过的记在内存里），{传进来的编号: 明文 userid}。手机工作台免登拿到的是明文，
+        要和机器人记下的密文账号对上时用（见 app/mobile/auth.py）。接口一次最多 1000 个。"""
+        todo = list(dict.fromkeys(r for r in (self.local(u) for u in user_ids if u) if r not in self._plain_ids))
+        for i in range(0, len(todo), 1000):
+            chunk = todo[i:i + 1000]
+            d = await self.qyapi("POST", "/cgi-bin/batch/openuserid_to_userid", body={"open_userid_list": chunk},
                                  retry=True)  # 只读的换算
-            plain = next((x.get("userid") for x in d.get("userid_list") or [] if x.get("open_userid") == raw), "")
-            self._plain_ids[raw] = plain or raw  # 已经是明文的会出现在 invalid_open_userid_list 里
-        return self._plain_ids[raw]
+            got = {x.get("open_userid"): x.get("userid") for x in d.get("userid_list") or []}
+            for raw in chunk:
+                self._plain_ids[raw] = got.get(raw) or raw  # 已经是明文的会出现在 invalid_open_userid_list 里
+        return {u: self._plain_ids.get(self.local(u), self.local(u)) for u in user_ids if u}
 
     async def user_contacts(self, user_ids: list[str]) -> dict[str, dict]:
         """统一身份、查人名用：通讯录里的名字；手机号、邮箱只有 2022 年 6 月以前建的自建应用才拿得到（之后建的

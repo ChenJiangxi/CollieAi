@@ -56,7 +56,7 @@ cp .env.example .env   # 配置 FEISHU_APP_ID、FEISHU_APP_SECRET 与模型密�
 不连飞书也能先看效果——本地演示模式用网页模拟五个工作群（飞书上的冲压 B 线夜班群、总装生产协同群、外部的螺栓供应商对接群，钉钉上的焊装车间协同群，企业微信上的物流仓储群），带剧本（可以一键自动播放，自动点确认）、快进时间和管理者看板；五个岗位助手在演示里各用自己的头像发言，有开裂会商、物料助手报库存风险等剧本；钉钉、企业微信群走的是正式的渠道代码，有钉钉群建单、飞书的单同步到钉钉群、派给只在企业微信上的人等跨平台剧本：
 
 ```bash
-LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim   # 打开 http://127.0.0.1:8791/sim ，看板在 /admin
+LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim   # 打开 http://127.0.0.1:8791/sim ，看板在 /admin，手机工作台在 /m
 .venv/bin/python -m app.sim                           # 没有模型也能启动：卡片按钮、提醒、会签审批、告警派单、看板照常
 .venv/bin/python -m app.sim --database-url postgresql://…   # 演示跑在 PostgreSQL 上（给演示单独建一个库）
 ```
