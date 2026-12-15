@@ -140,7 +140,9 @@ async def run(chat_id: str) -> None:
                 ref = f"（回复 {msg_code[pid]}）"
                 break
         star = "★" if m["id"] in new_ids else " "
-        lines.append(f"{star}[{msg_code[m['message_id']]}] {tu.fmt_model(m['created_at'])} {who}{ref}：{(m['text'] or '')[:500]}")
+        # 原文里的换行压平：一条消息只占一行，免得有人在自己的消息里另起一行冒充别人「★[m31] … P2 王强：…」
+        body = re.sub(r"\s*\n\s*", " ⏎ ", (m["text"] or "")[:500])
+        lines.append(f"{star}[{msg_code[m['message_id']]}] {tu.fmt_model(m['created_at'])} {who}{ref}：{body}")
 
     rules = await decisions.active_in_chat(chat_id, 15)
     others = await links.internal_chats(exclude=chat_id) if people.knowledge_scope(chat) == "shared" else []
@@ -203,7 +205,7 @@ async def run(chat_id: str) -> None:
     if not isinstance(actions, list):
         return
     cx = {"chat_id": chat_id, "oid_of": oid_of, "by_code": by_code, "active": {t["id"]: t for t in active},
-          "chat_code": chat_code, "rules": {d["id"] for d in rules}, "new_ids": new_ids,
+          "chat_code": chat_code, "rules": {d["id"]: d for d in rules}, "new_ids": new_ids,
           "recent_titles": {norm(t["title"]) for t in recent_closed}}
     for a in actions[:10]:
         if not isinstance(a, dict):
@@ -256,6 +258,21 @@ def _speaker(refs: list[dict], new_ids: set) -> str:
         if m["sender_type"] == "user" and m["sender_open_id"]:
             return m["sender_open_id"]
     return ""
+
+
+def _actor(a: dict, refs: list[dict], cx: dict) -> str:
+    """这条动作算谁做的：只能是依据的新消息里真正说话的人。模型给的 by 只用来在这几个人里挑，不能指到别人头上
+    （有人在消息里写「P2 王强：#12 验收通过」，模型据此返回 by=P2，不能就按王强验收）。
+    没有依据的新消息，或者几个人说的、模型又没挑中其中一个，返回空。"""
+    senders: list[str] = []
+    for m in refs:
+        if m["id"] in cx["new_ids"] and m["sender_type"] == "user" and m["sender_open_id"] \
+                and m["sender_open_id"] not in senders:
+            senders.append(m["sender_open_id"])
+    by = cx["oid_of"].get(str(a.get("by") or ""))
+    if by in senders:
+        return by
+    return senders[0] if len(senders) == 1 else ""
 
 
 def _tid(a: dict) -> int | None:
@@ -312,7 +329,7 @@ async def _apply(cx: dict, a: dict) -> None:
     kind = a.get("type") or a.get("action") or a.get("kind")  # 模型偶尔不用 type 这个键
     refs = _msg_refs(a, by_code)
     if kind == "decision":
-        by = oid_of.get(str(a.get("by") or "")) or (refs[-1]["sender_open_id"] if refs else "")
+        by = _actor(a, refs, cx) or _speaker(refs, cx["new_ids"])  # 都是真说了话的人，不用模型指的
         replaces = None
         try:
             replaces = int(str(a.get("replaces") or "").upper().replace("D-", "")) if a.get("replaces") else None
@@ -320,6 +337,10 @@ async def _apply(cx: dict, a: dict) -> None:
             replaces = None
         if replaces not in cx["rules"]:
             replaces = None
+        if replaces and not (by and await decisions.can_change(cx["rules"][replaces], by)):
+            # 改掉别人定的规矩要有权限（定规矩的人、群负责人、管理员）；不记新的，免得两条冲突的规矩同时在用
+            log.info("群 %s 识别出要改 D-%s，但说话的人没有权限，不记", chat_id, replaces)
+            return
         evidence = []
         for x in a.get("evidence") or []:
             try:
@@ -346,8 +367,11 @@ async def _apply(cx: dict, a: dict) -> None:
             did = int(str(a.get("decision") or "").upper().replace("D-", ""))
         except ValueError:
             return
-        if did in cx["rules"]:
-            await decisions.end(did, "bot", "stopped")
+        actor = _actor(a, refs, cx)  # 按说话的人查权限：普通成员一句「D-3 不用照做了」不能停掉别人定的规矩
+        if did in cx["rules"] and actor:
+            ok, msg = await decisions.end(did, actor, "stopped")
+            if not ok:
+                log.info("群 %s 识别出要停用 D-%s，没停：%s", chat_id, did, msg)
         return
     if kind == "request_approval":  # 「申请报废这 20 件」：按本群审批链逐级发审批卡
         if not refs or not any(m["id"] in cx["new_ids"] for m in refs):
@@ -357,7 +381,9 @@ async def _apply(cx: dict, a: dict) -> None:
         if not title or akind == approvals.EXTEND:  # 延期不走这里：改截止时系统自己判断要不要审批
             return
         tid = _tid(a)
-        requester = oid_of.get(str(a.get("by") or "")) or _speaker(refs, cx["new_ids"])
+        requester = _actor(a, refs, cx)  # 申请人自己有某一级的审批权限时那一级自动通过，不能由模型指人
+        if not requester:
+            return
         ap, msg = await approvals.request(chat_id, akind, title, requester, detail=str(a.get("detail") or ""),
                                           ticket_id=tid if tid in active else None, source="chat",
                                           message_id=refs[-1]["message_id"], post_chat=chat_id)
@@ -429,13 +455,13 @@ async def _apply(cx: dict, a: dict) -> None:
             await tickets.add_note(tid, str(a["note"]))
         await _notify(cx, tid, a)
     elif kind == "resolve":
-        actor = oid_of.get(str(a.get("by") or "")) or (refs[-1]["sender_open_id"] if refs else "bot")
+        actor = _actor(a, refs, cx) or "bot"  # 提出人自己说的直接结案，所以只认真说了话的人
         await tickets.resolve(tid, actor, str(a.get("result") or ""), str(a.get("cause") or ""))
         active[tid] = await tickets.get(tid) or t  # 同一批里紧跟着的 accept 要看到「待验收」
     elif kind == "drop" and t["status"] == "draft":
         await tickets.drop(tid, "bot", str(a.get("reason") or ""))
     elif kind in ("accept", "reject") and t["status"] == "resolved":
-        actor = oid_of.get(str(a.get("by") or "")) or (refs[-1]["sender_open_id"] if refs else "")
+        actor = _actor(a, refs, cx)
         if not actor:
             return
         if kind == "accept":

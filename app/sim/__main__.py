@@ -29,7 +29,7 @@ if os.environ.get("SIM_AGENT_BOTS", "1") != "0":
         os.environ.setdefault(f"AGENT_{_key.upper()}_APP_ID", f"sim_app_{_key}")
         os.environ.setdefault(f"AGENT_{_key.upper()}_APP_SECRET", "sim")
 
-from .. import agents, db, events, identity, llm, preflight, roles, worker  # noqa: E402  环境变量要先于配置读取
+from .. import agents, db, events, identity, llm, logsetup, preflight, roles, worker  # noqa: E402  环境变量要先于配置读取
 from ..config import get_settings  # noqa: E402
 from ..webhook import app  # noqa: E402
 from . import backend, platforms, seed, web  # noqa: E402
@@ -71,7 +71,7 @@ async def amain() -> None:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logsetup.setup()
     asyncio.run(amain())
 
 

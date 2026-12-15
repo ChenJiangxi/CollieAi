@@ -590,7 +590,7 @@ class WeComChannel(Channel):
         """智能机器人读不到群成员：返回在这个群里说过话、被记下来的人（改派给别人时按「不在群里」私信通知）。"""
         from .. import db
         return [{"member_id": r["open_id"], "name": r["name"] or ""} for r in await db.fetchall(
-            "SELECT open_id, name FROM members WHERE chat_id=?", (chat_id,))]
+            "SELECT open_id, name FROM members WHERE chat_id=? AND left_at=0", (chat_id,))]
 
     # ---------- 收消息 ----------
 

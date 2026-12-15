@@ -174,17 +174,18 @@ async def on_message(ev: dict) -> None:
             continue
         if oid and oid != BOT_OPEN_ID:
             others[m.get("name") or oid] = oid
-            if chat_type != "p2p":
-                await people.remember_name(chat_id, oid, m.get("name") or "")
+            if chat_type != "p2p":  # 被 @ 的人不一定在群里（飞书能 @ 群外的人）：只记名字
+                await people.remember_name(chat_id, oid, m.get("name") or "", member=False)
 
     if chat_type != "p2p":
         chat = await people.ensure_chat(chat_id)
-        known = await db.fetchone("SELECT 1 FROM members WHERE chat_id=? AND open_id=?", (chat_id, sender_open_id))
+        known = await db.fetchone("SELECT 1 FROM members WHERE chat_id=? AND open_id=? AND left_at=0",
+                                  (chat_id, sender_open_id))
         if sender_type == "user" and not known and tu.now() - (chat or {}).get("members_synced_at", 0) > 300:
             await people.ensure_chat(chat_id, force=True)  # 新进群的人，刷新一下名字
         if sender_type == "user" and sender_open_id:  # 读不到成员列表时，至少记下发过言的人在这个群（权限判断要用）
-            await db.execute("INSERT OR IGNORE INTO members(chat_id, open_id, name, updated_at) VALUES(?,?,?,?)",
-                             (chat_id, sender_open_id, "", tu.now()))
+            await db.execute("INSERT INTO members(chat_id, open_id, name, updated_at) VALUES(?,?,?,?) "
+                             "ON CONFLICT(chat_id, open_id) DO UPDATE SET left_at=0", (chat_id, sender_open_id, "", tu.now()))
         if await minutes.handle(chat_id, message_id, text, sender_open_id):  # 妙记链接：整理会上的待办
             await db.execute("UPDATE messages SET processed=1 WHERE id=?", (rid,))
             return

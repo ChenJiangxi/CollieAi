@@ -217,8 +217,16 @@ class Ctx:
         self.message_id = ""  # 提问那条消息：审批卡回在它下面
         self.agent = ""  # 答这个问题的岗位助手（空是 Collie）：查经验时它整理的排在前面、标「本领域」
         self.visible: list[str] | None = []  # 能看哪些群的工单；None 表示全部（全局管理员）
+        self.external = False  # 在外部群（有企业外的人）里问的
 
     async def load(self) -> "Ctx":
+        if self.chat_type != "p2p":
+            chat = await db.fetchone("SELECT external FROM chats WHERE chat_id=?", (self.chat_id,))
+            self.external = bool((chat or {}).get("external"))
+        if self.external:
+            # 回答发在企业外的人面前：只看本群的单（含同步到本群的），全局管理员、自己负责的别的群的单也一样
+            self.visible = [self.chat_id]
+            return self
         v = await people.visible_chats(self.asker)
         self.visible = None if v is None else list({*v, self.chat_id})
         return self
@@ -229,8 +237,8 @@ class Ctx:
     async def sees_ticket(self, t: dict) -> bool:
         if self.sees(t["chat_id"]):
             return True
-        # 派给他、他协办、他提的单：哪怕在别的平台的群里（他不在那个群），也能私聊查、私聊操作
-        if identity.among(self.asker, [t.get("assignee_open_id") or "", t.get("reporter_open_id") or "",
+        # 派给他、他协办、他提的单：哪怕在别的平台的群里（他不在那个群），也能私聊查、私聊操作（外部群里不行）
+        if not self.external and identity.among(self.asker, [t.get("assignee_open_id") or "", t.get("reporter_open_id") or "",
                                        *tickets.collaborators_of(t)]):
             return True
         return any(self.sees(r["chat_id"]) for r in await links.linked(t["id"]))
@@ -240,7 +248,7 @@ class Ctx:
         if self.visible is None:
             return "", []
         sql, params = f"{col} IN ({','.join('?' * len(self.visible))})", list(self.visible)
-        if own:
+        if own and not self.external:
             ids = identity.aliases(self.asker)
             marks = ",".join("?" * len(ids))
             sql += (f" OR assignee_open_id IN ({marks}) OR reporter_open_id IN ({marks}) OR "
@@ -275,22 +283,25 @@ async def resolve_person(ctx: Ctx, name: str | None) -> str | None:
         return ctx.asker
     if name in ctx.mentions:
         return ctx.mentions[name]
-    if name.startswith(("ou_", "ding:", "wecom:")):
-        return name
+    raw = name.startswith(("ou_", "ding:", "wecom:"))  # 模型直接给了账号编号（工具结果里见过的）
     rows = await db.fetchall("SELECT open_id, name FROM members WHERE chat_id=?", (ctx.chat_id,))
-    exact = [r for r in rows if r["name"] == name]
+    if raw and any(r["open_id"] == name for r in rows):
+        return name
+    exact = [] if raw else [r for r in rows if r["name"] == name]
     if len(exact) >= 1:
         return exact[0]["open_id"]
-    part = [r for r in rows if name in (r["name"] or "")]
+    part = [] if raw else [r for r in rows if name in (r["name"] or "")]
     if len(part) == 1:
         return part[0]["open_id"]
     # 本群（私聊）找不到就到所有群里找同名的人，只有一个才算：派给不在本群的人时，改派会把他拉进群。
     # 外部群里只有本企业的人（在哪个内部群里出现过）能这么找，企业外的人不能借这个打听或拉公司的人
     chat = await db.fetchone("SELECT external FROM chats WHERE chat_id=?", (ctx.chat_id,))
     if chat and chat.get("external") and not await db.fetchone(
-            "SELECT 1 FROM members m JOIN chats c ON c.chat_id=m.chat_id WHERE m.open_id=? AND c.external=0",
+            "SELECT 1 FROM members m JOIN chats c ON c.chat_id=m.chat_id WHERE m.open_id=? AND m.left_at=0 AND c.external=0",
             (ctx.asker,)):
         return None
+    if raw:  # 不在本群的编号：只认系统里见过的账号
+        return name if await db.fetchone("SELECT 1 FROM members WHERE open_id=? LIMIT 1", (name,)) else None
     rows = await db.fetchall("SELECT DISTINCT open_id FROM members WHERE name=?", (name,))
     found = list(identity.group(r["open_id"] for r in rows).values())
     if len(found) == 1:  # 同一个人在几个平台上的账号算一个，用他在本群所在平台的账号
@@ -361,7 +372,7 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             cond += (f" AND (assignee_open_id IN ({','.join('?' * len(ids))}) OR "
                      + " OR ".join(["collaborators LIKE ?"] * len(ids)) + ")")
             params += [*ids, *(f'%"{x}"%' for x in ids)]
-        if scope not in ("this_chat", "mine"):  # 自己的单不受群范围限制（可能在别的平台的群里，他不在那个群）
+        if scope != "this_chat" and (scope != "mine" or ctx.external):  # 自己的单不受群范围限制（可能在别的平台的群里，他不在那个群）；外部群里也受
             extra, extra_params = ctx.scope_sql(own=True)
             cond += extra
             params += extra_params
@@ -564,6 +575,8 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
     if name == "same_thing":
         if ctx.chat_type == "p2p" or not await people.is_manager(ctx.chat_id, ctx.asker):
             return {"error": "群主、群负责人或管理员才能合并写法"}
+        if ctx.external and not people.is_admin(ctx.asker):  # 合并会改所有群的记录，外部群的群主可能是企业外的人
+            return {"error": "外部群里只有全局管理员能合并写法"}
         ok, msg = await entities.merge(str(args["kind"]), str(args["name"]), str(args["alias"]))
         return {"ok": ok, "说明": msg}
 

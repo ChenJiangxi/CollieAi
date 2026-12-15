@@ -111,14 +111,15 @@ async def login():
     url = f"{accounts}/open-apis/authen/v1/authorize?" + urlencode({
         "client_id": s.feishu_app_id, "redirect_uri": s.public_base_url.rstrip("/") + "/admin/callback", "state": state})
     resp = RedirectResponse(url, status_code=302)
-    resp.set_cookie(STATE_COOKIE, state, max_age=600, httponly=True, samesite="lax")
+    resp.set_cookie(STATE_COOKIE, state, max_age=600, httponly=True, samesite="lax",
+                    secure=s.public_base_url.startswith("https"))
     return resp
 
 
 @router.get("/callback")
 async def callback(request: Request, code: str = "", state: str = ""):
     s = get_settings()
-    if not code or not state or state != request.cookies.get(STATE_COOKIE):
+    if not code or not state or not hmac.compare_digest(state, request.cookies.get(STATE_COOKIE) or ""):
         raise HTTPException(400, "登录状态不对，请重新登录")
     redirect_uri = s.public_base_url.rstrip("/") + "/admin/callback"
     async with httpx.AsyncClient(base_url=s.feishu_domain, timeout=15) as c:
@@ -136,7 +137,9 @@ async def callback(request: Request, code: str = "", state: str = ""):
     info = u.get("data") or {}
     if not info.get("open_id"):
         raise HTTPException(400, f"读不到用户信息：{u.get('msg')}")
-    return _login_response(info["open_id"], info.get("name") or "")
+    resp = _login_response(info["open_id"], info.get("name") or "")
+    resp.delete_cookie(STATE_COOKIE)  # state 只用一次
+    return resp
 
 
 @router.get("/dev-login")

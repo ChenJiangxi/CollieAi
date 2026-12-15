@@ -106,12 +106,12 @@ def knowledge_filter(kind: str, state: str, scope: str, args: list, q: str, agen
     return " AND ".join(where), wargs
 
 
-@router.get("/api/knowledge")
 def curator(r: dict) -> str:
     """知识署名：整理它的岗位助手名字（删掉的助手和 Collie 自己整理的都写 Collie 的名字）。"""
     return agents.name_of(r.get("agent") or "") or get_settings().bot_name
 
 
+@router.get("/api/knowledge")
 async def knowledge_list(kind: str = "experiences", chat: str = "", state: str = "", q: str = "", offset: int = 0,
                          agent: str = "", user: dict = Depends(current)) -> dict:
     state = _check_kind(kind, state)

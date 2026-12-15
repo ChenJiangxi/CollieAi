@@ -25,6 +25,7 @@ import hmac
 import json
 import logging
 import time
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
@@ -46,6 +47,35 @@ app.include_router(admin_collab.router)
 app.include_router(admin_agents.router)
 app.include_router(admin_export.router)
 app.include_router(admin_persons.router)
+
+
+_UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
+_SERVER_TO_SERVER = ("/api/alarm", "/wecom/callback")  # 设备系统、企业微信服务器调的：靠 token、签名鉴权，不看来源
+
+
+def _same_origin(request: Request) -> bool:
+    """浏览器发来的改动请求（看板、演示页，以后的 /setup、/m）：Origin（没有就看 Referer）必须是本站。
+    登录 cookie 已是 SameSite=Lax，这一步再挡住同站别的子域名、老浏览器发来的跨站请求。
+    两个头都没有的不是浏览器跨站发的（浏览器跨站 POST 一定带 Origin），照常靠 cookie 鉴权。"""
+    src = request.headers.get("origin") or request.headers.get("referer") or ""
+    if not src:
+        return True
+    host = urlsplit(src).netloc.lower()  # Origin 是 "null"（沙箱 iframe、data: 页面）时为空，拒绝
+    own = {request.headers.get("host", "").lower(),
+           request.headers.get("x-forwarded-host", "").split(",")[0].strip().lower()}
+    base = get_settings().public_base_url
+    if base:
+        own.add(urlsplit(base).netloc.lower())
+    return bool(host) and host in own
+
+
+@app.middleware("http")
+async def _csrf(request: Request, call_next):
+    # 演示模式本来谁都能选人登录，也常经预览代理打开（Origin 和 Host 对不上），不查
+    if (request.method in _UNSAFE and not request.url.path.startswith(_SERVER_TO_SERVER)
+            and not get_settings().sim_mode and not _same_origin(request)):
+        return JSONResponse({"detail": "不是从本站页面发出的请求，拒绝"}, status_code=403)
+    return await call_next(request)
 
 
 class Alarm(BaseModel):
@@ -72,7 +102,9 @@ async def healthz() -> dict:
     try:
         await asyncio.wait_for(db.fetchone("SELECT 1"), timeout=5)
     except Exception as e:  # noqa: BLE001  库没连上、被锁住、超时都算
-        problems.append(f"数据库读不了：{e.__class__.__name__} {e}".strip())
+        # 接口不登录就能访问：只说哪项不对，异常原文（可能带库文件路径）写日志
+        logging.getLogger(__name__).warning("健康检查读数据库失败：%s %s", e.__class__.__name__, e)
+        problems.append(f"数据库读不了（{e.__class__.__name__}，详情见日志）")
     idle = time.monotonic() - worker.HEARTBEAT if worker.HEARTBEAT else None
     if idle is not None and idle > WORKER_STALL:
         problems.append(f"提醒轮询 {int(idle // 60)} 分钟没跑完一轮，可能卡住了")

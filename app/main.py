@@ -11,7 +11,7 @@ import sys
 
 import uvicorn
 
-from . import agents, bitable, channels, db, events, feishu, identity, llm, preflight, roles, worker
+from . import agents, bitable, channels, db, events, feishu, identity, llm, logsetup, preflight, roles, worker
 from .config import get_settings
 from .webhook import app
 
@@ -77,7 +77,7 @@ async def amain() -> None:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logsetup.setup()
     asyncio.run(amain())
 
 

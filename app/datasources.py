@@ -14,10 +14,16 @@
 }
 
 安全：
-- 只接受一条 SELECT 或 WITH 语句，挡掉写操作和危险函数；没写 LIMIT 的自动加上。
-- 用只读方式连接（SQLite 用 mode=ro，PostgreSQL 和 MySQL 用只读事务），并设超时。
+- 只接受一条 SELECT 或 WITH 语句，挡掉写操作和危险函数（pg_ 开头的、dblink、lo_、*_to_xml、set_config 等）；
+  最外层没写 LIMIT 的自动加上，写了比 max_rows 大的改成 max_rows。
+- 配了 tables 的数据源，查询只能用 tables 里列的表（用 sqlglot 按方言解析，表名不在里面就拒绝，系统表、
+  information_schema 也一样）；群里的人能借提示词让模型去查别的表，提示里的表清单拦不住。tables 为空不限表。
+- 用只读方式连接（SQLite 用 mode=ro，PostgreSQL 和 MySQL 用只读事务），并设超时（MySQL 另设
+  max_execution_time，超时由库自己停掉查询）；SQLite 单个值最多 1MB。
+- 连不上数据源时群里只说「连不上」，详情（可能带主机、账号）只进服务日志。
 - 每次查询记进 data_queries。
 - 外部群（有企业外的人）不吃 "*"，全局管理员在外部群里也只能查配置里明确列了这个群的数据源。
+  私聊时，不是任何内部群成员的人（企业外的人）也不吃 "*"。
 - 最稳妥的做法仍是在数据库那边给一个只读账号，只开放需要的视图。
 """
 
@@ -31,7 +37,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from . import agents, cards, channels, db, llm, people, usage
+from . import agents, cards, channels, db, identity, llm, people, usage
 from . import timeutil as tu
 from .config import ROOT
 
@@ -41,7 +47,13 @@ _cache: dict = {"mtime": 0.0, "data": {"sources": [], "watches": []}}
 FORBIDDEN = re.compile(
     r"\b(insert|update|delete|drop|alter|create|replace|truncate|attach|detach|pragma|grant|revoke|merge|call|exec|"
     r"execute|copy|vacuum|reindex|load_file|outfile|dumpfile|sleep|benchmark|pg_sleep|set|lock|unlock|handler)\b", re.I)
+# 函数调用：读服务器文件、踢连接、执行另一段 SQL（dblink、query_to_xml 绕开表限制）、改设置、睡眠
+DANGEROUS_FN = re.compile(
+    r"(?i)\b(pg_\w+|dblink\w*|lo_\w+|\w*_to_xml\w*|set_config|load_extension|readfile|writefile|fts3_tokenizer|"
+    r"sys_\w+|get_lock|release_lock|sleep\w*|benchmark)[\"`]?\s*\(")
 QUERY_TIMEOUT = 15
+MAX_VALUE_BYTES = 1_000_000  # SQLite 单个值的上限：randomblob(9 亿) 这类不至于把进程内存撑爆
+_DIALECTS = {"sqlite": "sqlite", "postgres": "postgres", "mysql": "mysql"}
 
 SQL_SYSTEM = """你把业务问题翻译成一条只读 SQL。只能用下面列出的数据源、表和字段，方言按数据源的类型写。
 今天是 {today}。只输出 JSON：
@@ -83,21 +95,84 @@ def _source(name: str) -> dict | None:
     return next((s for s in config().get("sources") or [] if s.get("name") == name), None)
 
 
-def validate(sql: str, max_rows: int = 200) -> str:
+def validate(sql: str, max_rows: int = 200, tables: dict | list | None = None, kind: str = "") -> str:
+    """校验并返回要执行的那条查询（去掉注释、补上或压低 LIMIT）。tables 不为空时只许用这些表。"""
     s = re.sub(r"/\*.*?\*/", " ", sql or "", flags=re.S)
-    s = re.sub(r"--[^\n]*", " ", s).strip().rstrip(";").strip()
+    s = re.sub(r"--[^\n]*", " ", s)
+    if kind == "mysql":  # MySQL 的 # 也是注释：不去掉的话，补在后面的 LIMIT 会落进注释里
+        s = re.sub(r"#[^\n]*", " ", s)
+    s = s.strip().rstrip(";").strip()
     if not s:
         raise ValueError("没有生成查询")
     if ";" in s:
         raise ValueError("只能有一条语句")
     if not re.match(r"^(select|with)\b", s, re.I):
         raise ValueError("只允许查询（SELECT）")
-    bad = FORBIDDEN.search(s)
+    bad = FORBIDDEN.search(s) or DANGEROUS_FN.search(s)
     if bad:
-        raise ValueError(f"查询里有不允许的词：{bad.group(0)}")
-    if not re.search(r"\blimit\s+\d+", s, re.I):
-        s += f" LIMIT {max_rows}"
+        raise ValueError(f"查询里有不允许的词：{bad.group(1) if bad.re is DANGEROUS_FN else bad.group(0)}")
+    if tables:
+        check_tables(s, tables, kind)
+    # 只看最外层（语句末尾）的 LIMIT：子查询里的 LIMIT 1 不算；MySQL 的「LIMIT 偏移, 行数」看第二个数
+    tail = re.search(r"\blimit\s+(\d+)(?:\s*,\s*(\d+)|\s+offset\s+\d+)?\s*$", s, re.I)
+    if not tail:
+        s += f"\nLIMIT {max_rows}"
+    else:
+        k = 2 if tail.group(2) else 1
+        if int(tail.group(k)) > max_rows:
+            s = s[:tail.start(k)] + str(max_rows) + s[tail.end(k):]
     return s
+
+
+def _table_key(name: str) -> str:
+    return re.sub(r"[`\"\[\]]", "", str(name)).strip().lower()
+
+
+def check_tables(sql: str, tables: dict | list, kind: str = "") -> None:
+    """查询只能用 tables 里列的表（键可以带库名或 schema，如 mes.orders）。按数据源方言解析；
+    WITH 只认最外层的，而且 WITH 子查询里只能引用排在它前面的 WITH 名字：同名时引的其实是真表
+    （WITH hr AS (SELECT * FROM hr) 里的 hr 是真表），不能拿 WITH 名字盖住没开放的表。"""
+    try:
+        import sqlglot
+        from sqlglot import exp
+    except ImportError:
+        raise ValueError("服务器没装 sqlglot，限定表的查询用不了（pip install -r requirements.txt）") from None
+    allowed = {_table_key(k) for k in tables}
+    short = {k.rsplit(".", 1)[-1] for k in allowed}
+    try:
+        trees = [t for t in sqlglot.parse(sql, read=_DIALECTS.get(kind) or None) if t is not None]
+    except sqlglot.errors.SqlglotError as e:  # 解析不了的不放行，交给模型改
+        raise ValueError(f"查询解析不了：{str(e).splitlines()[0][:150]}") from None
+    if len(trees) != 1 or not isinstance(trees[0], exp.Query):
+        raise ValueError("只允许一条查询")
+    tree = trees[0]
+    top = tree.args.get("with_") or tree.args.get("with")  # sqlglot 新版叫 with_
+    if any(w is not top for w in tree.find_all(exp.With)):
+        raise ValueError("WITH 只能写在最外层")
+    if top is not None and top.args.get("recursive"):
+        raise ValueError("不支持 WITH RECURSIVE")
+    ctes = list(top.expressions) if top is not None else []
+    names = [_table_key(c.alias_or_name) for c in ctes]
+    inside: dict[int, int] = {}  # 表节点 -> 它在第几个 WITH 子查询里
+    for i, cte in enumerate(ctes):
+        for t in cte.this.find_all(exp.Table):
+            inside[id(t)] = i
+    bad: list[str] = []
+    for t in tree.find_all(exp.Table):
+        name = _table_key(t.name)
+        if not name:  # generate_series(…) 这类表函数
+            bad.append(t.sql()[:40])
+            continue
+        qual = [_table_key(x) for x in (t.catalog, t.db) if x]
+        if not qual and name in (names[:inside[id(t)]] if id(t) in inside else names):
+            continue  # 引用的是 WITH 起的名字
+        full = ".".join([*qual, name])
+        if full in allowed or (not qual and name in short) or (qual in (["public"], ["main"]) and name in allowed):
+            continue
+        bad.append(full)
+    if bad:
+        raise ValueError("这个数据源只开放了 " + "、".join(sorted(allowed)) + "，查询用到了 "
+                         + "、".join(dict.fromkeys(bad)))
 
 
 def _dsn(src: dict) -> str:
@@ -111,6 +186,7 @@ def _dsn(src: dict) -> str:
 
 def _sqlite_query(path: str, sql: str, max_rows: int) -> list[dict]:
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+    conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
     deadline = time.monotonic() + QUERY_TIMEOUT
     conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 10000)  # 超时就中断
     conn.row_factory = sqlite3.Row
@@ -131,7 +207,10 @@ async def execute(src: dict, sql: str) -> list[dict]:
         return await asyncio.to_thread(_sqlite_query, dsn, sql, max_rows)
     if kind == "postgres":
         import asyncpg  # 可选依赖：pip install asyncpg
-        conn = await asyncpg.connect(dsn, timeout=10)
+        try:
+            conn = await asyncpg.connect(dsn, timeout=10)
+        except Exception as e:  # noqa: BLE001  报错里可能有主机、账号：群里和模型只看到「连不上」
+            raise _unreachable(src, e) from None
         try:
             async with conn.transaction(readonly=True):
                 rows = await conn.fetch(sql, timeout=QUERY_TIMEOUT)
@@ -140,12 +219,22 @@ async def execute(src: dict, sql: str) -> list[dict]:
             await conn.close()
     if kind == "mysql":
         import aiomysql  # 可选依赖：pip install aiomysql
-        from urllib.parse import urlparse
-        u = urlparse(dsn)
-        conn = await aiomysql.connect(host=u.hostname, port=u.port or 3306, user=u.username, password=u.password or "",
-                                      db=u.path.lstrip("/"), connect_timeout=10, cursorclass=aiomysql.DictCursor)
+        from urllib.parse import unquote, urlparse
+        try:
+            u = urlparse(dsn)  # 密码里有 # ? / 没转义时 u.port 会报错，报错里带着半截密码
+            conn = await aiomysql.connect(host=u.hostname, port=u.port or 3306, user=unquote(u.username or ""),
+                                          password=unquote(u.password or ""), db=u.path.lstrip("/"), connect_timeout=10,
+                                          cursorclass=aiomysql.DictCursor)
+        except Exception as e:  # noqa: BLE001
+            raise _unreachable(src, e) from None
         try:
             async with conn.cursor() as cur:
+                for limit in (f"max_execution_time={QUERY_TIMEOUT * 1000}", f"max_statement_time={QUERY_TIMEOUT}"):
+                    try:  # MySQL 5.7.8+ / MariaDB：超时由库自己停掉查询（只断开连接的话库里还在跑）
+                        await cur.execute(f"SET SESSION {limit}")
+                        break
+                    except Exception:  # noqa: BLE001  不认这个变量就试下一个
+                        continue
                 await cur.execute("START TRANSACTION READ ONLY")
                 await asyncio.wait_for(cur.execute(sql), QUERY_TIMEOUT)
                 rows = await cur.fetchmany(max_rows)
@@ -154,6 +243,11 @@ async def execute(src: dict, sql: str) -> list[dict]:
         finally:
             conn.close()
     raise ValueError(f"不支持的数据源类型：{kind}")
+
+
+def _unreachable(src: dict, e: Exception) -> ValueError:
+    log.warning("连不上数据源 %s（%s）：检查连接串、网络和账号", src.get("name"), e.__class__.__name__)
+    return ValueError(f"连不上数据源 {src.get('label') or src.get('name')}，详情在服务日志里")
 
 
 def _plain(rows: list[dict]) -> list[dict]:
@@ -174,7 +268,15 @@ def _schema(srcs: list[dict]) -> str:
 
 async def ask(question: str, chat_id: str, asker: str) -> dict:
     chat = await db.fetchone("SELECT external FROM chats WHERE chat_id=?", (chat_id,))
-    srcs = sources_for(chat_id, asker, bool((chat or {}).get("external")))
+    if chat is None:  # 私聊：企业外的人（不在任何内部群里）按外部算
+        ids = identity.aliases(asker)
+        inside = await db.fetchone(
+            "SELECT 1 FROM members m JOIN chats c ON c.chat_id=m.chat_id WHERE m.left_at=0 AND c.external=0 "
+            f"AND m.open_id IN ({','.join('?' * len(ids))}) LIMIT 1", ids)
+        external = not inside
+    else:
+        external = bool(chat.get("external"))
+    srcs = sources_for(chat_id, asker, external)
     if not srcs:
         return {"error": "这个群还没有接业务数据，或者没有查询权限"}
     system = SQL_SYSTEM.format(today=tu.local().strftime("%Y-%m-%d"))
@@ -190,7 +292,7 @@ async def ask(question: str, chat_id: str, asker: str) -> dict:
             return {"error": data.get("explain") or "这个问题现有的数据查不了"}
         src = next((s for s in srcs if s["name"] == data.get("source")), srcs[0])
         try:
-            sql = validate(str(data["sql"]), int(src.get("max_rows") or 200))
+            sql = validate(str(data["sql"]), int(src.get("max_rows") or 200), src.get("tables"), src.get("type", "sqlite"))
             rows = _plain(await execute(src, sql))
             await db.execute("INSERT INTO data_queries(chat_id, asker, source, question, sql, rows, created_at)"
                              " VALUES(?,?,?,?,?,?,?)", (chat_id, asker, src["name"], question, sql, len(rows), tu.now()))
@@ -221,7 +323,7 @@ async def run_watches() -> None:
             log.warning("监控 %s 的数据源 %s 不存在", name, w.get("source"))
             continue
         try:
-            rows = _plain(await execute(src, validate(w["sql"], int(src.get("max_rows") or 200))))
+            rows = _plain(await execute(src, validate(w["sql"], int(src.get("max_rows") or 200), kind=src.get("type", "sqlite"))))
         except Exception as e:
             log.warning("监控 %s 查询失败：%s", name, e)
             continue

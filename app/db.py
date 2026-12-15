@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS members (
   open_id TEXT NOT NULL,
   name TEXT DEFAULT '',
   updated_at INTEGER NOT NULL,
+  left_at INTEGER DEFAULT 0,  -- 不在群里了（读成员名单时没有他）或只是消息里 @ 到过：行留着显示名字，不算群成员
   PRIMARY KEY (chat_id, open_id)
 );
 CREATE INDEX IF NOT EXISTS members_open_id ON members(open_id);
@@ -583,6 +584,8 @@ MIGRATIONS = [
     ("ticket_links", "kind", "TEXT DEFAULT 'link'"),
     # 跨平台同步：企业微信的卡片发出去就改不了，状态或负责人变了在那边补一句，记下上次说的
     ("ticket_links", "synced", "TEXT DEFAULT ''"),
+    # 群成员：退了群的、只是被 @ 到过的标 left_at，看工单的范围（people.visible_chats）不算他们
+    ("members", "left_at", "INTEGER DEFAULT 0"),
     ("tickets", "war_room", "TEXT DEFAULT ''"),
     # 设备告警自动派单：处置要求（有它的单卡片按维修工单样式画）
     ("tickets", "instructions", "TEXT DEFAULT ''"),

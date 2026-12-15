@@ -72,8 +72,12 @@ async def ensure_chat(chat_id: str, force: bool = False) -> dict:
                 for m in members:
                     await db.execute(
                         "INSERT INTO members(chat_id, open_id, name, updated_at) VALUES(?,?,?,?) "
-                        "ON CONFLICT(chat_id, open_id) DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at",
-                        (chat_id, m.get("member_id", ""), m.get("name", ""), now))
+                        "ON CONFLICT(chat_id, open_id) DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at, "
+                        "left_at=0", (chat_id, m.get("member_id", ""), m.get("name", ""), now))
+                if any(m.get("member_id") for m in members):
+                    # 名单里没有的人标成不在群里（退群、被移出、只是被 @ 过）：不删，名字还要用来显示历史记录
+                    await db.execute("UPDATE members SET left_at=? WHERE chat_id=? AND left_at=0 AND updated_at<?",
+                                     (now, chat_id, now))
                 try:  # 统一身份：登记账号，需要时后台读手机号邮箱归并
                     await identity.observe_members(chat_id, members)
                 except Exception:
@@ -103,7 +107,7 @@ async def update_settings(chat_id: str, changes: dict) -> dict:
 
 
 async def members(chat_id: str) -> list[dict]:
-    return await db.fetchall("SELECT open_id, name FROM members WHERE chat_id=? ORDER BY name", (chat_id,))
+    return await db.fetchall("SELECT open_id, name FROM members WHERE chat_id=? AND left_at=0 ORDER BY name", (chat_id,))
 
 
 async def name_of(open_id: str, chat_id: str = "") -> str:
@@ -117,19 +121,24 @@ async def name_of(open_id: str, chat_id: str = "") -> str:
     return (row or {}).get("name") or "某同事"
 
 
-async def remember_name(chat_id: str, open_id: str, name: str) -> None:
-    """消息事件里 @ 到的人自带名字，顺手记下。"""
+async def remember_name(chat_id: str, open_id: str, name: str, member: bool = True) -> None:
+    """记下这个人在这个群里的名字。member=False：消息里 @ 到的人（不一定在群里），只记名字，不算群成员。"""
     if not (chat_id and open_id and name):
+        return
+    if not member:
+        await db.execute(
+            "INSERT INTO members(chat_id, open_id, name, updated_at, left_at) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(chat_id, open_id) DO UPDATE SET name=excluded.name", (chat_id, open_id, name, 0, tu.now()))
         return
     await db.execute(
         "INSERT INTO members(chat_id, open_id, name, updated_at) VALUES(?,?,?,?) "
-        "ON CONFLICT(chat_id, open_id) DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at",
+        "ON CONFLICT(chat_id, open_id) DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at, left_at=0",
         (chat_id, open_id, name, tu.now()))
 
 
 async def in_chat(chat_id: str, open_id: str) -> bool | None:
     """现查飞书：这个人在不在群里，查不了返回 None。
-    不用 members 表判断：消息里 @ 到的人也会记进去，退群的人也不删，拿它判断会漏拉。"""
+    不用 members 表判断：它几个小时才按名单刷新一次，刚退群的人还没标出来，拿它判断会漏拉。"""
     try:
         items = await channels.chat_members(chat_id)
     except channels.ChannelError as e:
@@ -145,7 +154,8 @@ async def pull_in(chat_id: str, open_id: str) -> tuple[str, str]:
     async with lock:
         here = await in_chat(chat_id, open_id)
         if here is None:  # 查不了成员就看缓存：缓存里有就当他在，没有再试着拉
-            here = bool(await db.fetchone("SELECT 1 FROM members WHERE chat_id=? AND open_id=?", (chat_id, open_id)))
+            here = bool(await db.fetchone("SELECT 1 FROM members WHERE chat_id=? AND open_id=? AND left_at=0",
+                                          (chat_id, open_id)))
         if here:
             return "in", ""
         try:
@@ -189,11 +199,12 @@ async def knowledge_chats(chat_id: str) -> list[str]:
 
 
 async def visible_chats(open_id: str) -> list[str] | None:
-    """这个人能看哪些群的工单：他（任一平台的账号）在的群；全局管理员返回 None（全部）。"""
+    """这个人能看哪些群的工单：他（任一平台的账号）在的群（退了群的不算）；全局管理员返回 None（全部）。"""
     if is_admin(open_id):
         return None
     ids = identity.aliases(open_id)
-    rows = await db.fetchall(f"SELECT DISTINCT chat_id FROM members WHERE open_id IN ({','.join('?' * len(ids))})", ids)
+    rows = await db.fetchall(f"SELECT DISTINCT chat_id FROM members WHERE left_at=0 AND open_id IN "
+                             f"({','.join('?' * len(ids))})", ids)
     return [r["chat_id"] for r in rows]
 
 

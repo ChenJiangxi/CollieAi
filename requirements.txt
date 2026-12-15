@@ -8,3 +8,4 @@ fastapi>=0.115
 uvicorn[standard]>=0.30
 python-dotenv>=1.0
 tzdata>=2024.1      # 精简版 Linux 镜像没有时区数据
+sqlglot>=25         # 问业务数据：按数据源方言解析模型写的 SQL，只放行数据源配置里列了的表

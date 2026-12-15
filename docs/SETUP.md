@@ -464,11 +464,15 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 
 服务默认只听 `127.0.0.1`，对外要放在反向代理后面。演示模式不走飞书登录，登录页直接选一个人（只列出全局管理员，和管着群的群主、负责人、主管、厂长）。
 
+看板上改东西的请求（保存群设置、改角色、取消代理、停用规矩等）会核对浏览器带的来源（Origin，没有就看 Referer），必须是本站：和请求的 Host、反向代理传的 `X-Forwarded-Host` 或 `PUBLIC_BASE_URL` 的主机名一致，否则回 403「不是从本站页面发出的请求」。看板能打开、一保存就 403 时，检查 `PUBLIC_BASE_URL` 是不是浏览器地址栏里的那个地址（含端口），或者让反向代理传原来的 Host。登录 cookie 是 HttpOnly、SameSite=Lax，`PUBLIC_BASE_URL` 是 https 时带 Secure。
+
+日志里不会出现凭据：httpx 的请求日志（地址里带企业微信的 corpsecret、access_token）不输出，飞书、钉钉 SDK 打出的连接地址里的 ticket、access_key 打码。
+
 ## 业务数据与风险监控配置
 
 在 `DATASOURCES_FILE`（默认 `data/datasources.json`）里写数据源和监控规则，格式见 `app/datasources.py` 开头的说明。监控查出风险时由哪个岗位助手发，写在这条监控的 `agent` 里（`plan`、`material` 这类助手的 key），不写就按监控名字归，见上面「岗位助手」的巡检。支持 SQLite、PostgreSQL、MySQL；后两种要另装 `asyncpg` 或 `aiomysql`。带密码的连接串放进环境变量，用 `dsn_env` 指定变量名。外部群（有企业外的人）不在 `"chats": "*"` 的范围里，要查必须把群 ID 单独写进 `chats`；全局管理员在外部群里也一样。
 
-最稳妥的做法是在数据库那边建一个只读账号，只开放需要的视图。Collie 这边也做了限制：只接受一条 SELECT、用只读连接、设超时、限行数。
+最稳妥的做法是在数据库那边建一个只读账号，只开放需要的视图，不要给超级用户或能读服务器文件的角色。Collie 这边也做了限制：只接受一条 SELECT、用只读连接、设超时（MySQL 另设 `max_execution_time`，超时由库自己停掉查询）、最外层强制 LIMIT 不超过 `max_rows`；挡掉读文件、踢连接、执行另一段 SQL 的函数（`pg_` 开头的、`dblink`、`lo_`、`query_to_xml` 等）。**数据源配了 `tables` 的，查询只能用这些表**：Collie 用 sqlglot 按数据源的方言解析模型写的 SQL，用到没列出的表（包括 `information_schema` 和系统表）就拒绝，免得有人在群里借提示词让模型去查别的表；`tables` 的键可以带库名或 schema（`mes.orders`），PostgreSQL 的 `public.` 前缀不用写。`tables` 留空不限表（只适合账号本身就只能读需要的视图时）。私聊时，不在任何内部群里的人（企业外的人）也不吃 `"*"`。连不上数据源时，群里只说连不上，详情只写进服务日志。
 
 ## 代码模块结构
 
