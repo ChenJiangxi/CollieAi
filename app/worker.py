@@ -238,6 +238,8 @@ async def cleanup() -> None:
         return
     cutoff = tu.now() - days * 86400
     await db.execute("DELETE FROM messages WHERE created_at<? AND processed=1", (cutoff,))
+    # 钉钉、企业微信的消息对应关系：卡片留着（工单卡片过很久还要更新），其余跟群消息一样到期删
+    await db.execute("DELETE FROM channel_messages WHERE created_at<? AND kind!='card'", (cutoff,))
     await db.execute("DELETE FROM minutes_seen WHERE created_at<?", (cutoff,))
 
 

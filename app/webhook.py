@@ -1,6 +1,7 @@
 """HTTP 入口：健康检查，以及给设备、MES、巡检系统推告警用的接口（按群设置 auto_dispatch 直接派单或出待确认卡，见 alarms.py）。
 
 GET /healthz：飞书长连接在跑、数据库能读、提醒轮询最近 20 分钟内跑完过一轮，才回 200，否则 503 并写明哪项不对。
+  接了钉钉的，返回里多一项 dingtalk（Stream 长连接的状态：已连上、正在连或出错原因），它不影响 200 / 503。
   Docker 的 HEALTHCHECK 用 python -m app.healthcheck 调它。
 
 POST /api/alarm
@@ -68,8 +69,13 @@ async def healthz() -> dict:
         problems.append(f"提醒轮询 {int(idle // 60)} 分钟没跑完一轮，可能卡住了")
     if problems:
         raise HTTPException(503, "；".join(problems))
-    return {"ok": True, "feishu_ws": events.ws_alive(), "worker_idle_seconds": int(idle) if idle is not None else None,
-            "time": tu.fmt_model(tu.now())}
+    out = {"ok": True, "feishu_ws": events.ws_alive(), "worker_idle_seconds": int(idle) if idle is not None else None,
+           "time": tu.fmt_model(tu.now())}
+    from . import channels
+    for ch in channels.enabled():  # 钉钉 Stream 等：只报状态，不算不健康（断了自己重连，不该连飞书一起重启）
+        if ch.status():
+            out[ch.platform] = ch.status()
+    return out
 
 
 @app.post("/api/alarm")

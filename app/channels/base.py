@@ -77,6 +77,18 @@ class Channel:
     def _no(self, what: str):
         raise Unsupported(self.platform, what)
 
+    # ---- 收消息 ----
+    def start(self, loop) -> None:
+        """起收消息的长连接（钉钉 Stream）；loop 是主事件循环，收到的消息转交给它处理。
+        飞书的长连接在 events.start_ws 里起；企业微信走 HTTP 回调，挂在 webhook.py 上，这里什么都不做。"""
+
+    def status(self) -> str:
+        """收消息的连接现在怎么样（/healthz、体检显示用）；空串表示没起或不适用。"""
+        return ""
+
+    async def close(self) -> None:
+        """退出前关掉自己的 HTTP 连接（飞书的由 app.feishu.close 关）。"""
+
     # ---- 消息 ----
     async def send_text(self, chat_id: str, text: str) -> str:
         self._no("发文字")
@@ -131,11 +143,14 @@ class Channel:
 
 def inbound_message(message_id: str, chat_id: str, sender: str, text: str, *, chat_type: str = "group",
                     sender_type: str = "user", mentions: list[dict] | None = None, mentions_bot: bool = False,
-                    create_time: int = 0, parent_id: str = "", root_id: str = "") -> dict:
+                    create_time: int = 0, parent_id: str = "", root_id: str = "",
+                    images: list[str] | None = None) -> dict:
     """其他平台收到的一条消息，整理成飞书 im.message.receive_v1 事件的样子交给 events.on_message。
     编号都要带前缀；mentions 是 [{name, id}]（id 是被 @ 的人的编号）；mentions_bot：这条 @ 了我们的机器人
     （钉钉、企微机器人只收得到 @ 它的消息，适配层自己判断，events 不再按飞书的机器人编号比）。
-    文字里的 @ 写成「@名字」就行：这里给每个 @ 编一个飞书那样的占位 key，events.message_text 再换回「@名字」。"""
+    文字里的 @ 写成「@名字」就行：这里给每个 @ 编一个飞书那样的占位 key，events.message_text 再换回「@名字」。
+    images：消息里图片的下载编号（渠道的 download_resource 认的那种），整理成飞书富文本（post）里的 img，
+    events 照样把它写成「[图片]」、配了看图模型时下载来看。"""
     wire, ms = text, []
     for i, m in enumerate(mentions or []):
         key = f"@_user_{i + 1}"
@@ -143,9 +158,14 @@ def inbound_message(message_id: str, chat_id: str, sender: str, text: str, *, ch
         if name and f"@{name}" in wire:
             wire = wire.replace(f"@{name}", key, 1)
         ms.append({"key": key, "id": {"open_id": m.get("id") or ""}, "name": name})
+    msg_type, content = "text", {"text": wire}
+    if images:
+        msg_type = "post"
+        content = {"title": "", "content": [[{"tag": "text", "text": wire}] if wire else [],
+                                            [{"tag": "img", "image_key": k} for k in images if k]]}
     return {
-        "message": {"message_id": message_id, "chat_id": chat_id, "chat_type": chat_type, "message_type": "text",
-                    "content": json.dumps({"text": wire}, ensure_ascii=False), "mentions": ms,
+        "message": {"message_id": message_id, "chat_id": chat_id, "chat_type": chat_type, "message_type": msg_type,
+                    "content": json.dumps(content, ensure_ascii=False), "mentions": ms,
                     "create_time": str(int(create_time) * 1000) if create_time else "",
                     "parent_id": parent_id, "root_id": root_id, "mentions_bot": bool(mentions_bot)},
         "sender": {"sender_id": {"open_id": sender}, "sender_type": sender_type},

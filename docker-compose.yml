@@ -26,6 +26,9 @@ services:
       AGENT_MATERIAL_APP_SECRET: ${AGENT_MATERIAL_APP_SECRET:-}
       AGENT_SAFETY_APP_ID: ${AGENT_SAFETY_APP_ID:-}
       AGENT_SAFETY_APP_SECRET: ${AGENT_SAFETY_APP_SECRET:-}
+      # 钉钉（可选）：企业内部应用的 Client ID、Client Secret，见 docs/SETUP.md「钉钉」
+      DINGTALK_CLIENT_ID: ${DINGTALK_CLIENT_ID:-}
+      DINGTALK_CLIENT_SECRET: ${DINGTALK_CLIENT_SECRET:-}
       # 业务数据源 dsn_env 指定的连接串变量也要加在这里，比如 ERP_DSN: ${ERP_DSN:-}
     volumes:
       - ./data:/app/data

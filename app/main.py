@@ -1,6 +1,7 @@
 """启动：python -m app.main
 
 主线程跑一个事件循环：提醒轮询、HTTP 接口、所有业务处理；飞书长连接在单独线程里收事件，转交过来。
+配了钉钉的，钉钉 Stream 长连接在另一个线程里收消息和卡片回调，同样转交过来（app/channels/dingtalk.py）。
 """
 
 import asyncio
@@ -9,7 +10,7 @@ import sys
 
 import uvicorn
 
-from . import agents, bitable, db, events, feishu, identity, llm, preflight, roles, worker
+from . import agents, bitable, channels, db, events, feishu, identity, llm, preflight, roles, worker
 from .config import get_settings
 from .webhook import app
 
@@ -54,6 +55,10 @@ async def amain() -> None:
         server.should_exit = True
 
     events.start_ws(asyncio.get_running_loop(), bot.get("open_id", ""), on_ws_dead)
+    for ch in channels.enabled():  # 其他平台收消息的连接（钉钉 Stream）；连不上只记日志、自己重连，不挡飞书
+        if ch.platform != "feishu":
+            ch.start(asyncio.get_running_loop())
+            logging.info("%s：收消息的连接已启动", ch.label)
     worker_task = asyncio.create_task(worker.loop(), name="worker")
     bitable_task = asyncio.create_task(bitable.loop(), name="bitable")  # 拉回多维表的改动，网络慢时不挡提醒
     try:
@@ -63,6 +68,8 @@ async def amain() -> None:
         bitable_task.cancel()
         await llm.close()
         await feishu.close()
+        for ch in channels.enabled():
+            await ch.close()
         await db.close()
     if dead["ws"]:
         sys.exit("飞书长连接断了，进程退出，交给守护进程（docker restart 等）重启")

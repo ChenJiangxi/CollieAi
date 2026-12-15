@@ -91,6 +91,14 @@ class Settings:
     # auto 接了两个以上平台才读；on 一直读（飞书要开通讯录手机号、邮箱权限）；off 不读，只靠绑定码和看板手动合并
     identity_match: str = field(default_factory=lambda: _env("IDENTITY_MATCH", default="auto").lower())
 
+    # 钉钉（可选）：企业内部应用的 Client ID（原 AppKey）、Client Secret（原 AppSecret），和飞书的一样用 secret exec 或
+    # 宿主环境变量传入。机器人编码（robotCode）不填就是 Client ID。卡片模板不填用钉钉 SDK 里的通用卡片模板（标题、正文、
+    # 一排回传按钮）；off 不发卡片，全部发文字，按钮写成「回复 1 确认建单」。见 app/channels/dingtalk.py、docs/SETUP.md「钉钉」
+    dingtalk_client_id: str = field(default_factory=lambda: _env("DINGTALK_CLIENT_ID", "DINGTALK_APP_KEY"))
+    dingtalk_client_secret: str = field(default_factory=lambda: _env("DINGTALK_CLIENT_SECRET", "DINGTALK_APP_SECRET"))
+    dingtalk_robot_code: str = field(default_factory=lambda: _env("DINGTALK_ROBOT_CODE"))
+    dingtalk_card_template: str = field(default_factory=lambda: _env("DINGTALK_CARD_TEMPLATE_ID"))
+
     alarm_token: str = field(default_factory=lambda: _env("ALARM_TOKEN"))
     # 管理者看板：对外访问地址（飞书登录回调用，比如 https://collie.example.com），会话签名密钥（不填就由 App Secret 派生）
     public_base_url: str = field(default_factory=lambda: _env("PUBLIC_BASE_URL"))

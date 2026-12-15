@@ -1,4 +1,5 @@
 lark-oapi>=1.9,<2   # 飞书官方 SDK：长连接收事件和卡片回调
+dingtalk-stream>=0.24,<1   # 钉钉官方 Stream SDK：长连接收机器人消息和卡片回调（不接钉钉也装着，用不到）
 httpx>=0.27
 aiosqlite>=0.20
 fastapi>=0.115

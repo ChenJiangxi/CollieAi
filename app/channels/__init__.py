@@ -24,8 +24,8 @@ __all__ = ["Channel", "ChannelError", "Unsupported", "CAPABILITIES", "inbound_me
 
 # 平台 -> （中文名, 编号前缀）。飞书的编号保持原样，不迁旧数据
 PLATFORMS: dict[str, tuple[str, str]] = {"feishu": ("飞书", ""), "dingtalk": ("钉钉", "ding:"), "wecom": ("企业微信", "wecom:")}
-# 渠道实现按需加载（避免 app.feishu 和这里互相导入）；钉钉、企微在第 28、29 项加上
-_IMPLS = {"feishu": ".feishu:FeishuChannel"}
+# 渠道实现按需加载（避免 app.feishu 和这里互相导入）
+_IMPLS = {"feishu": ".feishu:FeishuChannel", "dingtalk": ".dingtalk:DingTalkChannel"}
 _registry: dict[str, Channel] = {}
 
 

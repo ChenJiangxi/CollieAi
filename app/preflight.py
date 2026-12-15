@@ -152,6 +152,14 @@ def check(sim: bool = False) -> tuple[list[str], list[str]]:
             warns.append("PUBLIC_BASE_URL 没设：看板的飞书登录用不了")
         if s.alarm_token and len(s.alarm_token) < 16:
             warns.append("ALARM_TOKEN 太短，容易被猜到：换成 32 位以上的随机串")
+        if bool(s.dingtalk_client_id) != bool(s.dingtalk_client_secret):
+            errors.append("钉钉只配了 DINGTALK_CLIENT_ID、DINGTALK_CLIENT_SECRET 中的一个：两个都配（钉钉开发者后台应用的"
+                          "「凭证与基础信息」），不用钉钉就两个都不设")
+        elif s.dingtalk_client_id:
+            try:
+                import dingtalk_stream  # noqa: F401
+            except ImportError:
+                errors.append("配了钉钉但没装 dingtalk-stream：pip install -r requirements.txt（Docker 部署重新构建镜像）")
 
     if not s.llm_api_key:
         errors.append("模型密钥没设：设 LLM_API_KEY（用 DeepSeek 时也可以设 DEEPSEEK_API_KEY），用环境变量注入")

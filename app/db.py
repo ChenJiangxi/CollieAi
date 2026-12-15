@@ -524,6 +524,24 @@ CREATE INDEX IF NOT EXISTS identities_person ON identities(person_id);
 CREATE INDEX IF NOT EXISTS identities_mobile ON identities(mobile_hash);
 CREATE INDEX IF NOT EXISTS identities_email ON identities(email_hash);
 
+-- 钉钉、企业微信的消息（飞书不用）：这两个平台的接口不认「回复某条消息」「改某条消息」，所以发出和收到的消息
+-- 都记一笔：消息号 -> 群或私聊对象，回复就发到同一个地方，改卡片按卡片号更新，「回复 1」按这里记的按钮回调。
+-- kind：in 收到的、text 发出的文字（含卡片退化成的文字）、card 发出的卡片；buttons 是按编号排的按钮回调数据
+-- [{"v": 按钮的 value, "t": 按钮文字, "f": [输入框名]}]；digest 是上次发出的内容摘要，内容没变就不再更新。
+CREATE TABLE IF NOT EXISTS channel_messages (
+  message_id TEXT PRIMARY KEY,
+  platform TEXT NOT NULL,
+  chat_id TEXT DEFAULT '',          -- 群（带平台前缀）；单聊里收到的消息是那个单聊会话
+  chat_type TEXT DEFAULT 'group',   -- group / p2p
+  user_id TEXT DEFAULT '',          -- 私信对象，或收到的消息的发送人
+  kind TEXT DEFAULT 'text',
+  buttons TEXT DEFAULT '',
+  digest TEXT DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS channel_messages_chat ON channel_messages(chat_id, created_at);
+CREATE INDEX IF NOT EXISTS channel_messages_user ON channel_messages(user_id, created_at);
+
 CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
