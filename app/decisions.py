@@ -131,11 +131,11 @@ async def end(did: int, actor: str, how: str = "revoked", reason: str = "") -> t
     return True, "已撤销" if how == "revoked" else "已停用"
 
 
-async def search(query: str, chat_ids: list[str] | None, limit: int = 8, include_ended: bool = False) -> list[dict]:
+async def search(query: str, chat_ids: list[str] | None, limit: int = 8) -> list[dict]:
     if chat_ids is not None and not chat_ids:
         return []
     expr, short = knowledge._match_expr(query)
-    status = "" if include_ended else " AND d.status='active'"
+    status = " AND d.status='active'"
     scope, sp = "", []
     if chat_ids is not None:
         scope = f" AND d.chat_id IN ({','.join('?' * len(chat_ids))})"

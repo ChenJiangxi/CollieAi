@@ -523,6 +523,10 @@ async def run() -> None:
     from .. import docs
     await docs.save(STAMPING, "sim-doc-1", "docx", "", "冲压车间模具与设备点检规范", DOC_TEXT, "ou_sim_zhang")
     await _seed_collab(now)
+    # 种子里结案的历史单有的本来就没有经验记录：标成补整理过，免得 worker.recover_archives 每次清空重来都去调模型补整理
+    for r in await db.fetchall("SELECT id FROM tickets t WHERE status='closed' AND NOT EXISTS "
+                               "(SELECT 1 FROM experiences e WHERE e.ticket_id=t.id)"):
+        await db.claim(f"archive_retry:{r['id']}")
 
 
 def _j(x) -> str:

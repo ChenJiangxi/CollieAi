@@ -10,6 +10,7 @@ from collections import defaultdict
 
 from . import db, identity
 from . import timeutil as tu
+from .cards import span
 
 
 def norm(s: str | None) -> str:
@@ -125,10 +126,8 @@ async def profile(open_id: str, chat_ids: list[str] | None, days: int = 365) -> 
         for k in by:
             if t[k]:
                 by[k][t[k]] += 1
-        start = t["confirmed_at"] or t["created_at"]
-        end = t["resolved_at"] or t["closed_at"]
-        if end and start:
-            spans.append(end - start)
+        if (s := span(t)) is not None:
+            spans.append(s)
     spans.sort()
     recent = [t for t in rows if t["closed_at"] > tu.now() - 90 * 86400]
     return {

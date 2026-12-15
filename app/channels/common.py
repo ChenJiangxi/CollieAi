@@ -1,12 +1,21 @@
-"""钉钉、企业微信渠道共用的小工具：查名字、内容摘要、卡片上的字。"""
+"""钉钉、企业微信渠道共用的部分：共同父类 ApiChannel，以及查名字、内容摘要、卡片上的字。"""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 
+import httpx
+
+from ..config import get_settings
 from . import card as card_model
 from . import markup
+from .base import Channel, ChannelError
+
+log = logging.getLogger(__name__)
+
+REPLY_WINDOW = 3 * 86400  # 「回复 1」找最近 3 天里这个群（或单聊）的卡片
 
 
 def digest(obj) -> str:
@@ -103,3 +112,43 @@ def reply_target(rows: list[dict]) -> dict | None:
         if any(((b.get("v") or {}).get("a") or "") != "undo" for b in bs):
             return r
     return None
+
+
+class ApiChannel(Channel):
+    """钉钉、企业微信共用：自己调 HTTP 接口（子类 __init__ 里设 self._http = None），发出的消息和卡片按钮记在
+    channel_messages，卡片放不了输入框时教人「@Collie 回复 编号 意见」。"""
+
+    _http: httpx.AsyncClient | None = None
+
+    def bot_name(self) -> str:
+        return get_settings().bot_name
+
+    def http(self) -> httpx.AsyncClient:
+        if self._http is None:
+            self._http = httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0))
+        return self._http
+
+    def _err(self, code: int, msg: str, path: str) -> ChannelError:
+        return ChannelError(code, msg, path, self.platform)
+
+    async def _row(self, message_id: str) -> dict | None:
+        from .. import db
+        return await db.fetchone("SELECT * FROM channel_messages WHERE message_id=?", (message_id,))
+
+    def _buttons(self, c: card_model.Card) -> list[dict]:
+        inputs = [i.name for i in c.inputs()]
+        return [{"v": b.value, "t": b.text, **({"f": inputs} if b.submit and inputs else {})} for b in c.buttons()]
+
+    def _hint(self, c: card_model.Card, group: bool) -> str:
+        """卡片里放不了输入框：告诉大家怎么带着意见点按钮。"""
+        if not c.inputs():
+            return ""
+        n = next((i for i, b in enumerate(c.buttons(), 1) if b.submit), 1)
+        lead = f"@{self.bot_name()} " if group else ""
+        return f"要写意见：{lead}回复「编号 意见」，比如「{lead}{n} 同意，注意二次确认」"
+
+    async def _answer(self, message_id: str, text: str) -> None:
+        try:
+            await self.reply_text(message_id, text)
+        except ChannelError as e:
+            log.warning("%s回复没发出去：%s", self.label, e)

@@ -80,7 +80,6 @@ BUILTIN = [
      "persona": "负责安全：受伤、隐患、防护、劳保、危化品、消防。先提醒停下危险作业、保护现场、需要时送医，再讲以前的处理"
                 "和相关规矩；安全的事不往后拖，该停线就说停线。"},
 ]
-BUILTIN_KEYS = [a["key"] for a in BUILTIN]
 
 _cache: list[dict] = []  # 全部助手（含停用的），按 sort 排
 

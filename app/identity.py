@@ -32,7 +32,8 @@ CODE_TTL = 600            # 绑定码 10 分钟内有效
 CHECK_EVERY = 7 * 86400   # 同一个账号的手机号邮箱一周读一次
 BATCH = 50                # 飞书「批量获取用户信息」一次最多 50 个
 MAX_TRIES = 5             # 一个账号一小时内最多输错几次绑定码
-SYSTEM = ("", "bot", "bitable")
+BOTS = ("bot", "bitable")  # 不是人：机器人按群聊自动做的、多维表拉回来的；不能当提出人、负责人，也没有名字
+SYSTEM = ("", *BOTS)
 HOW = {"": "", "mobile": "手机号相同", "email": "邮箱相同", "code": "绑定码", "admin": "管理员合并", "split": "管理员拆开"}
 
 _person: dict[str, int] = {}       # 账号 -> 人

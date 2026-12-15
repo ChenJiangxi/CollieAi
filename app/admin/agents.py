@@ -16,7 +16,8 @@ from pydantic import BaseModel
 from .. import agents, db, knowledge, tickets
 from .. import timeutil as tu
 from ..config import get_settings
-from .api import _chats, _in, _median, _span
+from ..cards import span
+from .api import _chats, _in, _median
 from .auth import current
 from .pages import _me, _page
 
@@ -177,7 +178,7 @@ async def _stats(user: dict, days: int) -> dict[str, dict]:
             r["new"] += 1
         if t["status"] == "closed" and (t["closed_at"] or 0) >= since:
             r["closed"] += 1
-            r["spans"].append(_span(t))
+            r["spans"].append(span(t))
             if t["due_at"]:
                 r["due"] += 1
                 r["on_time"] += 1 if (t["resolved_at"] or t["closed_at"]) <= t["due_at"] else 0

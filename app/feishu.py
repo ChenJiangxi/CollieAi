@@ -10,8 +10,7 @@ import httpx
 
 from .channels import card as card_model
 from .channels.base import ChannelError
-from .channels.markup import at, card_at  # noqa: F401  文字和卡片里的 @（各渠道共用一种写法）
-from .channels.voice import OWN_APPS, SPEAKER, VOICES, Voice, current_voice, speaking_as  # noqa: F401
+from .channels.voice import OWN_APPS, VOICES, Voice, current_voice
 from .config import get_settings
 
 log = logging.getLogger(__name__)
@@ -109,7 +108,7 @@ async def bot_info(app: "Voice | None" = None) -> dict:
 # 没配、或者它的机器人不在这个群、发失败了，就用主机器人发，卡片标题前加「质量助手 · 」，文字前加「【质量助手】」。
 # 卡片只能由发它的机器人更新，所以用助手自己的应用发出的消息记在 agent_messages 表里，patch_card 照着找回同一个应用。
 # 私信一律由主机器人发（岗位助手的应用不一定把所有人都加进了可用范围）。
-# Voice、VOICES、OWN_APPS、SPEAKER、speaking_as、current_voice 定义在 channels/voice.py（各渠道共用），这里照旧能用。
+# Voice、VOICES、OWN_APPS、current_voice 定义在 channels/voice.py（各渠道共用），这里照旧能用。
 
 _AT_TEXT = re.compile(r'<at user_id="([^"]+)">')
 _AT_CARD = re.compile(r"<at id=([^>\s]+)>")

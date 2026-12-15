@@ -12,15 +12,13 @@ tickets.signoff 存本轮会签：[{"role", "who"（开始会签时谁担任这�
 代理（delegations.py）：签字的人请假时，@ 改找代理人，代理人在代理期内能替他签；步骤里的 proxy 记开始会签时谁在代理（卡片显示用）。"""
 
 import json
-import logging
 import re
 
-from . import cards, db, delegations, feishu, identity, people, roles
+from . import cards, db, delegations, identity, people, roles
 from . import timeutil as tu
 
-log = logging.getLogger(__name__)
 
-REPORTER = "提出人"  # 规则里写「提出人」：这张单的提出人签
+REPORTER = roles.REPORTER  # 规则里写「提出人」：这张单的提出人签
 PRIORITIES = ("高", "中", "低")
 MAX_RULES = 20
 MAX_ROLES = 6
@@ -130,13 +128,11 @@ async def roles_for(t: dict) -> list[str]:
 
 async def who_for(t: dict, role: str) -> list[str]:
     """现在担任这个角色、能签这一项的人（本群没设就是全厂的；「提出人」是这张单的提出人）。"""
-    if role == REPORTER:
-        return [t["reporter_open_id"]] if t.get("reporter_open_id") else []
-    return await roles.holders(t["chat_id"], role)
+    return await roles.holders_for(t["chat_id"], role, t)
 
 
 async def _can_sign(t: dict, actor: str, role: str) -> bool:
-    if not actor or actor in ("bot", "bitable"):
+    if not actor or actor in identity.BOTS:
         return False
     who = await who_for(t, role)
     if identity.among(actor, who):  # 按人比：他在别的平台的账号担任这个角色也算
@@ -184,9 +180,9 @@ async def start(t: dict, actor: str) -> bool:
     for s in steps:
         lines.append(f"{s['role']} {await _ats(t, s['who'])}" if s["who"] else f"{s['role']}（本群没设，请群负责人代签）")
     ask_result = "" if t.get("result") else "\n处理人顺手在这条下面说一句怎么处理的、原因是什么，我记进经验库。"
-    await tickets._say(t, f"#{t['id']}「{t['title']}」说已处理完" + (f"：{t['result']}" if t.get("result") else "") +
-                       f"。按本群会签规则，要 {'、'.join(names)} 都签字才结案：{'；'.join(lines)}。"
-                       "请在单子上点「签字」，有问题点「不同意」并在群里说明原因。" + ask_result)
+    await tickets.say(t, f"#{t['id']}「{t['title']}」说已处理完" + (f"：{t['result']}" if t.get("result") else "") +
+                      f"。按本群会签规则，要 {'、'.join(names)} 都签字才结案：{'；'.join(lines)}。"
+                      "请在单子上点「签字」，有问题点「不同意」并在群里说明原因。" + ask_result)
     return True
 
 
@@ -221,15 +217,15 @@ async def sign(tid: int, actor: str, role: str = "", comment: str = "") -> tuple
     if not left:
         summary = "、".join([f"{s['role']} {await people.name_of(s['by'], t['chat_id'])}" for s in steps])
         await tickets._close(t, actor)
-        await tickets._say(t, f"#{tid}「{t['title']}」会签完成（{summary}），已结案。")
+        await tickets.say(t, f"#{tid}「{t['title']}」会签完成（{summary}），已结案。")
         return True, f"已签字（{'、'.join(done_roles)}），会签完成，已结案"
     await tickets.refresh(t)
     waiting = []
     for s in left:
         who = await who_for(t, s["role"])
         waiting.append(f"{s['role']} {await _ats(t, who)}" if who else f"{s['role']}（请群负责人代签）")
-    await tickets._say(t, f"{name} 已签字（{'、'.join(done_roles)}）" + (f"：{comment[:60]}" if comment else "") +
-                       f"。#{tid} 还差 {'；'.join(waiting)}。")
+    await tickets.say(t, f"{name} 已签字（{'、'.join(done_roles)}）" + (f"：{comment[:60]}" if comment else "") +
+                      f"。#{tid} 还差 {'；'.join(waiting)}。")
     return True, f"已签字（{'、'.join(done_roles)}），还差 {'、'.join(s['role'] for s in left)}"
 
 
@@ -254,9 +250,9 @@ async def refuse(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:
     await tickets.add_note(tid, f"{name}（{'、'.join(mine)}）会签不同意" + (f"：{reason}" if reason else ""), actor)
     t = await tickets.get(tid)
     who = await _ats(t, [x for x in [t.get("assignee_open_id") or ""] + tickets.collaborators_of(t) if x])
-    await tickets._say(t, (f"{who} " if who else "") + f"#{tid}「{t['title']}」会签没通过：{name}（{'、'.join(mine)}）不同意" +
-                       (f"：{reason}" if reason else "，原因请在群里补一句") +
-                       "。已退回处理中，处理好再点「处理完了」，会重新会签。")
+    await tickets.say(t, (f"{who} " if who else "") + f"#{tid}「{t['title']}」会签没通过：{name}（{'、'.join(mine)}）不同意" +
+                      (f"：{reason}" if reason else "，原因请在群里补一句") +
+                      "。已退回处理中，处理好再点「处理完了」，会重新会签。")
     return True, "已退回处理中"
 
 

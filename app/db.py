@@ -721,6 +721,32 @@ async def kv_set(key: str, value: Any) -> None:
                   (key, json.dumps(value, ensure_ascii=False)))
 
 
+async def once(key: str, mark: int) -> bool:
+    """每天（每周）只做一次的事：kv 里记的还没到 mark（今天 0 点、本周一 0 点）就记上 mark 并返回 True。"""
+    if (await kv_get(key, 0) or 0) >= mark:
+        return False
+    await kv_set(key, mark)
+    return True
+
+
+def json_dict(v) -> dict:
+    """库里存的 JSON 文本读成 dict：空的、坏的、不是对象的都给 {}。"""
+    try:
+        d = json.loads(v or "{}")
+    except ValueError:
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def json_list(v) -> list:
+    """库里存的 JSON 文本读成 list：空的、坏的、不是数组的都给 []。"""
+    try:
+        d = json.loads(v or "[]")
+    except ValueError:
+        return []
+    return d if isinstance(d, list) else []
+
+
 async def claim(key: str) -> bool:
     """只该做一次的动作（卡片按钮可能被连点，飞书超时也会重推）：第一次占到返回 True，之后返回 False。
     占到之后用 kv_set 写结果；做失败了用 release 放掉。"""

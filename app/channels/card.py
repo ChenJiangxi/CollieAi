@@ -66,9 +66,6 @@ class Form:
     buttons: list[Button]
 
 
-Block = Markdown | Fields | Divider | Note | Actions | Form
-
-
 @dataclass
 class Card:
     title: str = ""

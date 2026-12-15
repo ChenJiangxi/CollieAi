@@ -5,7 +5,6 @@
 经验和标准做法能按整理它的岗位助手筛（agent=质量助手的 key，none 是 Collie 自己整理的）。
 """
 
-import json
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -28,7 +27,6 @@ FIELDS = {
     "standards": ("title", "applies", "steps", "checks", "cautions", "equipment", "part", "process"),
     "decisions": ("content", "reason", "subject", "equipment", "part", "process"),
 }
-PREFIX = {"experiences": "E", "standards": "S", "decisions": "D"}
 # 每类的状态筛选：空串是默认（在用的）
 STATES = {
     "experiences": {"": "outdated_at=0", "outdated": "outdated_at!=0", "all": "1=1"},
@@ -48,10 +46,7 @@ def _date(ts: int | None) -> str:
 
 
 def _list(v: str | None) -> list[str]:
-    try:
-        return [str(x) for x in json.loads(v or "[]")]
-    except ValueError:
-        return []
+    return [str(x) for x in db.json_list(v)]
 
 
 async def _scope(user: dict, chat: str) -> tuple[str, list, dict]:

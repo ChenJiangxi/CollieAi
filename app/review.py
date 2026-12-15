@@ -21,9 +21,8 @@ PER_CHAT_PER_DAY = 2
 
 async def due() -> None:
     today = tu.day_start()
-    if (await db.kv_get("review_day", 0)) >= today:
+    if not await db.once("review_day", today):
         return
-    await db.kv_set("review_day", today)
     await _rules()
     await _standards()
 

@@ -30,7 +30,7 @@ log = logging.getLogger(__name__)
 GLOBAL = "*"
 MAX_DAYS = 90
 MAX_HOPS = 3
-SYSTEM = ("bot", "bitable")
+SYSTEM = identity.BOTS
 LIST_LIMIT = 8
 
 
@@ -159,8 +159,7 @@ def span(d: dict) -> str:
 async def scope_name(d: dict) -> str:
     if d["chat_id"] == GLOBAL:
         return "所有群"
-    row = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (d["chat_id"],))
-    return f"「{(row or {}).get('name') or '本群'}」"
+    return f"「{await people.chat_name(d['chat_id']) or '本群'}」"
 
 
 async def describe(d: dict, chat_id: str = "") -> str:

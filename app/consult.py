@@ -32,7 +32,7 @@ from .expertise import norm
 
 log = logging.getLogger(__name__)
 
-MODES = ("off", "high", "all")
+MODES = people.MODES
 STRONG_SCORE = 4   # 自动会商：主责之外的助手至少这么多分（类别、设备、件号对上，或者命中两个关键字）
 MAX_AGENTS = 4     # 一次会商最多几个助手（含主责）
 MAX_OPTIONS = 3
@@ -41,11 +41,6 @@ STALE = 10 * 60    # 「各助手在写」超过这么久还没出来（进程�
 CONCLUSION_LEN = 200
 
 _busy: set[int] = set()  # 正在发起或进行会商的单：同一张单同时只跑一轮
-
-
-def mode_of(chat: dict | None) -> str:
-    m = people.settings_of(chat).get("consult") or "high"
-    return m if m in MODES else "high"
 
 
 def _ranked(t: dict) -> list[tuple[int, dict]]:
@@ -135,7 +130,7 @@ async def wants(t: dict) -> list[str]:
     chat = await people.ensure_chat(t["chat_id"])
     if not chat or chat.get("external"):  # 外部群：各助手的分析里有内部的事，不自动发
         return []
-    mode = mode_of(chat)
+    mode = people.mode_of(chat, "consult")
     if mode == "off" or (mode == "high" and t.get("priority") != "高"):
         return []
     ranked = _ranked(t)
@@ -205,11 +200,7 @@ async def get(cid: int) -> dict | None:
 
 
 def _load(c: dict, col: str) -> dict:
-    try:
-        v = json.loads(c.get(col) or "{}")
-    except ValueError:
-        return {}
-    return v if isinstance(v, dict) else {}
+    return db.json_dict(c.get(col))
 
 
 def keys_of(c: dict) -> list[str]:

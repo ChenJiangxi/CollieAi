@@ -16,7 +16,8 @@ from pydantic import BaseModel
 
 from .. import channels, db, delegations, identity, people, tickets
 from .. import timeutil as tu
-from .api import _chats, _in, _median, _span
+from ..cards import span
+from .api import _chats, _in, _median
 from .auth import current
 from .pages import _me, _page
 
@@ -119,7 +120,7 @@ async def persons(chat: str = "", q: str = "", user: dict = Depends(current)) ->
             "chats": sorted(chat_names[c] for c in in_chats.get(k, ()) if c in chat_names),
             "roles": roles_of.get(k, []),
             "own": L["own"], "overdue": L["overdue"], "collab": L["collab"],
-            "closed": len(done.get(k, [])), "median": tu.duration(_median([_span(t) for t in done.get(k, [])])),
+            "closed": len(done.get(k, [])), "median": tu.duration(_median([span(t) for t in done.get(k, [])])),
             "areas": [a for a, _ in sorted(areas.items(), key=lambda x: -x[1])[:3]],
             "away": await people.name_of(away[k]) if k in away else "",
         })

@@ -485,14 +485,14 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 | --- | --- |
 | `app/main.py` | 入口：启动校验、连库、确认机器人，再起飞书长连接、配了钉钉时起钉钉 Stream 长连接、配了企业微信长连接时连企业微信、定时轮询、多维表拉回和 HTTP 服务 |
 | `app/config.py` / `app/db.py` / `app/timeutil.py` | 读配置；SQLite 建表、迁移与读写；时区、时间解析与格式化 |
-| `app/channels/` | 聊天渠道：业务代码发消息、读群、建群都调 `channels.*`，按编号前缀分到各平台（飞书没有前缀，钉钉 `ding:`，企业微信 `wecom:`）。`base.py` 统一接口和出错类型（`ChannelError`，飞书的 `FeishuError` 是它的子类）、其他平台收到的消息整理成飞书事件格式（`inbound_message`）；`card.py` 卡片中间结构（`Card`，飞书卡片 JSON 能原样转进转出，平台不支持的按钮退化成「回复 1」文字）；`markup.py` 文字里的 @ 和颜色（统一用飞书写法，其他平台发之前换）；`voice.py` 岗位助手的发言身份；`feishu.py` 飞书实现（包着 `app/feishu.py`，行为不变）；`dingtalk.py` 钉钉实现（Stream 长连接收 @ 消息和卡片回调，发文字、markdown、卡片、私信，消息号和卡片按钮记在 `channel_messages`，「回复 1」点按钮）；`wecom.py` 企业微信实现（智能机器人，长连接或回调收 @ 消息和按钮回调，发 markdown、按钮交互模板卡片、私信，点按钮 5 秒内换卡片；自建应用查人名），`wecom_crypto.py` 企业微信回调和图片的加解密；`common.py` 钉钉、企业微信共用的查名字、内容摘要 |
+| `app/channels/` | 聊天渠道：业务代码发消息、读群、建群都调 `channels.*`，按编号前缀分到各平台（飞书没有前缀，钉钉 `ding:`，企业微信 `wecom:`）。`base.py` 统一接口和出错类型（`ChannelError`，飞书的 `FeishuError` 是它的子类）、其他平台收到的消息整理成飞书事件格式（`inbound_message`）；`card.py` 卡片中间结构（`Card`，飞书卡片 JSON 能原样转进转出，平台不支持的按钮退化成「回复 1」文字）；`markup.py` 文字里的 @ 和颜色（统一用飞书写法，其他平台发之前换）；`voice.py` 岗位助手的发言身份；`feishu.py` 飞书实现（包着 `app/feishu.py`，行为不变）；`dingtalk.py` 钉钉实现（Stream 长连接收 @ 消息和卡片回调，发文字、markdown、卡片、私信，消息号和卡片按钮记在 `channel_messages`，「回复 1」点按钮）；`wecom.py` 企业微信实现（智能机器人，长连接或回调收 @ 消息和按钮回调，发 markdown、按钮交互模板卡片、私信，点按钮 5 秒内换卡片；自建应用查人名），`wecom_crypto.py` 企业微信回调和图片的加解密；`common.py` 钉钉、企业微信共用的父类 `ApiChannel`（HTTP 客户端、消息记录、按钮退化成「回复 1」）和查名字、内容摘要 |
 | `app/feishu.py` | 飞书开放平台接口（发消息、卡片、群信息、妙记、文档、多维表、私信）；只有飞书才有的接口（多维表、妙记、日历、云文档）业务代码直接调它 |
 | `app/bg.py` / `app/prompts.py` | 后台任务（记录异常、列出没跑完的任务）；各处调模型用的提示词 |
 | `app/events.py` | 飞书长连接收消息、卡片回调、进群事件与内容转文本；`on_message`、`on_card_action` 也是其他平台收消息、按钮回调的共同入口 |
 | `app/extractor.py` | 群静默后结合上下文调用模型建单、改单、结单 |
-| `app/tickets.py` | 工单状态机、权限校验、审计留痕与撤销 |
+| `app/tickets/` | 工单状态机、权限校验、审计留痕与撤销：`core.py` 读单、记事件、刷卡片、在单下说话，`assign.py` 工单上的人（拉进群、协办、代理、归属的岗位助手），`edit.py` 建单、改单、撤销，`flow.py` 确认、处理完、验收、结案、退回；外面一律用 `tickets.xxx` |
 | `app/knowledge.py` | 结案经验提取（记下整理它的岗位助手）与 SQLite FTS 三字切词检索；`domain()` 某个助手整理的知识 |
-| `app/assistant.py` | `@Collie` 问答与工具调度（按人/群隔离） |
+| `app/assistant/` | `@Collie` 问答与工具调度（按人/群隔离）：`chat.py` 入口和调模型的循环，`schema.py` 给模型的工具说明，`ticket_tools.py`、`knowledge_tools.py`、`org_tools.py` 各工具的处理函数（`@tool` 登记），`context.py` 提问人能看哪些群的单、找人找单，`bind.py`「绑定账号」 |
 | `app/minutes.py` | 会议待办：妙记生成事件（按群设置的会议关键字找群）或群里的妙记链接，整理成一张汇总卡，全部确认建单、逐项不用建、关联本群在处理的单、写进日程 |
 | `app/report.py` | 日报、周报与 30 天统计 |
 | `app/people.py` / `app/roles.py` | 群成员、群设置与权限边界；角色（本群或全厂的负责人、验收人、班长、质量等），旧群设置里的负责人、验收人启动时迁成角色 |
@@ -521,7 +521,7 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 | `app/admin/` | 管理者看板：`auth.py` 飞书登录，`api.py` 总览统计，`pages.py` 工单查询和群设置，`collab.py` 协作页（待审批、待会签、代理中、每个人手上的活），`persons.py` 人员页（每个人的各平台账号、角色、手上的活、擅长什么，合并、拆开身份），`agents.py` 岗位助手页（各助手的工作量、建议被采纳的比例、会商次数，改、停用、加自定义助手，勾选巡检，看整理的知识和最近说过的话，试试归属），`knowledge.py` 经验、标准做法、规矩的管理，`export.py` 工单和知识导出 CSV，`static/` 页面和共用样式 |
 | `app/reach.py` | 跨平台找人：这个人在群所在平台上有没有账号（`remote`）、群里 @ 他的文字私信转告到他常用的平台（`forward`，`channels.send_text`/`reply_text` 自动调）、派给他时私信工单卡片（`send_ticket`） |
 | `app/sim/` | 本地演示模式（假飞书、剧本、模拟业务库；`platforms.py` 是演示里的钉钉、企业微信：正式渠道代码，平台接口换成演示表） |
-| `app/doctor.py` | 体检：逐项检查配置、模型、飞书凭据和权限；配了钉钉时查钉钉凭据、Stream 和接口权限；配了企业微信时查长连接或回调地址、自建应用权限 |
+| `app/doctor/` | 体检（`python -m app.doctor`）：逐项检查配置、模型、飞书凭据和权限；配了钉钉时查钉钉凭据、Stream 和接口权限；配了企业微信时查长连接或回调地址、自建应用权限。`report.py` 结果，`basic.py` 配置、数据库、身份、备份、业务数据、服务，`llm_check.py`、`feishu_check.py`、`ding_check.py`、`wecom_check.py`、`agents_check.py` 各一节，`cli.py` 命令入口 |
 | `app/preflight.py` / `app/backup.py` / `app/healthcheck.py` | 启动时的配置校验（体检也用）；每天在线备份数据库、手动备份；Docker 健康检查 |
 | `app/llm.py` / `app/usage.py` | 调模型（主用、备用、看图）；每次调用记用量、估算费用，管每天的 token 预算 |
 

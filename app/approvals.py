@@ -36,7 +36,7 @@ DEFAULT_CHAINS = {"报废": ["质量", "主管"], "停线": ["班长", "主管"]
 OTHER = "其他"
 FALLBACK = ["负责人"]
 EXTEND = "延期"
-REPORTER = "提出人"
+REPORTER = roles.REPORTER
 MAX_KINDS = 12
 MAX_STEPS = 5
 KIND_LEN = 8
@@ -112,11 +112,7 @@ def describe_chains(chains: dict[str, list[str]]) -> list[str]:
 
 
 def steps_of(a: dict) -> list[dict]:
-    try:
-        steps = json.loads(a.get("steps") or "[]")
-    except ValueError:
-        return []
-    return [s for s in steps if isinstance(s, dict) and s.get("role")] if isinstance(steps, list) else []
+    return [s for s in db.json_list(a.get("steps")) if isinstance(s, dict) and s.get("role")]
 
 
 def current(a: dict) -> tuple[int, dict | None]:
@@ -130,11 +126,7 @@ def current(a: dict) -> tuple[int, dict | None]:
 
 
 def payload_of(a: dict) -> dict:
-    try:
-        p = json.loads(a.get("payload") or "{}")
-    except ValueError:
-        return {}
-    return p if isinstance(p, dict) else {}
+    return db.json_dict(a.get("payload"))
 
 
 async def get(aid: int) -> dict | None:
@@ -148,16 +140,12 @@ async def _ticket(a: dict) -> dict | None:
     return await tickets.get(a["ticket_id"])
 
 
-async def who_for(chat_id: str, role: str, t: dict | None = None) -> list[str]:
-    """现在担任这个角色、能批这一级的人（本群没设就是全厂的；「提出人」是关联工单的提出人）。"""
-    if role == REPORTER:
-        return [t["reporter_open_id"]] if t and t.get("reporter_open_id") else []
-    return await roles.holders(chat_id, role)
+who_for = roles.holders_for  # 现在担任这个角色、能批这一级的人（「提出人」是关联工单的提出人）
 
 
 async def can_approve(a: dict, actor: str, role: str, t: dict | None = None) -> bool:
     """担任这一级角色的人；没人担任时群主、负责人、主管代批。请假的人由代理人替批，但发起人不能借代理批自己的申请。"""
-    if not actor or actor in ("bot", "bitable"):
+    if not actor or actor in identity.BOTS:
         return False
     who = await who_for(a["chat_id"], role, t)
     if identity.among(actor, who):  # 按人比：他在别的平台的账号担任这一级也算
@@ -512,7 +500,7 @@ async def gate_due(t: dict, new_due: int, actor: str, requester: str = "", reaso
     chains = chains_of(await _chat(t["chat_id"]))
     if EXTEND not in chains:
         return ""
-    requester = requester or (actor if actor not in ("bot", "bitable") else "")
+    requester = requester or (actor if actor not in identity.BOTS else "")
     probe = {"chat_id": t["chat_id"], "requester": requester}  # 发起人借代理批自己的延期不算
     if requester and all([await can_approve(probe, requester, r, t) for r in chains[EXTEND]]):
         return ""  # 发起人自己就是延期的审批人：直接改

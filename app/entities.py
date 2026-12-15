@@ -11,14 +11,12 @@
 """
 
 import json
-import logging
 import re
 
 from . import db
 from . import timeutil as tu
 from .expertise import norm
 
-log = logging.getLogger(__name__)
 
 KINDS = ("设备", "件号", "客户", "项目", "供应商")
 FIELD_KIND = {"equipment": "设备", "part": "件号"}
@@ -81,16 +79,15 @@ async def resolve(kind: str, text: str) -> dict | None:
     return None
 
 
-async def canonical(kind: str, text: str, create: bool = True) -> str:
-    """换成标准名；不认得就建档（create=True）并原样返回。"""
+async def canonical(kind: str, text: str) -> str:
+    """换成标准名；不认得就建档并原样返回。"""
     text = (text or "").strip()
     if not text:
         return ""
     e = await resolve(kind, text)
     if e:
         return e["name"]
-    if create:
-        await db.execute("INSERT OR IGNORE INTO entities(kind, name, created_at) VALUES(?,?,?)", (kind, text, tu.now()))
+    await db.execute("INSERT OR IGNORE INTO entities(kind, name, created_at) VALUES(?,?,?)", (kind, text, tu.now()))
     return text
 
 

@@ -32,13 +32,8 @@ def _md_from_platform(text: str) -> str:
     return _HEX.sub(lambda m: f"<font color='grey'>{m.group(1)}</font>", text)
 
 
-async def _name(uid: str) -> str:
-    row = await db.fetchone("SELECT name FROM sim_members WHERE open_id=? LIMIT 1", (uid,))
-    return (row or {}).get("name") or uid
-
-
 async def _dm_head(uid: str, platform: str) -> str:
-    return f"→ {await _name(uid)}（{platform}）"
+    return f"→ {await backend._dm_name(uid)}（{platform}）"
 
 
 async def _insert(chat_id: str, kind: str, content: dict, message_id: str = "", parent_id: str = "") -> str:
@@ -166,7 +161,7 @@ class SimDingTalk(DingTalkChannel):
             uid = self.wrap(body.get("userid") or "")
             if uid not in CONTACTS:
                 raise ChannelError(60121, "找不到该用户", path, self.platform)
-            return {"result": {"name": await _name(uid), "mobile": CONTACTS[uid]}}
+            return {"result": {"name": await backend._dm_name(uid), "mobile": CONTACTS[uid]}}
         raise ChannelError(404, "演示里没有这个钉钉接口", path, self.platform)
 
     # 网页上的人在钉钉群里说话、点卡片
@@ -176,7 +171,7 @@ class SimDingTalk(DingTalkChannel):
         msg = f"sim{uuid.uuid4().hex[:16]}"
         mid = self.wrap(msg)
         where = backend.DM_CHAT if p2p else chat_id
-        shown = f"{await _name(sender)} → {get_settings().bot_name}（钉钉）：{text}" if p2p else text
+        shown = f"{await backend._dm_name(sender)} → {get_settings().bot_name}（钉钉）：{text}" if p2p else text
         await db.execute("INSERT INTO sim_messages(message_id, chat_id, sender_open_id, kind, content, parent_id, "
                          "created_at, version) VALUES(?,?,?,?,?,?,?,?)",
                          (mid, where, sender, "text", json.dumps({"text": shown}, ensure_ascii=False), "", tu.now(),
@@ -187,7 +182,7 @@ class SimDingTalk(DingTalkChannel):
         row = await db.fetchone("SELECT name FROM sim_chats WHERE chat_id=?", (chat_id,)) if not p2p else None
         d = {"msgId": msg, "conversationId": f"cidsimp2p{self.local(sender)}" if p2p else self.local(chat_id),
              "conversationType": "1" if p2p else "2", "conversationTitle": (row or {}).get("name") or "",
-             "senderStaffId": self.local(sender), "senderNick": await _name(sender), "senderCorpId": CORP,
+             "senderStaffId": self.local(sender), "senderNick": await backend._dm_name(sender), "senderCorpId": CORP,
              "chatbotCorpId": CORP, "chatbotUserId": "simbot", "msgtype": "text",
              "text": {"content": text.replace(f"@{bot}", "").strip()}, "createAt": tu.now() * 1000,
              "atUsers": [{"dingtalkId": f"$:{x}", "staffId": self.local(x)} for x in mentioned if x.startswith(self.prefix)]}
@@ -286,7 +281,7 @@ class SimWeCom(WeComChannel):
         msg = f"sim{uuid.uuid4().hex[:16]}"
         mid = self.wrap(msg)
         where = backend.DM_CHAT if p2p else chat_id
-        shown = f"{await _name(sender)} → {get_settings().bot_name}（企业微信）：{text}" if p2p else text
+        shown = f"{await backend._dm_name(sender)} → {get_settings().bot_name}（企业微信）：{text}" if p2p else text
         await db.execute("INSERT INTO sim_messages(message_id, chat_id, sender_open_id, kind, content, parent_id, "
                          "created_at, version) VALUES(?,?,?,?,?,?,?,?)",
                          (mid, where, sender, "text", json.dumps({"text": shown}, ensure_ascii=False), "", tu.now(),

@@ -2,6 +2,7 @@
 
 import json
 
+from . import db
 from . import timeutil as tu
 from .config import get_settings
 from .channels.markup import card_at
@@ -58,13 +59,16 @@ def collaborators(t: dict) -> list[str]:
     return [x for x in ids if isinstance(x, str) and x and x != owner]
 
 
+def span(t: dict) -> int | None:
+    """处理用时：从确认（没确认过的从建单）到处理完（直接结案的到结案），秒；还没处理完是 None。"""
+    end = t.get("resolved_at") or t.get("closed_at")
+    start = t.get("confirmed_at") or t.get("created_at")
+    return end - start if end and start else None
+
+
 def signoff_steps(t: dict) -> list[dict]:
     """本轮会签（见 signoff.py）：[{role, who, status pending|signed, by, at, comment}]；不用会签是空列表。"""
-    try:
-        steps = json.loads(t.get("signoff") or "[]")
-    except ValueError:
-        return []
-    return [s for s in steps if isinstance(s, dict) and s.get("role")] if isinstance(steps, list) else []
+    return [s for s in db.json_list(t.get("signoff")) if isinstance(s, dict) and s.get("role")]
 
 
 def signoff_pending(t: dict) -> list[str]:
@@ -410,14 +414,6 @@ def meeting_card(m: dict, items: list[dict], footer: str) -> dict:
     name = m.get("title") or "会议"
     template = "indigo" if pending else "green" if any(x["state"] == "done" for x in items) else "grey"
     return _card(f"{name} · 待办已提取", template, els)
-
-
-def notice_card(text: str, ticket_id: int, event_id: int | None) -> dict:
-    """一段说明，带撤销按钮。"""
-    els = [_md(text)]
-    if event_id:
-        els.append({"tag": "action", "actions": [_button("撤销", {"a": "undo", "t": ticket_id, "e": event_id})]})
-    return {"config": {"wide_screen_mode": True, "update_multi": True}, "elements": els}
 
 
 def plain_card(text: str, title: str = "", template: str = "blue") -> dict:

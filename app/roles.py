@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 GLOBAL = "*"
 BUILTIN = ["负责人", "验收人", "班长", "主管", "厂长", "质量", "设备", "计划", "物料", "安全"]
 MANAGER_ROLES = ("负责人", "主管", "厂长")
+REPORTER = "提出人"  # 会签规则、审批链里写「提出人」：这张单的提出人
 MAX_LEN = 12
 _ALIASES = {"群负责人": "负责人", "验收": "验收人", "车间主管": "主管", "质检": "质量", "设备维修": "设备",
             "生产计划": "计划", "物流": "物料"}
@@ -43,6 +44,13 @@ async def holders(chat_id: str, role: str) -> list[str]:
     ids = local or [r["open_id"] for r in rows if r["chat_id"] == GLOBAL]
     # 全厂角色可能记在别的平台的账号上：换成这个群所在平台上他的账号（没有就原样）
     return list(dict.fromkeys(identity.local_id(x, chat_id) for x in ids)) if chat_id != GLOBAL else ids
+
+
+async def holders_for(chat_id: str, role: str, t: dict | None = None) -> list[str]:
+    """现在担任这个角色、能签（批）这一项的人：本群没设就是全厂的；「提出人」是这张单（关联工单）的提出人。"""
+    if role == REPORTER:
+        return [t["reporter_open_id"]] if t and t.get("reporter_open_id") else []
+    return await holders(chat_id, role)
 
 
 def _who(open_id: str) -> tuple[str, list[str]]:

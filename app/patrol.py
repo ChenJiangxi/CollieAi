@@ -209,9 +209,8 @@ async def _key_person() -> None:
     except ValueError:
         return
     today = tu.day_start()
-    if tu.now() < at or (await db.kv_get("patrol_key_person_day", 0) or 0) >= today:
+    if tu.now() < at or not await db.once("patrol_key_person_day", today):
         return
-    await db.kv_set("patrol_key_person_day", today)
     bot = get_settings().bot_name
     for chat in await db.fetchall("SELECT * FROM chats ORDER BY created_at"):
         if _quiet_chat(chat):
@@ -324,14 +323,7 @@ async def briefs_due() -> None:
     for chat in await db.fetchall("SELECT * FROM chats ORDER BY created_at"):
         if _quiet_chat(chat):
             continue
-        hhmm = brief_time(chat)
-        if hhmm == "off":
-            continue
-        try:
-            at = tu.today_at(hhmm)
-        except ValueError:
-            continue
-        if not (at <= now < at + 3600):  # 错过一小时就不补
+        if tu.window(brief_time(chat), now) is None:  # 错过一小时就不补
             continue
         for a in on:
             # 先占住今天这一格：每轮都会走到这里，占到的才往下做，没事不发的也占（text 为空）

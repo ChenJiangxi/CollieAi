@@ -23,33 +23,20 @@ MANAGER_SYSTEM = """你在给工厂管理者写每周「组织体检」私信里
 每件一句话，写清是什么、为什么要紧、建议谁做什么。只用数据里有的事实。只输出 JSON：{"points": ["……"]}"""
 
 
-def _window(hhmm: str) -> int | None:
-    """今天这个时间点；已经过了一小时以上（错过）或者还没到，返回 None。"""
-    if not hhmm or hhmm == "off":
-        return None
-    try:
-        at = tu.today_at(hhmm)
-    except ValueError:
-        return None
-    return at if at <= tu.now() < at + 3600 else None
-
-
 async def _line(t: dict) -> str:
-    chat = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (t["chat_id"],))
     due = ""
     if t.get("due_at"):
         due = f"｜截止 {tu.fmt(t['due_at'])}" + (" <font color='red'>已超时</font>" if t["due_at"] < tu.now() else "")
     pri = "【高】" if t.get("priority") == "高" else ""
-    return f"· #{t['id']} {pri}{t['title']}（{(chat or {}).get('name') or '私聊'}）{due}"
+    return f"· #{t['id']} {pri}{t['title']}（{await people.chat_name(t['chat_id']) or '私聊'}）{due}"
 
 
 async def personal_due() -> None:
-    if _window(get_settings().personal_digest_time) is None:
+    if tu.window(get_settings().personal_digest_time) is None:
         return
     today = tu.day_start()
-    if (await db.kv_get("digest_day", 0)) >= today:
+    if not await db.once("digest_day", today):
         return
-    await db.kv_set("digest_day", today)
     open_rows = await db.fetchall("SELECT * FROM tickets WHERE status='open' ORDER BY CASE WHEN due_at IS NULL THEN 1 "
                                   "ELSE 0 END, due_at")
     waiting = await db.fetchall("SELECT * FROM tickets WHERE status='resolved'")
@@ -147,12 +134,11 @@ async def _send_personal(ids: list[str], items: dict[str, list]) -> None:
 
 async def managers_due() -> None:
     s = get_settings()
-    if tu.local().weekday() != 0 or _window(s.weekly_report_time) is None:
+    if tu.local().weekday() != 0 or tu.window(s.weekly_report_time) is None:
         return
     week = tu.day_start()
-    if (await db.kv_get("manager_digest_day", 0)) >= week:
+    if not await db.once("manager_digest_day", week):
         return
-    await db.kv_set("manager_digest_day", week)
     managers: set[str] = set(s.admin_open_ids)
     for c in await db.fetchall("SELECT * FROM chats"):
         if c.get("owner_open_id"):

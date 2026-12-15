@@ -127,8 +127,7 @@ async def run(chat_id: str) -> None:
             active.append(t)
             if link_card:
                 card_to_ticket[link_card] = t["id"]
-            o = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (t["chat_id"],))
-            origin_of[t["id"]] = (o or {}).get("name") or "其他群"
+            origin_of[t["id"]] = await people.chat_name(t["chat_id"]) or "其他群"
 
     # 人用 P 编号：消息里出现的人、工单相关的人优先，群小就全给
     all_members = await people.members(chat_id)

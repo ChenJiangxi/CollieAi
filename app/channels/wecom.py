@@ -43,11 +43,12 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from .. import timeutil as tu
 from ..config import get_settings
 from . import card as card_model
 from . import markup
-from .base import Channel, ChannelError, inbound_message
-from .common import card_text as _card_text, digest as _digest, names as _names, reply_target
+from .base import ChannelError, inbound_message
+from .common import REPLY_WINDOW, ApiChannel, card_text as _card_text, digest as _digest, names as _names, reply_target
 from .voice import current_voice, label_text, label_title
 
 log = logging.getLogger(__name__)
@@ -58,7 +59,6 @@ ACK_TIMEOUT = 5              # 发出去等回执最多几秒（官方 SDK 也�
 CLICK_BUDGET = 3.5           # 点按钮后 5 秒内要把新卡片发回去，留点余量
 RESPOND_WINDOW = 23 * 3600   # 收到消息后 24 小时内能带它的 req_id 回复
 URL_WINDOW = 3300            # response_url 一小时内有效，提前 5 分钟不用
-REPLY_WINDOW = 3 * 86400     # 「回复 1」找最近 3 天里这个群（或单聊）的卡片
 MEDIA_WINDOW = 280           # 图片、文件的下载链接 5 分钟内有效
 KICKED_WAIT = 300            # 被同一个机器人的另一个长连接顶掉后，5 分钟后再连
 NAME_RETRY = 86400           # 查人名失败后一天内不再查
@@ -98,7 +98,7 @@ class _Batch:
 _BATCH: contextvars.ContextVar[_Batch | None] = contextvars.ContextVar("wecom_batch", default=None)
 
 
-class WeComChannel(Channel):
+class WeComChannel(ApiChannel):
     platform = "wecom"
     label = "企业微信"
     prefix = "wecom:"
@@ -145,9 +145,6 @@ class WeComChannel(Channel):
         base = {"card", "buttons", "download"}
         return frozenset(base | {"dm"} if self.mode() == "ws" else base)
 
-    def bot_name(self) -> str:
-        return get_settings().bot_name
-
     def crypto(self):
         from .wecom_crypto import WeComCrypto
         s = get_settings()
@@ -172,14 +169,6 @@ class WeComChannel(Channel):
         return self.wrap(f"out{uuid.uuid4().hex}")
 
     # ---------- HTTP ----------
-
-    def http(self) -> httpx.AsyncClient:
-        if self._http is None:
-            self._http = httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0))
-        return self._http
-
-    def _err(self, code: int, msg: str, path: str) -> ChannelError:
-        return ChannelError(code, msg, path, self.platform)
 
     async def close(self) -> None:
         self._closing = True
@@ -275,18 +264,14 @@ class WeComChannel(Channel):
     # ---------- 消息记录（channel_messages） ----------
 
     async def _record(self, message_id: str, chat_id: str, kind: str, buttons: list | None = None,
-                      digest: str = "", user_id: str = "") -> None:
+                      digest: str = "") -> None:
         from .. import db
         dm = self._dm_user(chat_id)
         await db.execute(
             "INSERT OR REPLACE INTO channel_messages(message_id, platform, chat_id, chat_type, user_id, kind, buttons,"
             " digest, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-            (message_id, self.platform, chat_id, "p2p" if dm else "group", user_id or dm, kind,
+            (message_id, self.platform, chat_id, "p2p" if dm else "group", dm, kind,
              json.dumps(buttons, ensure_ascii=False) if buttons else "", digest, int(time.time())))
-
-    async def _row(self, message_id: str) -> dict | None:
-        from .. import db
-        return await db.fetchone("SELECT * FROM channel_messages WHERE message_id=?", (message_id,))
 
     def _prune(self) -> None:
         now = time.time()
@@ -313,17 +298,6 @@ class WeComChannel(Channel):
         """飞书写法 -> 企业微信 markdown：@ 写成「@名字」（@ 不到人），颜色去掉，加粗、链接留着；换行写成硬换行。"""
         out = markup.render(text, lambda uid: "@所有人" if uid == "all" else f"@{names.get(uid) or '同事'}")
         return out.replace("\n", "  \n")
-
-    def _hint(self, c: card_model.Card, group: bool) -> str:
-        if not c.inputs():
-            return ""
-        n = next((i for i, b in enumerate(c.buttons(), 1) if b.submit), 1)
-        lead = f"@{self.bot_name()} " if group else ""
-        return f"要写意见：{lead}回复「编号 意见」，比如「{lead}{n} 同意，注意二次确认」"
-
-    def _buttons(self, c: card_model.Card) -> list[dict]:
-        inputs = [i.name for i in c.inputs()]
-        return [{"v": b.value, "t": b.text, **({"f": inputs} if b.submit and inputs else {})} for b in c.buttons()]
 
     def _template(self, c: card_model.Card, title: str, names: dict[str, str], task_id: str, group: bool) -> dict:
         """中间结构 -> 按钮交互模板卡片（button_interaction）。正文放引用区（能换行），分栏里短的放「二级标题 + 文本」
@@ -809,12 +783,6 @@ class WeComChannel(Channel):
         except ChannelError as e:
             log.warning("企业微信按钮结果没发出去：%s", e)
 
-    async def _answer(self, message_id: str, text: str) -> None:
-        try:
-            await self.reply_text(message_id, text)
-        except ChannelError as e:
-            log.warning("企业微信回复没发出去：%s", e)
-
     def _spawn(self, coro) -> None:
         t = asyncio.ensure_future(coro)
         self._tasks.add(t)
@@ -860,7 +828,7 @@ class WeComChannel(Channel):
         m = self.mode()
         if m == "callback":
             at = self.conn["last_callback"]
-            return (f"回调模式，最近一次收到回调 {time.strftime('%m-%d %H:%M', time.localtime(at))}" if at
+            return (f"回调模式，最近一次收到回调 {tu.local(at).strftime('%m-%d %H:%M')}" if at
                     else "回调模式，还没收到过回调")
         if m != "ws":
             return ""

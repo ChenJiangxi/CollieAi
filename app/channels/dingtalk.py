@@ -52,8 +52,9 @@ import httpx
 from ..config import get_settings
 from . import card as card_model
 from . import markup
-from .common import card_text as _card_text, digest as _digest, localize, localize_card, names as _names, reply_target
-from .base import Channel, ChannelError, inbound_message
+from .common import (REPLY_WINDOW, ApiChannel, card_text as _card_text, digest as _digest, localize, localize_card,
+                     names as _names, reply_target)
+from .base import ChannelError, inbound_message
 from .voice import current_voice, label_text, label_title
 
 log = logging.getLogger(__name__)
@@ -64,7 +65,6 @@ OAPI = "https://oapi.dingtalk.com"
 # 变量 msgTitle、staticMsgContent（markdown）、flowStatus（3 是完成）、sys_full_json_obj 里的 msgButtons（request 为真的按钮回传）
 DEFAULT_CARD_TEMPLATE = "382e4302-551d-4880-bf29-a30acfab2e71.schema"
 WEBHOOK_MARGIN = 60          # sessionWebhook 过期前 1 分钟就不用了
-REPLY_WINDOW = 3 * 86400     # 「回复 1」找最近 3 天里这个群（或私聊）的卡片
 MEMBERS_RETRY = 3600         # 读群成员失败后，一小时内不再试（每条 @ 消息都会触发读群）
 USER_NOT_FOUND = {60121}     # 通讯录里找不到这个人（离职、外部联系人）
 TOKEN_EXPIRED = {40014, 42001}
@@ -108,7 +108,7 @@ def _content(d: dict) -> tuple[str, list[str]]:
     return {"audio": "[语音]", "video": "[视频]"}.get(t, f"[{t or '消息'}]"), []
 
 
-class DingTalkChannel(Channel):
+class DingTalkChannel(ApiChannel):
     platform = "dingtalk"
     label = "钉钉"
     prefix = "ding:"
@@ -148,23 +148,12 @@ class DingTalkChannel(Channel):
         s = get_settings()
         return s.dingtalk_robot_code or s.dingtalk_client_id
 
-    def bot_name(self) -> str:
-        return get_settings().bot_name
-
     # ---------- 调接口 ----------
-
-    def http(self) -> httpx.AsyncClient:
-        if self._http is None:
-            self._http = httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0))
-        return self._http
 
     async def close(self) -> None:
         if self._http is not None:
             await self._http.aclose()
             self._http = None
-
-    def _err(self, code: int, msg: str, path: str) -> ChannelError:
-        return ChannelError(code, msg, path, self.platform)
 
     async def token(self, force: bool = False) -> str:
         if not force and self._token.get("value") and self._token.get("expires", 0) > time.time() + 120:
@@ -230,10 +219,6 @@ class DingTalkChannel(Channel):
             " digest, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
             (message_id, self.platform, chat_id, chat_type, user_id, kind,
              json.dumps(buttons, ensure_ascii=False) if buttons else "", digest, int(time.time())))
-
-    async def _row(self, message_id: str) -> dict | None:
-        from .. import db
-        return await db.fetchone("SELECT * FROM channel_messages WHERE message_id=?", (message_id,))
 
     async def _dm_user(self, chat_id: str) -> str:
         """chat_id 是不是一个单聊会话（有人私聊过 Collie）；是的话返回对方。"""
@@ -384,18 +369,6 @@ class DingTalkChannel(Channel):
             return await self._card_or_text("", row["user_id"], card_model.of(card))
         return await self._card_or_text(row["chat_id"], "", card_model.of(card))
 
-    def _buttons(self, c: card_model.Card) -> list[dict]:
-        inputs = [i.name for i in c.inputs()]
-        return [{"v": b.value, "t": b.text, **({"f": inputs} if b.submit and inputs else {})} for b in c.buttons()]
-
-    def _hint(self, c: card_model.Card, group: bool) -> str:
-        """卡片里放不了输入框：告诉大家怎么带着意见点按钮。"""
-        if not c.inputs():
-            return ""
-        n = next((i for i, b in enumerate(c.buttons(), 1) if b.submit), 1)
-        lead = f"@{self.bot_name()} " if group else ""
-        return f"要写意见：{lead}回复「编号 意见」，比如「{lead}{n} 同意，注意二次确认」"
-
     def _card_params(self, c: card_model.Card, title: str, names: dict[str, str], group: bool) -> dict:
         """中间结构 -> 通用卡片模板的变量（都是字符串）。"""
         parts: list[str] = []
@@ -425,16 +398,15 @@ class DingTalkChannel(Channel):
             text += f"\n（在群里回复要先 @{self.bot_name()}，比如「@{self.bot_name()} 1」）"
         return text
 
-    async def _card_or_text(self, chat_id: str, user_id: str, c: card_model.Card,
-                            at: dict[str, str] | None = None) -> str:
+    async def _card_or_text(self, chat_id: str, user_id: str, c: card_model.Card) -> str:
         """发一张卡片（群或私信）；模板不能用就发成文字，按钮写成「回复 1」。"""
         v = current_voice()
         title = label_title(c.title, v) if c.title else (v.name if v else "")
         c = localize_card(c, self.platform)
         ids = [x for x in markup.mentions(_card_text(c)) if x.startswith(self.prefix)]
         names = await _names(markup.mentions(_card_text(c)))
-        if at is None and chat_id:  # 和飞书卡片里的 @ 一样提醒到人：投放时 @ 卡片上提到的人
-            at = {self.local(x): names.get(x, "") for x in ids}
+        # 和飞书卡片里的 @ 一样提醒到人：发到群里时 @ 卡片上提到的人
+        at = {self.local(x): names.get(x, "") for x in ids} if chat_id else None
         if self.cards_on():
             try:
                 return await self._deliver_card(chat_id, user_id, c, title=title, at=at, names=names)
@@ -712,12 +684,6 @@ class DingTalkChannel(Channel):
                     await self.send_to_user(operator, text)
             except ChannelError as e:
                 log.warning("钉钉按钮结果没发出去：%s", e)
-
-    async def _answer(self, message_id: str, text: str) -> None:
-        try:
-            await self.reply_text(message_id, text)
-        except ChannelError as e:
-            log.warning("钉钉回复没发出去：%s", e)
 
     # ---------- Stream 长连接（单独线程） ----------
 

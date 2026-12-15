@@ -27,7 +27,7 @@ from . import timeutil as tu
 
 log = logging.getLogger(__name__)
 
-MODES = ("off", "high", "all")
+MODES = people.MODES
 DEFAULT_DUE_HOURS = 4
 MIN_SHIFT_LEFT = 30 * 60  # 离交班不到半小时，「本班次内」来不及，顺延到下一班
 REPEAT_QUIET = 30 * 60    # 同一张单又报警：半小时内只记进单子，不在群里再说
@@ -55,11 +55,6 @@ INSTRUCT_SYSTEM = """你在给一张设备维修工单写「处置要求」：�
 只写依据里有的做法，或者稳妥的通用动作（到现场确认告警、降速或停机检查、排查原因），不编造参数。
 不要写完成时限，时限会另外接上。只输出 JSON：{"instructions": "……", "basis": "S-2"}
 basis 填依据的编号（S-2、E-5），只按告警本身写的填空字符串。"""
-
-
-def mode_of(chat: dict | None) -> str:
-    m = people.settings_of(chat).get("auto_dispatch") or "high"
-    return m if m in MODES else "high"
 
 
 # 「告警解除」「已恢复」这类：去掉以后不再像告警的，不拿去让模型解析（解析提示本来就要求这类返回空）
@@ -190,7 +185,7 @@ async def _repeat(t: dict, summary: str, reply_to: str) -> None:
             with agents.speaking(t):
                 await channels.reply_text(reply_to, text)
         else:
-            await tickets._say(t, text)
+            await tickets.say(t, text)
     except channels.ChannelError as e:
         log.warning("说 #%s 又报警失败：%s", t["id"], e)
 
@@ -223,7 +218,7 @@ async def _receive(chat: dict | None, chat_id: str, alarm: dict, via: str, reply
         return {"ticket": old["id"], "dispatched": False, "repeat": True, "card_message_id": old.get("card_message_id") or ""}
 
     body = summary if not detail or detail in summary else f"{summary}\n{detail}"
-    mode = mode_of(chat)
+    mode = people.mode_of(chat, "auto_dispatch")
     if mode == "off" or (mode == "high" and priority != "高"):  # 没命中：和以前一样出待确认卡
         due = tu.now() + due_minutes * 60 if due_minutes else None
         t = await tickets.create(chat_id, title=title, detail=body, priority=priority, category="设备",
@@ -250,7 +245,7 @@ async def _receive(chat: dict | None, chat_id: str, alarm: dict, via: str, reply
                                                          "summary": summary, "phrase": phrase})
     if not handler:
         ask = (await roles.holders(chat_id, "班长")) or await people.escalation_targets(chat_id)
-        await tickets._say(t, " ".join(channels.at(x) for x in ask[:3]) + f" #{t['id']} 设备告警已建单，但本群没设「设备」角色，"
+        await tickets.say(t, " ".join(channels.at(x) for x in ask[:3]) + f" #{t['id']} 设备告警已建单，但本群没设「设备」角色，"
                               f"也没找到处理过{equipment or '这台设备'}的人，请指定处理人（比如「#{t['id']} 交给某某」）。")
     return {"ticket": t["id"], "dispatched": True, "repeat": False, "card_message_id": t.get("card_message_id") or ""}
 
@@ -279,7 +274,7 @@ async def from_bot_message(chat_id: str, message_id: str, text: str) -> bool:
     if not looks_like(text):
         return False
     chat = await people.ensure_chat(chat_id)
-    if not chat or chat.get("external") or mode_of(chat) == "off" or people.settings_of(chat).get("war_room_of"):
+    if not chat or chat.get("external") or people.mode_of(chat, "auto_dispatch") == "off" or people.settings_of(chat).get("war_room_of"):
         return False
     if not llm.enabled() or await usage.paused():  # 群里的告警消息要模型拆字段；没有就照普通消息处理
         return False

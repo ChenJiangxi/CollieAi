@@ -88,6 +88,15 @@ async def ensure_chat(chat_id: str, force: bool = False) -> dict:
         return chat
 
 
+MODES = ("off", "high", "all")  # 抢修群、会商、告警派单的群设置：不自动、只高优先级（停线）、全部
+
+
+def mode_of(chat: dict | None, key: str) -> str:
+    """群设置里 war_room、consult、auto_dispatch 这类模式，没设或写错都是 high。"""
+    m = settings_of(chat).get(key) or "high"
+    return m if m in MODES else "high"
+
+
 def settings_of(chat: dict | None) -> dict:
     s = dict(DEFAULT_SETTINGS)
     if chat:
@@ -119,6 +128,14 @@ async def name_of(open_id: str, chat_id: str = "") -> str:
     if not row:
         row = await db.fetchone("SELECT name FROM members WHERE open_id=? AND name!='' LIMIT 1", (open_id,))
     return (row or {}).get("name") or "某同事"
+
+
+async def chat_name(chat_id: str) -> str:
+    """群名；没记过或没有名字是空串（各处自己写兜底：「本群」「其他群」……）。"""
+    if not chat_id:
+        return ""
+    row = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (chat_id,))
+    return (row or {}).get("name") or ""
 
 
 async def remember_name(chat_id: str, open_id: str, name: str, member: bool = True) -> None:
@@ -206,11 +223,6 @@ async def visible_chats(open_id: str) -> list[str] | None:
     rows = await db.fetchall(f"SELECT DISTINCT chat_id FROM members WHERE left_at=0 AND open_id IN "
                              f"({','.join('?' * len(ids))})", ids)
     return [r["chat_id"] for r in rows]
-
-
-async def can_see_chat(open_id: str, chat_id: str) -> bool:
-    chats = await visible_chats(open_id)
-    return chats is None or chat_id in chats
 
 
 async def is_manager(chat_id: str, open_id: str) -> bool:

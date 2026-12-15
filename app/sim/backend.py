@@ -20,10 +20,6 @@ def agent_bot(key: str) -> str:
     return AGENT_PREFIX + key
 
 
-def agent_of(open_id: str) -> str:
-    """演示里岗位助手机器人的 open_id -> 助手 key；不是助手返回空串。"""
-    return open_id[len(AGENT_PREFIX):] if open_id.startswith(AGENT_PREFIX) else ""
-
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sim_chats (
   chat_id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_open_id TEXT DEFAULT '', external INTEGER DEFAULT 0,

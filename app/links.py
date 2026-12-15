@@ -31,10 +31,6 @@ async def linked(ticket_id: int) -> list[dict]:
     return await db.fetchall("SELECT * FROM ticket_links WHERE ticket_id=?", (ticket_id,))
 
 
-async def ticket_ids_for(chat_id: str) -> list[int]:
-    return [r["ticket_id"] for r in await db.fetchall("SELECT ticket_id FROM ticket_links WHERE chat_id=?", (chat_id,))]
-
-
 async def internal_chats(exclude: str = "") -> list[dict]:
     """可以联动的群：内部、经验共享的群。"""
     rows = await db.fetchall("SELECT * FROM chats WHERE chat_id!=? ORDER BY name", (exclude,))
@@ -97,14 +93,14 @@ async def refresh(t: dict, footer: str = "") -> None:
     rows = await linked(t["id"])
     if not rows:
         return
-    origin = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (t["chat_id"],))
+    origin = await people.chat_name(t["chat_id"])
     for r in rows:
         if not r.get("card_message_id"):
             continue
         if r.get("kind") == "war_room":
             card = cards.ticket_card(t, footer, in_war_room=True, proxy=await delegations.for_ticket(t))
         else:
-            card = cards.linked_card(t, _origin(t, (origin or {}).get("name") or "", r["chat_id"]), r["reason"])
+            card = cards.linked_card(t, _origin(t, origin, r["chat_id"]), r["reason"])
         if t["status"] == "dropped" and r.get("kind") != "war_room":  # 原群标记不建单：同步卡片收成一行
             card = cards.plain_card(f"<font color='grey'>#{t['id']}「{t['title']}」原群标记为不建单，已撤销同步</font>")
         try:

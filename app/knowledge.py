@@ -184,14 +184,13 @@ def _match_expr(text: str) -> tuple[str, list[str]]:
     return expr, short[:8]
 
 
-async def search(query: str, limit: int = 8, chat_ids: list[str] | None = None,
-                 include_outdated: bool = False) -> list[dict]:
+async def search(query: str, limit: int = 8, chat_ids: list[str] | None = None) -> list[dict]:
     """chat_ids：只在这些群沉淀的经验里找；None 表示不限（只给全局管理员用）。
     标了「过时」的经验默认不出现（新单参考、问答、起草标准做法都不再用它）。"""
     if chat_ids is not None and not chat_ids:
         return []
     expr, short = _match_expr(query)
-    scope_sql, scope_params = "" if include_outdated else " AND e.outdated_at=0", []
+    scope_sql, scope_params = " AND e.outdated_at=0", []
     if chat_ids is not None:
         scope_sql += f" AND e.chat_id IN ({','.join('?' * len(chat_ids))})"
         scope_params = list(chat_ids)

@@ -21,7 +21,7 @@ from .pages import _me, _names, _page, _stamp, _who
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin")
 SLOW = approvals.REMIND_AFTER  # 一级审批、会签放了这么久算等太久（和群里提醒的时间一样，4 小时）
-SYSTEM = ("bot", "bitable")
+SYSTEM = identity.BOTS
 MAX_PEOPLE = 60
 MAX_ITEMS = 12  # 每个人展开后最多列几条
 

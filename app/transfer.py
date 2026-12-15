@@ -128,12 +128,12 @@ async def handover(tid: int, event_id: int, old: str, new: str, actor: str, prox
     head = (f"{channels.at(new)} #{tid}「{t['title']}」现在由你负责（原负责人 {old_name}）{proxy}，"
             f"截止 {tu.fmt(t.get('due_at'))}。")
     if not summary:
-        await tickets._say(t, head)
+        await tickets.say(t, head)
         return
     new_name = await people.name_of(new, chat)
     await tickets.add_note(tid, f"交接（{old_name} → {new_name}）：" + "；".join(lines(summary)), "bot",
                            limit=NOTE_LIMIT, kind="transfer",
                            detail={"from": old, "to": new, "update": event_id, "by": actor, "summary": summary})
     t = await tickets.get(tid)
-    await tickets._say(t, head + "交接摘要：\n" + "\n".join(f"· {x}" for x in lines(summary)) +
-                       f"\n有不清楚的问 {old_name}，或者 @{get_settings().bot_name} 问这张单。")
+    await tickets.say(t, head + "交接摘要：\n" + "\n".join(f"· {x}" for x in lines(summary)) +
+                      f"\n有不清楚的问 {old_name}，或者 @{get_settings().bot_name} 问这张单。")

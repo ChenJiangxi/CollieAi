@@ -12,7 +12,6 @@
 抢修群里的消息照常识别：同步过来的单在识别上下文里本来就有（extractor 读 ticket_links）。
 """
 
-import json
 import logging
 import re
 
@@ -22,16 +21,11 @@ from .config import get_settings
 
 log = logging.getLogger(__name__)
 
-MODES = ("off", "high", "all")
+MODES = people.MODES
 STOP_LINE = re.compile(r"停线|停产|断线|全线停|整线停|线停了|产线停")  # 单台设备「停机」不算停线
 PULL_ROLES = ("班长", "设备")  # 除了负责人、提出人、协办人，再拉本群这两个角色的人
 MAX_MEMBERS = 50  # 飞书建群一次最多拉 50 人
 CLOSED_PREFIX = {"closed": "[已结案] ", "dropped": "[已撤单] "}
-
-
-def mode_of(chat: dict | None) -> str:
-    m = people.settings_of(chat).get("war_room") or "high"
-    return m if m in MODES else "high"
 
 
 # 「下午可能要停线」「怕停产」「避免停线」「停线风险」「或致 S5 停线」说的是还没停：去掉这些说法再看。
@@ -127,7 +121,7 @@ async def maybe_auto(tid: int) -> None:
     chat = await people.ensure_chat(t["chat_id"])
     if not chat or chat.get("external") or is_war_room(chat):
         return
-    why = wants(t, mode_of(chat))
+    why = wants(t, people.mode_of(chat, "war_room"))
     if not why:
         return
     ok, msg = await open_for(tid, "bot", f"{why}，按群设置自动拉群")
@@ -144,8 +138,7 @@ async def open_for(tid: int, actor: str, reason: str = "", tell_origin: bool = T
     if not t:
         return False, "找不到这张单"
     if t.get("war_room"):
-        row = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (t["war_room"],))
-        return False, f"已经有抢修群「{(row or {}).get('name') or ''}」了"
+        return False, f"已经有抢修群「{await people.chat_name(t['war_room'])}」了"
     if t["status"] != "open":
         return False, "先确认建单，再拉抢修群" if t["status"] == "draft" else "处理中的单才能拉抢修群"
     origin = await people.ensure_chat(t["chat_id"])
@@ -239,8 +232,7 @@ async def wrap_up(t: dict, experience_id: int | None = None) -> None:
             await channels.send_card(chat_id, cards.war_room_summary_card(t, owner, experience_id))
     except channels.ChannelError as e:
         log.warning("抢修群 %s 发处理小结失败：%s", chat_id, e)
-    row = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (chat_id,))
-    name = (row or {}).get("name") or _name(t)
+    name = await people.chat_name(chat_id) or _name(t)
     # 原群：卡片改了不会有提醒，回一句让原群的人知道结果（比如停线已恢复）
     if t.get("card_message_id"):
         done = (f"已在抢修群「{name}」结案：{(t.get('result') or '已处理').strip()[:120]}" if t["status"] == "closed"

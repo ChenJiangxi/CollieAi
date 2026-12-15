@@ -17,7 +17,7 @@ import logging
 
 from . import channels, db, feishu, people
 from . import timeutil as tu
-from .cards import STATUS
+from .cards import STATUS, span
 from .config import get_settings
 
 log = logging.getLogger(__name__)
@@ -194,27 +194,18 @@ def _ms(ts: int | None) -> int | None:
     return ts * 1000 if ts else None
 
 
-async def _chat_name(chat_id: str) -> str:
-    chat = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (chat_id or "",))
-    return (chat or {}).get("name") or ""
-
-
-async def _name(open_id: str, chat_id: str) -> str:
-    return await people.name_of(open_id, chat_id) if open_id else ""
-
-
 async def _ticket_fields(t: dict) -> dict:
     spent = None
     if t.get("closed_at") or t.get("resolved_at"):
-        spent = ((t.get("resolved_at") or t["closed_at"]) - (t.get("confirmed_at") or t["created_at"])) // 60
+        spent = span(t) // 60
     return {
         "编号": f"#{t['id']}",
         "标题": t["title"],
         "状态": STATUS.get(t["status"], ("",))[0],
         "级别": t.get("priority") or "中",
         "类别": t.get("category") or "其他",
-        "负责人": await _name(t.get("assignee_open_id") or "", t["chat_id"]),
-        "提出人": await _name(t.get("reporter_open_id") or "", t["chat_id"]),
+        "负责人": await people.name_of(t.get("assignee_open_id") or "", t["chat_id"]),
+        "提出人": await people.name_of(t.get("reporter_open_id") or "", t["chat_id"]),
         "截止时间": _ms(t.get("due_at")),
         "设备": t.get("equipment") or "",
         "件号": t.get("part") or "",
@@ -222,7 +213,7 @@ async def _ticket_fields(t: dict) -> dict:
         "问题描述": t.get("detail") or "",
         "处理结果": t.get("result") or "",
         "原因": t.get("cause") or "",
-        "群": await _chat_name(t["chat_id"]),
+        "群": await people.chat_name(t["chat_id"]),
         "来源": SOURCE.get(t.get("source") or "chat", "群聊"),
         "创建时间": _ms(t["created_at"]),
         "结案时间": _ms(t.get("closed_at")),
@@ -242,8 +233,8 @@ async def _experience_fields(e: dict) -> dict:
         "件号": e.get("part") or "",
         "工序": e.get("process") or "",
         "检索词": e.get("keywords") or "",
-        "处理人": await _name(e.get("handler_open_id") or "", chat_id),
-        "提出人": await _name(e.get("reporter_open_id") or "", chat_id),
+        "处理人": await people.name_of(e.get("handler_open_id") or "", chat_id),
+        "提出人": await people.name_of(e.get("reporter_open_id") or "", chat_id),
         "来源工单": f"#{e['ticket_id']}" if e.get("ticket_id") else "",
         "用时（分钟）": (e["duration_seconds"] // 60) if e.get("duration_seconds") is not None else None,
         "入库时间": _ms(e["created_at"]),
@@ -252,10 +243,7 @@ async def _experience_fields(e: dict) -> dict:
 
 
 def _lines(v: str | None, numbered: bool = False) -> str:
-    try:
-        items = [str(x) for x in json.loads(v or "[]")]
-    except ValueError:
-        items = []
+    items = [str(x) for x in db.json_list(v)]
     return "\n".join(f"{i}. {x}" if numbered else f"· {x}" for i, x in enumerate(items, 1))
 
 
@@ -278,8 +266,8 @@ async def _standard_fields(s: dict) -> dict:
         "工序": s.get("process") or "",
         "来源经验": "、".join(f"E-{x}" for x in exp_ids),
         "修订原因": (f"修订 S-{s['supersedes']}：" if s.get("supersedes") else "") + (s.get("reason") or ""),
-        "群": await _chat_name(s["chat_id"]),
-        "批准人": await _name(s.get("approved_by") or "", s["chat_id"]) if s["status"] != "draft" else "",
+        "群": await people.chat_name(s["chat_id"]),
+        "批准人": await people.name_of(s.get("approved_by") or "", s["chat_id"]) if s["status"] != "draft" else "",
         "批准时间": _ms(s.get("approved_at")),
         "起草时间": _ms(s["created_at"]),
     }
@@ -295,8 +283,8 @@ async def _decision_fields(d: dict) -> dict:
         "设备": d.get("equipment") or "",
         "件号": d.get("part") or "",
         "工序": d.get("process") or "",
-        "定规矩的人": await _name(d.get("decided_by") or "", d["chat_id"]),
-        "群": await _chat_name(d["chat_id"]),
+        "定规矩的人": await people.name_of(d.get("decided_by") or "", d["chat_id"]),
+        "群": await people.chat_name(d["chat_id"]),
         "定下时间": _ms(d["created_at"]),
         "结束时间": _ms(d.get("ended_at")),
         "替换为": f"D-{d['superseded_by']}" if d.get("superseded_by") else "",
@@ -305,14 +293,6 @@ async def _decision_fields(d: dict) -> dict:
 
 BUILDERS = {"tickets": _ticket_fields, "experiences": _experience_fields,
             "standards": _standard_fields, "decisions": _decision_fields}
-
-
-def _loads(v: str | None) -> dict:
-    try:
-        d = json.loads(v or "{}")
-    except ValueError:
-        return {}
-    return d if isinstance(d, dict) else {}
 
 
 # ---------- 推送 ----------
@@ -326,7 +306,7 @@ async def _push(kind: str, row_id: int, extra: dict | None = None) -> None:
     if not row:
         return
     fields = await BUILDERS[kind](row)
-    synced = _loads(row.get("bitable_synced"))
+    synced = db.json_dict(row.get("bitable_synced"))
     rid = row.get("bitable_record_id") or ""
     if rid:
         diff = {k: v for k, v in fields.items() if synced.get(k) != v}  # v 为 None 表示清空这一格
@@ -465,7 +445,7 @@ async def _pull_one(rec: dict) -> int:
     t = await db.fetchone("SELECT * FROM tickets WHERE bitable_record_id=?", (rid,)) if rid else None
     if not t:
         return 0  # 多维表里手动加的行不建单：工单只能在群里建
-    synced = _loads(t.get("bitable_synced"))
+    synced = db.json_dict(t.get("bitable_synced"))
     if not synced:
         return 0  # 还没按新办法推过，分不清谁改的；下次推送后再比
     f = rec.get("fields") or {}

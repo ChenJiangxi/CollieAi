@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from .. import db, decisions as decisions_mod, expertise, identity, learning, mentoring, people, usage
 from .. import timeutil as tu
-from ..cards import STATUS
+from ..cards import STATUS, span
 from .auth import COOKIE, current, verify
 
 router = APIRouter(prefix="/admin")
@@ -28,12 +28,6 @@ async def page(request: Request):
 def _median(xs: list[int]) -> int | None:
     xs = sorted(x for x in xs if x is not None and x >= 0)
     return xs[len(xs) // 2] if xs else None
-
-
-def _span(t: dict) -> int | None:
-    end = t.get("resolved_at") or t.get("closed_at")
-    start = t.get("confirmed_at") or t.get("created_at")
-    return end - start if end and start else None
 
 
 async def _chats(user: dict) -> list[dict]:
@@ -88,7 +82,7 @@ async def overview(days: int = 30, user: dict = Depends(current)) -> dict:
 
     kpis = {
         "created": len(created), "closed": len(closed),
-        "median_handle": tu.duration(_median([_span(t) for t in closed])) if closed else "—",
+        "median_handle": tu.duration(_median([span(t) for t in closed])) if closed else "—",
         "on_time": f"{len(on_time)}/{len(with_due)}" if with_due else "—",
         "on_time_rate": round(len(on_time) / len(with_due) * 100) if with_due else None,
         "overdue": len(overdue), "waiting": len(waiting),
@@ -133,7 +127,7 @@ async def overview(days: int = 30, user: dict = Depends(current)) -> dict:
             "waiting": sum(1 for t in ct if t["status"] == "resolved"),
             "drafts": sum(1 for t in ct if t["status"] == "draft"),
             "created": sum(1 for t in ct if t["created_at"] >= since), "closed": len(cc),
-            "median_handle": tu.duration(_median([_span(t) for t in cc])) if cc else "—",
+            "median_handle": tu.duration(_median([span(t) for t in cc])) if cc else "—",
             **_precision(recog_by_chat.get(c["chat_id"], []), human_drop, bot_drop),
         })
     teams.sort(key=lambda x: (-x["overdue"], -x["open"]))
@@ -178,7 +172,7 @@ async def overview(days: int = 30, user: dict = Depends(current)) -> dict:
                 if t[k]:
                     areas[t[k]] += 1
         team_people.append({"name": await people.name_of(oid), "closed": len(ts),
-                            "median": tu.duration(_median([_span(t) for t in ts])),
+                            "median": tu.duration(_median([span(t) for t in ts])),
                             "areas": [a for a, _ in sorted(areas.items(), key=lambda x: -x[1])[:3]]})
 
     stds = await db.fetchall(f"SELECT * FROM standards WHERE {q} AND status IN ('draft','approved') ORDER BY "
@@ -207,9 +201,9 @@ async def overview(days: int = 30, user: dict = Depends(current)) -> dict:
         g["open"] += 1 if r["status"] in ("draft", "open", "resolved") else 0
     linked_ids = {r["id"] for r in link_rows}
     collab = {"pairs": sorted(pairs.values(), key=lambda x: -x["count"]),
-              "linked_median": tu.duration(_median([_span(t) for t in closed if t["id"] in linked_ids]))
+              "linked_median": tu.duration(_median([span(t) for t in closed if t["id"] in linked_ids]))
               if any(t["id"] in linked_ids for t in closed) else "—",
-              "other_median": tu.duration(_median([_span(t) for t in closed if t["id"] not in linked_ids])) if closed else "—"}
+              "other_median": tu.duration(_median([span(t) for t in closed if t["id"] not in linked_ids])) if closed else "—"}
 
     # Collie 帮了多少忙
     auto = [t for t in created if t["source"] in ("chat", "meeting", "alarm") and t["confirmed_at"]]

@@ -95,6 +95,19 @@ def today_at(hhmm: str) -> int:
     return int(local().replace(hour=h, minute=m, second=0, microsecond=0).timestamp())
 
 
+def window(hhmm: str, at_now: int | None = None) -> int | None:
+    """定时发的东西（日报、周报、小结、早间私信）：现在落在今天 hhmm 之后一小时内，返回那个时刻；
+    还没到、错过一小时以上（不补发）、「off」、空或写错，返回 None。"""
+    if not hhmm or hhmm == "off":
+        return None
+    try:
+        at = today_at(hhmm)
+    except ValueError:
+        return None
+    n = now() if at_now is None else at_now
+    return at if at <= n < at + 3600 else None
+
+
 def next_morning(hour: int = 9) -> int:
     """「明早 9 点」：凌晨（还没到 9 点）点的是今天早上 9 点，不是隔一天（夜班凌晨一点点了会延 32 小时、还要走延期审批）。"""
     now = local()

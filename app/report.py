@@ -49,7 +49,7 @@ async def build(chat_id: str) -> tuple[str, bool]:
     if closed:
         out.append("\n**今天结案**")
         for t in closed[:20]:
-            spent = (t.get("resolved_at") or t["closed_at"]) - (t.get("confirmed_at") or t["created_at"])
+            spent = cards.span(t)
             out.append(f"· #{t['id']} {t['title']}｜{await who(t['assignee_open_id'])}｜用时 {tu.duration(spent)}")
     return "\n".join(out), True
 
@@ -65,7 +65,7 @@ async def typical_span(t: dict) -> int | None:
             f"SELECT confirmed_at, created_at, resolved_at, closed_at FROM tickets WHERE status='closed' AND {field}=? "
             f"AND id!=? AND chat_id IN ({','.join('?' * len(scope))}) ORDER BY closed_at DESC LIMIT 30",
             [t[field], t["id"], *scope])
-        spans = sorted(((r["resolved_at"] or r["closed_at"]) - (r["confirmed_at"] or r["created_at"])) for r in rows)
+        spans = sorted(cards.span(r) for r in rows)  # 结案的单都有 closed_at
         if len(spans) >= 3:
             return spans[len(spans) // 2]
     return None
@@ -93,7 +93,7 @@ async def build_stats(chat_id: str, days: int = 7) -> tuple[str, bool]:
     dropped = [t for t in drafts_from_chat if t["status"] == "dropped"]
     closed = [t for t in rows if t["status"] == "closed" and (t["closed_at"] or 0) >= since]
     confirm_wait = _median([t["confirmed_at"] - t["created_at"] for t in confirmed])
-    handle = _median([(t["resolved_at"] or t["closed_at"]) - (t["confirmed_at"] or t["created_at"]) for t in closed])
+    handle = _median([cards.span(t) for t in closed])
     accept_wait = _median([t["closed_at"] - t["resolved_at"] for t in closed if t["resolved_at"]])
     with_due = [t for t in closed if t["due_at"]]
     late = [t for t in with_due if (t["resolved_at"] or t["closed_at"]) > t["due_at"]]

@@ -10,8 +10,8 @@ import asyncio
 import logging
 import time
 
-from . import (agents, approvals, backup, bg, cards, channels, datasources, db, delegations, digest, handover, patrol,
-               people, report, review, tickets, usage, warroom)
+from . import (approvals, backup, bg, cards, channels, datasources, db, delegations, digest, handover, patrol, people,
+               report, review, tickets, usage)
 from . import timeutil as tu
 from .config import get_settings
 
@@ -51,19 +51,6 @@ async def tick() -> None:
                 await step()
             except Exception:
                 log.exception("定时轮询的 %s.%s 出错", step.__module__.rsplit(".", 1)[-1], step.__name__)
-
-
-async def _reply(t: dict, text: str, origin: bool = False) -> None:
-    """提醒回在工单卡片下面；拉了抢修群的单提醒发在抢修群里，origin=True（超时找群负责人）仍发在原群。"""
-    mid, chat_id = (t.get("card_message_id") or "", t["chat_id"]) if origin else await warroom.target(t)
-    try:
-        with agents.speaking(t):  # 提醒由这张单的岗位助手说
-            if mid:
-                await channels.reply_text(mid, text)
-            else:
-                await channels.send_text(chat_id, text)
-    except channels.ChannelError as e:
-        log.warning("#%s 提醒发送失败：%s", t["id"], e)
 
 
 def _escalate_after(priority: str | None) -> int:
@@ -139,15 +126,15 @@ async def _remind_one(tid: int) -> None:
         if stand_in:
             owner += f"（请假，{await people.name_of(stand_in, t['chat_id'])}代理）"
         collab = "、".join([await people.name_of(x, t["chat_id"]) for x in tickets.collaborators_of(t)])
-        await _reply(t, f"{mention} #{tid}「{t['title']}」已超时 {tu.duration(now - due)}，"
-                        f"负责人 {owner}{f'（协办 {collab}）' if collab else ''}，截止 {tu.fmt(due)}。"
-                        f"请看一下要不要换人或调整时间。", origin=True)
+        await tickets.say(t, f"{mention} #{tid}「{t['title']}」已超时 {tu.duration(now - due)}，"
+                             f"负责人 {owner}{f'（协办 {collab}）' if collab else ''}，截止 {tu.fmt(due)}。"
+                             f"请看一下要不要换人或调整时间。", origin=True)
     elif new_state == 2:
-        await _reply(t, f"{who} #{tid}「{t['title']}」到期了（{tu.fmt(due)}）。处理完在单子上点「处理完了」，"
-                        f"要延后点「延后」或在群里说一声。")
+        await tickets.say(t, f"{who} #{tid}「{t['title']}」到期了（{tu.fmt(due)}）。处理完在单子上点「处理完了」，"
+                             f"要延后点「延后」或在群里说一声。")
     else:
         hint = await _estimate_hint(t, due - now)
-        await _reply(t, f"{who} #{tid}「{t['title']}」还有 {tu.duration(due - now)}到期（{tu.fmt(due)}）。{hint}")
+        await tickets.say(t, f"{who} #{tid}「{t['title']}」还有 {tu.duration(due - now)}到期（{tu.fmt(due)}）。{hint}")
     await tickets.log_event(tid, "bot", "remind", {"state": new_state})  # 看板统计「替你催了几次」
     if new_state >= 2:
         await tickets.refresh(t)  # 卡片上的截止时间标红（用现读的数据）
@@ -173,12 +160,12 @@ async def _remind_accept(tid: int) -> None:
     await db.execute("UPDATE tickets SET remind_state=4 WHERE id=? AND status='resolved'", (tid,))
     from . import signoff
     if signoff.pending(t):  # 要会签的单：提醒还没签的人
-        await _reply(t, await signoff.remind_text(t))
+        await tickets.say(t, await signoff.remind_text(t))
         return
     ask = await tickets.acceptors(t)  # 提出人；没有提出人的单找验收人
     target = await delegations.mentions(ask, t["chat_id"]) if ask else "提出人"
-    await _reply(t, f"{target} #{tid}「{t['title']}」处理完 {tu.duration(tu.now() - (t['resolved_at'] or tu.now()))}了，"
-                    f"还在等你验收。没问题就在单子上点「验收通过」，或者在群里说一声。")
+    await tickets.say(t, f"{target} #{tid}「{t['title']}」处理完 {tu.duration(tu.now() - (t['resolved_at'] or tu.now()))}了，"
+                         f"还在等你验收。没问题就在单子上点「验收通过」，或者在群里说一声。")
 
 
 async def daily_reports() -> None:
@@ -191,13 +178,7 @@ async def daily_reports() -> None:
         if cs.get("shifts") and not cs.get("report_time"):
             continue  # 设了班次的群发交接班摘要，不再发日报
         rt = cs.get("report_time") or s.daily_report_time
-        if rt == "off":
-            continue
-        try:
-            at = tu.today_at(rt)
-        except ValueError:
-            continue
-        if not (at <= now < at + 3600):  # 错过一小时就不补发
+        if tu.window(rt, now) is None:  # 错过一小时就不补发
             continue
         await db.execute("UPDATE chats SET last_report_day=? WHERE chat_id=?", (today, chat["chat_id"]))
         text, has = await report.build(chat["chat_id"])
@@ -213,14 +194,7 @@ async def daily_reports() -> None:
 async def weekly_reports() -> None:
     """每周一发上周统计。"""
     s = get_settings()
-    if s.weekly_report_time == "off" or tu.local().weekday() != 0:
-        return
-    try:
-        at = tu.today_at(s.weekly_report_time)
-    except ValueError:
-        return
-    now = tu.now()
-    if not (at <= now < at + 3600):
+    if tu.local().weekday() != 0 or tu.window(s.weekly_report_time) is None:
         return
     today = tu.day_start()
     for chat in await db.fetchall("SELECT * FROM chats WHERE last_weekly_day<?", (today,)):
@@ -240,9 +214,8 @@ async def weekly_reports() -> None:
 async def cleanup() -> None:
     """每天一次：删掉超过保留期的群消息原文和模型调用明细。工单、经验、操作记录不动。"""
     today = tu.day_start()
-    if (await db.kv_get("cleanup_day", 0)) >= today:
+    if not await db.once("cleanup_day", today):
         return
-    await db.kv_set("cleanup_day", today)
     await usage.cleanup()
     days = get_settings().message_retention_days
     if days <= 0:
