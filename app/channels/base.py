@@ -123,6 +123,12 @@ class Channel:
         平台不支持就返回空，只能靠绑定码手动绑（identity.py）。一次最多 50 个。"""
         return {}
 
+    async def directory(self):
+        """配置向导「导入通讯录」：通讯录里的人逐个给出 {user_id（带前缀）, name, mobile, email}；中间可以给空的 {}
+        表示还在干活（查部门时），调用方跳过。平台不支持抛 Unsupported。"""
+        self._no("导入通讯录")
+        yield {}  # 只是让它成为异步生成器，走不到
+
     # ---- 群 ----
     async def chat_info(self, chat_id: str) -> dict:
         """{name, owner_id, external}：和飞书「获取群信息」返回的这几项同名。"""

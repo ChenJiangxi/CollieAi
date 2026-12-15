@@ -95,7 +95,7 @@ const platTag = (c) => c.platform && c.platform !== "飞书" ? `<span class="tag
 function renderGroups() {
   const all = isAdmin ? `<button data-chat="${GLOBAL}" aria-current="${cur && cur.chat_id === GLOBAL}"><span>全厂通用的角色</span></button><div class="sep"></div>` : "";
   $("#groups").innerHTML = all + chats.map((c) => `<button data-chat="${esc(c.chat_id)}" aria-current="${cur && c.chat_id === cur.chat_id}">
-    <span>${esc(c.name)}</span>${platTag(c)}${c.external ? '<span class="tag ext">外部群</span>' : ""}</button>`).join("");
+    <span>${esc(c.name)}</span>${platTag(c)}${c.external ? '<span class="tag ext">外部群</span>' : ""}${c.active === false ? '<span class="tag">暂停</span>' : ""}</button>`).join("");
   document.querySelectorAll("[data-chat]").forEach((b) => b.onclick = () => select(b.dataset.chat));
 }
 
@@ -218,6 +218,8 @@ function render() {
   const html = [];
   html.push(`<h2>${esc(cur.name)}${platTag(cur)}${cur.external ? '<span class="tag ext">外部群</span>' : ""}</h2>
     <div class="owner">群主 ${esc(cur.owner || "未知")}</div>`);
+  if (isAdmin) html.push(`<div class="field"><div class="label">上线</div><div>${seg("active", [["on", "上线"], ["off", "暂停"]], s.active === false ? "off" : "on")}
+    ${s.active === false ? '<div class="hint">不记、不识别群消息，@Collie 只回一句「还没开通」，不发日报和交接班；已有工单的提醒照常</div>' : ""}</div></div>`);
   html.push(`<div class="field"><label for="role">群是做什么的</label><div><textarea id="role" maxlength="300" placeholder="比如：冲压 B 线夜班，设备故障和质量问题在这里协同">${esc(s.role)}</textarea></div></div>`);
   html.push(`<div class="field"><div class="label">角色</div>${rolesBlock()}</div>`);
   html.push(`<div class="field"><div class="label">会签</div><div>${signoffBlock()}</div></div>`);
@@ -310,6 +312,7 @@ function bind() {
   bindRoles();
   document.querySelectorAll("[data-seg]").forEach((b) => b.onclick = () => {
     const v = b.dataset.v;
+    if (b.dataset.seg === "active") draft.active = v === "on";
     if (b.dataset.seg === "level") { draft.auto_extract = v !== "off"; if (v !== "off") draft.extract_level = v; }
     if (b.dataset.seg === "scope") draft.knowledge_scope = v;
     if (b.dataset.seg === "war") draft.war_room = v;
@@ -375,7 +378,9 @@ async function save() {
   } catch (e) {
     $("#msg").textContent = e.message; $("#msg").className = "msg bad"; btn.disabled = false; return;
   }
-  reset();
+  const item = chats.find((c) => c.chat_id === cur.chat_id);
+  if (item && cur.settings) item.active = cur.settings.active;
+  reset(); renderGroups();
   $("#msg").textContent = "已保存"; $("#msg").className = "msg ok";
 }
 

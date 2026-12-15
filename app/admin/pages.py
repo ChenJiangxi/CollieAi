@@ -407,7 +407,8 @@ async def _chat_in_scope(chat_id: str, user: dict) -> dict:
 @router.get("/api/chats")
 async def chat_list(user: dict = Depends(current)) -> dict:
     return {"user": _me(user), "chats": [{"chat_id": c["chat_id"], "name": c["name"], "external": bool(c.get("external")),
-                                          "platform": channels.label_of(c["chat_id"])} for c in await _chats(user)]}
+                                          "platform": channels.label_of(c["chat_id"]), "active": people.is_active(c)}
+                                         for c in await _chats(user)]}
 
 
 @router.get("/api/chats/{chat_id}")
@@ -425,7 +426,7 @@ async def chat_settings(chat_id: str, user: dict = Depends(current)) -> dict:
     return {
         "chat_id": chat_id, "name": c["name"], "external": external, "platform": channels.label_of(chat_id),
         "owner": await people.name_of(c["owner_open_id"]) if c.get("owner_open_id") else "",
-        "settings": {**{k: s[k] for k in ("role", "report_time", "agent_brief", "auto_extract", "extract_level",
+        "settings": {**{k: s[k] for k in ("active", "role", "report_time", "agent_brief", "auto_extract", "extract_level",
                                           "knowledge_scope", "shifts", "war_room", "auto_dispatch", "consult")},
                      "meetings": minutes.keywords(c),
                      "signoff_rules": signoff.rules_of(c),
@@ -462,6 +463,7 @@ def _role_changes(current: dict[str, list[str]], wanted: dict[str, list[str]], a
 
 
 class ChatSettings(BaseModel):
+    active: bool | None = None  # 上线（只有全局管理员能改）
     role: str | None = None
     roles: dict[str, list[str]] | None = None  # 改完后本群完整的角色名单
     report_time: str | None = None
@@ -483,6 +485,10 @@ async def save_chat_settings(chat_id: str, body: ChatSettings, user: dict = Depe
     c = await _chat_in_scope(chat_id, user)
     old = people.settings_of(c)
     changes: dict = {}
+    if body.active is not None and body.active != people.is_active(c):
+        if user["role"] != "admin":
+            raise HTTPException(403, "群上线、暂停只有全局管理员能改")
+        changes["active"] = body.active
     if body.role is not None:
         changes["role"] = body.role.strip()[:300]
     me = user["open_id"]

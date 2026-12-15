@@ -7,6 +7,7 @@ import logging
 import re
 import time
 import uuid
+from urllib.parse import quote
 
 import httpx
 
@@ -203,6 +204,90 @@ async def users_contacts(open_ids: list[str]) -> dict[str, dict]:
         if oid:
             out[oid] = {"name": u.get("name") or "", "mobile": u.get("mobile") or "",
                         "email": u.get("enterprise_email") or u.get("email") or ""}
+    return out
+
+
+MAX_DEPARTMENTS = 5000
+
+
+async def _pages(path: str, params: dict, key: str = "items", limit: int = 200):
+    """逐页取（page_token），逐个给出 data[key] 里的项。"""
+    page = ""
+    for _ in range(limit):
+        q = dict(params)
+        if page:
+            q["page_token"] = page
+        d = await call("GET", path, q)
+        for x in d.get(key) or []:
+            yield x
+        page = d.get("page_token") or ""
+        if not d.get("has_more") or not page:
+            return
+
+
+def _person(u: dict) -> dict | None:
+    """通讯录里的一个人 -> {user_id, name, mobile, email}；离职的、没有 open_id 的给 None。"""
+    if not u.get("open_id") or (u.get("status") or {}).get("is_resigned"):
+        return None
+    return {"user_id": u["open_id"], "name": u.get("name") or "", "mobile": u.get("mobile") or "",
+            "email": u.get("enterprise_email") or u.get("email") or ""}
+
+
+async def directory():
+    """配置向导「导入通讯录」：应用通讯录权限范围里的人，逐个给出 {user_id（open_id）, name, mobile, email}。
+    先查权限范围（GET /open-apis/contact/v3/scopes：部门和单独加进来的人），部门往下找全部子部门
+    （GET /open-apis/contact/v3/departments/:id/children，fetch_child=true），再逐个部门列直属成员
+    （GET /open-apis/contact/v3/users/find_by_department）；单独加的人用「批量获取用户信息」。
+    要「获取通讯录基本信息」一类权限、通讯录权限范围；手机号、邮箱另要字段权限，没开的字段飞书不返回。
+    按用户组（group_ids）授权进来的人不导。每查完一个部门给出一个空的 {}（调用方据此更新进度）。
+    按官方文档写，没在真实飞书里跑过。"""
+    depts: list[str] = []
+    users: list[str] = []
+    page = ""
+    for _ in range(100):
+        q = {"user_id_type": "open_id", "department_id_type": "open_department_id", "page_size": 100}
+        if page:
+            q["page_token"] = page
+        d = await call("GET", "/open-apis/contact/v3/scopes", q)
+        depts += [x for x in d.get("department_ids") or [] if x]
+        users += [x for x in d.get("user_ids") or [] if x]
+        page = d.get("page_token") or ""
+        if not d.get("has_more") or not page:
+            break
+    known = set(depts)
+    for dep in list(dict.fromkeys(depts)):  # 权限范围里的部门：往下找全部子部门
+        async for c in _pages(f"/open-apis/contact/v3/departments/{quote(dep, safe='')}/children",
+                              {"department_id_type": "open_department_id", "fetch_child": "true", "page_size": 50}):
+            x = c.get("open_department_id") or ""
+            if x and x not in known and len(known) < MAX_DEPARTMENTS:
+                known.add(x)
+                depts.append(x)
+        yield {}  # 空的一项：让调用方知道还在干活（部门多时半天出不来一个人），它跳过没有 user_id 的
+    done: set[str] = set()
+    for dep in dict.fromkeys(depts):
+        async for u in _pages("/open-apis/contact/v3/users/find_by_department",
+                              {"department_id": dep, "department_id_type": "open_department_id", "user_id_type": "open_id",
+                               "page_size": 50}, limit=1000):
+            p = _person(u)
+            if p and p["user_id"] not in done:
+                done.add(p["user_id"])
+                yield p
+        yield {}
+    rest = [x for x in dict.fromkeys(users) if x not in done]
+    for i in range(0, len(rest), 50):  # 单独加进权限范围的人：批量获取用户信息，离职的同样跳过
+        d = await call("GET", "/open-apis/contact/v3/users/batch", {"user_ids": rest[i:i + 50], "user_id_type": "open_id"})
+        for u in d.get("items") or []:
+            if p := _person(u):
+                yield p
+
+
+async def bot_chats(limit: int = 2000) -> list[dict]:
+    """机器人所在的群（GET /open-apis/im/v1/chats）：[{chat_id, name, external, owner_id}]，最多 limit 个。"""
+    out: list[dict] = []
+    async for c in _pages("/open-apis/im/v1/chats", {"page_size": 100, "user_id_type": "open_id"}, limit=limit // 100 + 1):
+        out.append(c)
+        if len(out) >= limit:
+            break
     return out
 
 

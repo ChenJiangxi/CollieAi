@@ -19,7 +19,7 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
     CallBackCard, CallBackToast, P2CardActionTrigger, P2CardActionTriggerResponse)
 
 from . import (agents, alarms, assistant, bg, cards, channels, db, extractor, feishu, llm, logsetup, minutes, people,
-               tickets, usage)
+               seen, tickets, usage)
 from . import timeutil as tu
 from .config import get_settings
 
@@ -156,6 +156,18 @@ async def _on_message(ev: dict) -> None:
     mentions_bot = mentions_bot or bool(named)
     text = message_text(msg.get("message_type") or "text", msg.get("content") or "", mentions)
     created = int(int(msg.get("create_time") or 0) / 1000) or tu.now()
+    seen.mark(channels.platform_of(chat_id), "p2p" if chat_type == "p2p" else "bot_msg"
+              if sender_type in alarms.BOT_SENDERS else "at_msg" if mentions_bot else "group_msg")
+
+    if chat_type != "p2p" and not await people.chat_active(chat_id):
+        # 暂停（没上线）的群：不记、不识别；有人 @ 就说一句，同一个群十分钟内最多一次
+        if mentions_bot and sender_type == "user" and await db.once(f"paused_hint:{chat_id}", tu.now() // 600):
+            try:
+                await channels.reply_text(message_id, f"本群还没开通 {get_settings().bot_name}：请全局管理员在配置向导"
+                                                      "（/setup）的「上线的群」或看板的群设置里开通。")
+            except channels.ChannelError as e:
+                log.warning("回复暂停群的提示失败：%s", e)
+        return
 
     exists = await db.fetchone("SELECT id FROM messages WHERE message_id=?", (message_id,))
     if exists:  # 飞书可能重推
@@ -241,19 +253,25 @@ async def on_bot_added(ev: dict) -> None:
     chat_id = ev.get("chat_id") or ""
     if not chat_id:
         return
-    await people.ensure_chat(chat_id, force=True)
+    seen.mark(channels.platform_of(chat_id), "bot_added")
+    chat = await people.ensure_chat(chat_id, force=True)
+    if not people.is_active(chat):  # 暂停过的群又把机器人拉回来：等管理员开通再说话
+        return
     try:
         await channels.send_card(chat_id, cards.welcome_card(get_settings().bot_name))
     except channels.ChannelError as e:
         log.warning("发欢迎卡片失败：%s", e)
 
 
-async def on_card_action(value: dict, operator: str, chat_id: str = "") -> tuple[str, str, dict | None]:
-    """返回（提示文字, 提示类型 success/info/error, 新卡片或 None）。日志带请求号 c-… 和按钮上的工单号。"""
+async def on_card_action(value: dict, operator: str, chat_id: str = "", button: bool = True) -> tuple[str, str, dict | None]:
+    """返回（提示文字, 提示类型 success/info/error, 新卡片或 None）。日志带请求号 c-… 和按钮上的工单号。
+    button=False：钉钉、企业微信里有人回复编号点的（不是卡片回调），不算「收到过卡片回调」。"""
     try:
         tid = int(value.get("t") or 0)
     except (TypeError, ValueError):
         tid = 0
+    if button:
+        seen.mark(channels.platform_of(chat_id or operator), "card")
     with logsetup.scope("c", ticket=tid):
         return await _on_card_action(value, operator, chat_id)
 
@@ -411,15 +429,27 @@ def _h_bot_added(data: P2ImChatMemberBotAddedV1) -> None:
 
 def _h_minute(data: P2MinutesMinuteGeneratedV1) -> None:
     ev = _to_dict(data).get("event") or {}
-    _submit(minutes.on_generated(ev), "feishu_minute")
+    _submit(_on_minute(ev), "feishu_minute")
+
+
+async def _on_minute(ev: dict) -> None:
+    seen.mark("feishu", "minutes")
+    await minutes.on_generated(ev)
 
 
 def _h_user_added(data: P2ImChatMemberUserAddedV1) -> None:
     ev = _to_dict(data).get("event") or {}
     users = [{"open_id": (u.get("user_id") or {}).get("open_id", ""), "name": u.get("name", "")}
              for u in ev.get("users") or []]
+    _submit(_on_user_added(ev.get("chat_id") or "", users), "feishu_user_added")
+
+
+async def _on_user_added(chat_id: str, users: list[dict]) -> None:
+    seen.mark("feishu", "user_added")
+    if not await people.chat_active(chat_id):  # 暂停的群不发入门卡片
+        return
     from . import onboarding
-    _submit(onboarding.welcome(ev.get("chat_id") or "", users), "feishu_user_added")
+    await onboarding.welcome(chat_id, users)
 
 
 async def _card_action_late_aware(value: dict, operator: str, message_id: str, chat_id: str,

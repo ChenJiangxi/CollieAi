@@ -8,6 +8,17 @@ GET  /setup/api/state       各平台、模型、基本设置的每一项：现�
 POST /setup/api/test        {platforms, wecom_mode, values, clear}：用填的值查一遍写法，再在子进程里跑体检
 POST /setup/api/save        同上，存进库，然后重启服务
 
+接上平台以后（正常运行时）的几步，设置模式里回 409（见 onboard.py）：
+GET  /setup/api/perms               各平台的权限和事件清单、可复制的权限清单
+POST /setup/api/perms/tick          {platform, key, on}：手动勾上「已在后台配好」（事件这类查不到的）
+GET  /setup/api/chats               上线的群
+GET  /setup/api/chats/members       ?chat_id=：群成员（选负责人）
+POST /setup/api/chats/save          {chat_id, active?, auto_extract?, owner?}
+GET  /setup/api/contacts            导入通讯录的进度
+POST /setup/api/contacts/import     {platform}：开始导入（后台慢慢导）
+GET  /setup/api/admins              ?q=：全局管理员、按名字搜人
+POST /setup/api/admins              {open_ids}
+
 改动请求（POST）走 webhook 的 _csrf：Origin 必须是本站。演示模式下向导先不开（404）。
 """
 
@@ -24,7 +35,7 @@ from ..admin import auth
 from ..config import get_settings, stored, trial
 from . import (BY_NAME, COOKIE, FIELDS, GROUPS, PLATFORM_GROUPS, SESSION_TTL, STATE, bad_values, done, env_value,
                merge, new_session, read_stored, request_restart, revoke_sessions, session_ok, use_code, write)
-from . import checks
+from . import checks, onboard
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/setup")
@@ -199,3 +210,111 @@ async def save(body: Form, request: Request):
     # 先把回应发出去，再停 HTTP 服务、收尾、原地重启
     asyncio.get_running_loop().call_later(0.5, request_restart, "配置向导保存了新的配置")
     return {"ok": True, "restarting": True, "boot": STATE["boot"]}
+
+
+# ---------- 接上平台以后的几步 ----------
+
+async def _running(request: Request) -> dict:
+    who = await _who(request)
+    if STATE["setup"]:
+        raise HTTPException(409, "服务还没接上平台：先把凭据填好、保存并启用")
+    return who
+
+
+def _by(who: dict) -> str:
+    return f"{who['name']}（{who['open_id']}）" if who["via"] == "admin" else "设置码"
+
+
+@router.get("/api/perms")
+async def perms(request: Request):
+    await _running(request)
+    return {"sections": await onboard.permissions()}
+
+
+class Tick(BaseModel):
+    platform: str
+    key: str
+    on: bool = True
+
+
+@router.post("/api/perms/tick")
+async def perms_tick(body: Tick, request: Request):
+    await _running(request)
+    try:
+        await onboard.tick(body.platform, body.key, body.on)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"ok": True}
+
+
+@router.get("/api/chats")
+async def chat_list(request: Request):
+    await _running(request)
+    return await onboard.chats()
+
+
+@router.get("/api/chats/members")
+async def chat_members(chat_id: str, request: Request):
+    await _running(request)
+    try:
+        return {"members": await onboard.chat_members(chat_id[:200])}
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+class ChatForm(BaseModel):
+    chat_id: str
+    active: bool | None = None
+    auto_extract: bool | None = None
+    owner: str | None = None  # 空串是去掉负责人
+
+
+@router.post("/api/chats/save")
+async def chat_save(body: ChatForm, request: Request):
+    who = await _running(request)
+    try:
+        return await onboard.save_chat(body.chat_id[:200], body.active, body.auto_extract,
+                                       None if body.owner is None else body.owner[:200], who["open_id"] or "setup")
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.get("/api/contacts")
+async def contacts(request: Request):
+    await _running(request)
+    return await onboard.import_status()
+
+
+class ImportForm(BaseModel):
+    platform: str
+
+
+@router.post("/api/contacts/import")
+async def contacts_import(body: ImportForm, request: Request):
+    who = await _running(request)
+    try:
+        await onboard.start_import(body.platform, _by(who))
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    return await onboard.import_status()
+
+
+@router.get("/api/admins")
+async def admin_list(request: Request, q: str = ""):
+    await _running(request)
+    return await onboard.admins(q)
+
+
+class AdminsForm(BaseModel):
+    open_ids: list[str]
+
+
+@router.post("/api/admins")
+async def admin_save(body: AdminsForm, request: Request):
+    who = await _running(request)
+    try:
+        return await onboard.save_admins(body.open_ids[:100], who["open_id"], _by(who))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e

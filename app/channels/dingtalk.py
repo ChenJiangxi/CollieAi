@@ -68,6 +68,7 @@ DEFAULT_CARD_TEMPLATE = "382e4302-551d-4880-bf29-a30acfab2e71.schema"
 WEBHOOK_MARGIN = 60          # sessionWebhook 过期前 1 分钟就不用了
 WEBHOOK_KV = "ding_webhook:"  # 拆成多进程时 sessionWebhook 记进 kv（键后面接群号）
 MEMBERS_RETRY = 3600         # 读群成员失败后，一小时内不再试（每条 @ 消息都会触发读群）
+MAX_DEPARTMENTS = 5000      # 导入通讯录最多找多少个部门
 USER_NOT_FOUND = {60121}     # 通讯录里找不到这个人（离职、外部联系人）
 TOKEN_EXPIRED = {40014, 42001}
 _COLORS = {"grey": "#8F959E", "gray": "#8F959E", "red": "#F54A45", "green": "#34C724", "orange": "#FF8800",
@@ -572,6 +573,39 @@ class DingTalkChannel(ApiChannel):
                         "email": r.get("org_email") or r.get("email") or ""}
         return out
 
+    async def directory(self):
+        """配置向导「导入通讯录」：从根部门（1）往下找全部子部门（topapi/v2/department/listsubid），逐个部门分页列成员
+        （topapi/v2/user/list，一页 100 人，带手机号、邮箱：要开对应的字段权限，没开的不返回）。
+        通讯录权限范围要包含根部门（全部员工），只授权了部分部门时根部门读不到、整次导入报错。每查一个部门给出一个空的 {}。
+        旧版通讯录接口，按记得的官方写法写的，没实测。"""
+        depts, i = [1], 0
+        known = {1}
+        while i < len(depts) and len(depts) < MAX_DEPARTMENTS:
+            d = await self.oapi("/topapi/v2/department/listsubid", {"dept_id": depts[i]}, retry=True)
+            for x in (d.get("result") or {}).get("dept_id_list") or []:
+                if x not in known:
+                    known.add(x)
+                    depts.append(x)
+            i += 1
+            yield {}  # 空的一项：让调用方知道还在干活（部门多时半天出不来一个人），它跳过没有 user_id 的
+        done: set[str] = set()
+        for dep in depts:
+            yield {}
+            cursor = 0
+            for _ in range(1000):
+                d = await self.oapi("/topapi/v2/user/list", {"dept_id": dep, "cursor": cursor, "size": 100,
+                                                             "language": "zh_CN"}, retry=True)
+                r = d.get("result") or {}
+                for u in r.get("list") or []:
+                    uid = u.get("userid") or ""
+                    if uid and uid not in done:
+                        done.add(uid)
+                        yield {"user_id": self.wrap(uid), "name": u.get("name") or "", "mobile": u.get("mobile") or "",
+                               "email": u.get("org_email") or u.get("email") or ""}
+                if not r.get("has_more") or r.get("next_cursor") is None:
+                    break
+                cursor = r["next_cursor"]
+
     async def chat_info(self, chat_id: str) -> dict:
         from .. import db
         name = self._titles.get(chat_id, "")
@@ -712,7 +746,7 @@ class DingTalkChannel(ApiChannel):
         value = dict(b.get("v") or {})
         if comment and b.get("f"):
             value["_form"] = {name: comment for name in b["f"]}
-        text, kind, new_card = await events.on_card_action(value, operator, row.get("chat_id") or "")
+        text, kind, new_card = await events.on_card_action(value, operator, row.get("chat_id") or "", button=not typed)
         if new_card is not None:
             try:
                 await self.patch_card(row["message_id"], new_card)

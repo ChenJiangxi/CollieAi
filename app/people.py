@@ -24,6 +24,9 @@ PULL_ERRORS = {
 }
 
 DEFAULT_SETTINGS = {
+    # 上线：False 时 Collie 在这个群暂停——不记、不识别群消息，@ 它只回一句「还没开通」，不发日报、交接班、巡检和小结；
+    # 已有工单的提醒、按钮照常。机器人新进的群默认上线（和以前一样）；配置向导「上线的群」、看板群设置（全局管理员）改
+    "active": True,
     "role": "",            # 这个群是做什么的，给模型看（同一套记忆，不同群不同说明）
     "report_time": "",     # 日报时间 HH:MM；为空用全局 DAILY_REPORT_TIME；"off" 不发
     "agent_brief": "",     # 岗位助手每天一句话小结的时间 HH:MM；为空用全局 AGENT_BRIEF_TIME；"off" 不发
@@ -94,6 +97,16 @@ def mode_of(chat: dict | None, key: str) -> str:
     """群设置里 war_room、consult、auto_dispatch 这类模式，没设或写错都是 high。"""
     m = settings_of(chat).get(key) or "high"
     return m if m in MODES else "high"
+
+
+def is_active(chat: dict | None) -> bool:
+    """群上线了没有（没有这个群的记录、没设过都算上线）。"""
+    return settings_of(chat).get("active") is not False
+
+
+async def chat_active(chat_id: str) -> bool:
+    """只读库（不像 ensure_chat 那样去平台刷新成员）：收消息时先看一眼。"""
+    return is_active(await db.fetchone("SELECT settings FROM chats WHERE chat_id=?", (chat_id,)))
 
 
 def settings_of(chat: dict | None) -> dict:

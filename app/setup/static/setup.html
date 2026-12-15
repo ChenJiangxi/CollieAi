@@ -80,11 +80,57 @@
   .res .fix { grid-column: 2; font-size: 12px; color: var(--ink-3); white-space: pre-wrap; }
   .sum { font-size: 13px; margin-top: 12px; }
 
+  /* 接上平台以后的几步 */
+  .plathead { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 18px 0 8px; }
+  .plathead:first-child { margin-top: 0; }
+  .plathead b { font-size: 14px; }
+  .plathead .count { font-size: 12px; color: var(--ink-3); }
+  .plathead .grow { flex: 1; }
+  .plathead a { font-size: 12px; color: var(--ink-2); }
+  .chk { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line-2); }
+  .chk li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 2px 8px; padding: 7px 0; border-bottom: 1px solid var(--line-2); font-size: 13px; align-items: start; }
+  .chk .mk { font-weight: 700; text-align: center; }
+  .chk .ok .mk, .chk li.ok > .mk { color: var(--green); }
+  .chk li.todo > .mk { color: var(--red); } .chk li.warn > .mk { color: var(--amber); } .chk li.skip > .mk { color: var(--ink-3); }
+  .chk li.todo.opt > .mk { color: var(--amber); }
+  .chk .what small { color: var(--ink-3); font-size: 12px; margin-left: 6px; }
+  .chk .det { grid-column: 2 / 4; font-size: 12px; color: var(--ink-2); }
+  .chk code { font: 12px var(--mono); color: var(--ink-2); }
+  .chk label { font-size: 12px; color: var(--ink-2); display: flex; gap: 4px; align-items: center; white-space: nowrap; }
+  .sub { font-size: 12px; color: var(--ink-3); margin: 12px 0 4px; font-weight: 600; }
+  .copy { margin-top: 10px; display: grid; gap: 6px; }
+  .copy textarea { width: 100%; min-height: 84px; resize: vertical; border: 1px solid #d0d3d6; border-radius: 6px; padding: 6px 10px; font: 12px/1.5 var(--mono); background: var(--hover); color: var(--ink); }
+  .copy .row2 { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--ink-3); }
+  .tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .tbl th { text-align: left; font-weight: 600; font-size: 12px; color: var(--ink-3); padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  .tbl td { padding: 8px; border-bottom: 1px solid var(--line-2); vertical-align: middle; }
+  .tbl td.n { color: var(--ink-3); font-size: 12px; white-space: nowrap; }
+  .tbl tr.off td:first-child { color: var(--ink-3); }
+  .tag { font-size: 11px; border-radius: 4px; padding: 0 6px; line-height: 18px; display: inline-block; background: var(--hover); color: var(--ink-2); margin-left: 6px; white-space: nowrap; }
+  .tag.ext { background: #fff1e0; color: var(--amber); }
+  .sw { position: relative; width: 34px; height: 20px; border-radius: 10px; border: 0; background: #c9cdd4; padding: 0; vertical-align: middle; }
+  .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s; }
+  .sw[aria-checked="true"] { background: var(--ink); }
+  .sw[aria-checked="true"]::after { transform: translateX(14px); }
+  .sw:disabled { opacity: .4; cursor: default; }
+  .owner select { border: 1px solid #d0d3d6; border-radius: 6px; padding: 3px 6px; font-size: 13px; max-width: 160px; background: var(--panel); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 14px; padding: 2px 4px 2px 10px; font-size: 13px; }
+  .chip button { border: 0; background: none; color: var(--ink-3); font-size: 14px; line-height: 1; padding: 2px 4px; }
+  .chip button:hover { color: var(--red); }
+  .find { margin-top: 12px; display: grid; gap: 6px; max-width: 420px; }
+  .find input { border: 1px solid #d0d3d6; border-radius: 6px; padding: 6px 10px; }
+  .find ul { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow: auto; border: 1px solid var(--line-2); border-radius: 6px; }
+  .find li { display: flex; justify-content: space-between; align-items: center; padding: 5px 10px; font-size: 13px; border-bottom: 1px solid var(--line-2); }
+  .find li:last-child { border-bottom: 0; }
+  .find li code { font: 11px var(--mono); color: var(--ink-3); margin-left: 6px; }
+
   /* 设置码 */
   .login { max-width: 420px; }
   .login input { width: 100%; border: 1px solid #d0d3d6; border-radius: 6px; padding: 8px 12px; font: 600 18px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
   .login p { font-size: 13px; color: var(--ink-2); margin: 0 0 12px; }
   @media (max-width: 680px) {
+    .tbl th.n, .tbl td.n { display: none; }
     .plats { grid-template-columns: 1fr; }
     .row { grid-template-columns: 1fr; }
     .row .hint { grid-column: 1; }
@@ -101,12 +147,13 @@
     <span class="who" id="who"></span>
   </div>
 </header>
-<main id="main" aria-live="polite"><div class="msg">加载中……</div></main>
+<main id="main"><div class="msg">加载中……</div></main>
 
 <script>
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const MARK = { ok: "✓", warn: "!", fail: "✗", skip: "–" };
+const SAY = { ok: "好了", warn: "提醒", fail: "没通过", skip: "跳过", todo: "还没配" };
 const main = $("#main");
 let st = null, wecomMode = "ws", lastTest = null, dirty = true;
 const cleared = new Set();
@@ -150,7 +197,7 @@ function showLogin(hello) {
     <section class="login"><h2>输入设置码</h2>
     <p>服务启动日志里打印的那串（XXXX-XXXX-XXXX）。用一次就作废；找不到了就重启服务，或者在服务器上运行 <code>python -m app.setup code</code> 换一个。</p>
     <form id="lf"><input id="code" autocomplete="off" spellcheck="false" aria-label="设置码" placeholder="XXXX-XXXX-XXXX" maxlength="20" required>
-    <div class="actions"><button class="btn primary" type="submit">进入</button><span class="msg" id="lmsg"></span></div></form>
+    <div class="actions"><button class="btn primary" type="submit">进入</button><span class="msg" id="lmsg" role="status"></span></div></form>
     ${hello.admin ? `<p style="margin-top:14px">全局管理员也可以 <a href="/admin/login">用看板登录</a> 后再打开这个页面。</p>` : ""}</section>`;
   $("#code").focus();
   $("#lf").onsubmit = async (ev) => {
@@ -182,13 +229,19 @@ function render() {
     <p class="msg" style="margin:14px 0 0">密钥存进库之前用主密钥加密（${esc(st.key || "第一次保存时生成 data/master.key")}）。环境变量里设了的以环境变量为准，这里改不了。</p></section>
   <section><h2><span class="no">3</span>测通并启用</h2>
     <div class="res" id="res"><div class="msg">用填的值拿 token、看机器人、试权限${group("llm").fields.some((f) => f.has) ? "、调一次模型" : ""}，不会往群里发消息。</div></div>
-    <div class="actions"><button class="btn" id="test">测一下</button><button class="btn primary" id="save">${st.mode === "setup" ? "保存并启用" : "保存并重启"}</button><span class="msg" id="smsg"></span></div>
-  </section>`;
+    <div class="actions"><button class="btn" id="test">测一下</button><button class="btn primary" id="save">${st.mode === "setup" ? "保存并启用" : "保存并重启"}</button><span class="msg" id="smsg" role="status"></span></div>
+  </section>
+  ${st.mode === "running" ? `
+  <section id="s-perms"><h2><span class="no">4</span>权限和事件</h2><div id="perms"><div class="msg">正在查……</div></div></section>
+  <section id="s-chats"><h2><span class="no">5</span>上线的群</h2><div id="chats"><div class="msg">加载中……</div></div></section>
+  <section id="s-contacts"><h2><span class="no">6</span>导入通讯录</h2><div id="contacts"><div class="msg">加载中……</div></div></section>
+  <section id="s-admins"><h2><span class="no">7</span>全局管理员</h2><div id="admins"><div class="msg">加载中……</div></div></section>` : ""}`;
   main.querySelectorAll("[data-plat]").forEach((cb) => cb.onchange = () => { markDirty(); drawForm(); });
   main.querySelectorAll("#wmode [data-m]").forEach((b) => b.onclick = () => { wecomMode = b.dataset.m; markDirty(); drawForm(); });
   $("#test").onclick = test;
   $("#save").onclick = save;
   drawForm();
+  if (st.mode === "running") { loadPerms(); loadChats(); loadContacts(); loadAdmins(); }
 }
 
 function chosen() { return [...main.querySelectorAll("[data-plat]:checked")].map((x) => x.dataset.plat); }
@@ -252,7 +305,7 @@ async function test() {
     lastTest = await call("/setup/api/test", form());
     dirty = false;
     $("#res").innerHTML = lastTest.sections.map((s) => `<h4>${esc(s.title || "检查")}</h4><ul>${s.items.map((i) =>
-      `<li class="${i.status}"><span class="mk" aria-label="${i.status}">${MARK[i.status] || ""}</span><span>${esc(i.name)}${i.detail ? `<span class="d">：${esc(i.detail)}</span>` : ""}</span>${i.fix ? `<span class="fix">${esc(i.fix)}</span>` : ""}</li>`).join("")}</ul>`).join("")
+      `<li class="${i.status}"><span class="mk" role="img" aria-label="${SAY[i.status] || ""}">${MARK[i.status] || ""}</span><span>${esc(i.name)}${i.detail ? `<span class="d">：${esc(i.detail)}</span>` : ""}</span>${i.fix ? `<span class="fix">${esc(i.fix)}</span>` : ""}</li>`).join("")}</ul>`).join("")
       + `<div class="sum">${lastTest.failed ? `<span class="msg bad">有 ${lastTest.failed} 项没通过，先按提示改。</span>` : "都通了，可以保存。"}</div>`;
   } catch (e) {
     $("#res").innerHTML = `<div class="err">${esc(e.message)}</div>`;
@@ -289,6 +342,222 @@ function waitRestart(oldBoot) {
     setTimeout(tick, 2000);
   };
   setTimeout(tick, 2000);
+}
+
+// ---------- 4 权限和事件 ----------
+const CMARK = { ok: "✓", todo: "✗", warn: "!", skip: "–" };
+
+async function loadPerms() {
+  const box = $("#perms");
+  box.innerHTML = `<div class="msg">正在查……（会用假编号调几个接口，不往群里发消息）</div>`;
+  let d;
+  try { d = await call("/setup/api/perms"); } catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  box.innerHTML = d.sections.map((sec) => {
+    const perms = sec.items.filter((i) => i.kind !== "event"), events = sec.items.filter((i) => i.kind === "event");
+    return `<div class="plathead"><b>${esc(sec.label)}</b><span class="count">必需的 ${sec.done}/${sec.total} 项好了</span><span class="grow"></span>
+      ${sec.links.map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)}</a>`).join("")}</div>
+      <div class="sub">权限和应用设置</div><ul class="chk">${perms.map((i) => item(sec.platform, i)).join("")}</ul>
+      ${sec.copy ? `<div class="copy"><textarea readonly aria-label="${esc(sec.label)}缺的权限" id="copy-${sec.platform}">${esc(sec.copy)}</textarea>
+        <div class="row2"><button class="btn" data-copy="${sec.platform}">复制缺的权限</button><span>${esc(sec.copy_hint)}</span></div></div>` : ""}
+      ${events.length ? `<div class="sub">事件</div>${sec.event_hint ? `<div class="msg" style="font-size:12px;margin-bottom:4px">${esc(sec.event_hint)}</div>` : ""}
+        <ul class="chk">${events.map((i) => item(sec.platform, i)).join("")}</ul>` : ""}`;
+  }).join("") + `<div class="actions"><button class="btn" id="perms-again">重新检查</button>
+    <span class="msg">发布新版本、管理员审批后再查一次；事件要服务真收到过一次才打勾，可以先在群里 @Collie 说句话</span></div>`;
+  $("#perms-again").onclick = loadPerms;
+  box.querySelectorAll("[data-copy]").forEach((b) => b.onclick = async () => {
+    const ta = $("#copy-" + b.dataset.copy);
+    try { await navigator.clipboard.writeText(ta.value); b.textContent = "已复制"; }
+    catch (e) { ta.select(); b.textContent = "已选中，按 Ctrl+C 复制"; }
+  });
+  box.querySelectorAll("[data-tick]").forEach((cb) => cb.onchange = async () => {
+    const [platform, key] = cb.dataset.tick.split("|");
+    cb.disabled = true;
+    try { await call("/setup/api/perms/tick", { platform, key, on: cb.checked }); loadPerms(); }
+    catch (e) { cb.checked = !cb.checked; cb.disabled = false; alert(e.message); }
+  });
+}
+
+function item(platform, i) {
+  const tick = i.tickable ? `<label><input type="checkbox" data-tick="${esc(platform)}|${esc(i.key)}" ${i.ticked ? "checked" : ""}>已在后台配好</label>` : "<span></span>";
+  return `<li class="${i.status}${i.required ? "" : " opt"}"><span class="mk" role="img" aria-label="${i.status === "warn" ? "说不准" : SAY[i.status] || ""}">${CMARK[i.status] || ""}</span>
+    <span class="what">${esc(i.label)}${i.required ? "" : "<small>可选</small>"}${i.purpose ? `<small>${esc(i.purpose)}</small>` : ""}</span>${tick}
+    ${i.detail || i.code ? `<span class="det">${esc(i.detail)}${i.code && !String(i.detail).includes(i.code) ? `${i.detail ? " · " : ""}<code>${esc(i.code)}</code>` : ""}</span>` : ""}</li>`;
+}
+
+// ---------- 5 上线的群 ----------
+let chatRows = [];
+const CMSG = "改了马上生效。没上线的群里 Collie 不记、不识别消息，@ 它只回一句「还没开通」";
+
+async function loadChats() {
+  const box = $("#chats");
+  let d;
+  try { d = await call("/setup/api/chats"); } catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  chatRows = d.chats;
+  const notes = [d.note, d.others].filter(Boolean).map((x) => `<div class="note" style="margin-bottom:10px">${esc(x)}</div>`).join("");
+  if (!chatRows.length) {
+    box.innerHTML = notes + `<div class="msg">机器人还没进任何群：在群「设置 → 群机器人 → 添加机器人」里选这个应用，然后点「刷新」。</div>
+      <div class="actions"><button class="btn" id="chats-again">刷新</button></div>`;
+    $("#chats-again").onclick = loadChats;
+    return;
+  }
+  box.innerHTML = notes + `<table class="tbl"><thead><tr><th>群</th><th class="n">人数</th><th>上线</th><th>自动识别</th><th>负责人</th></tr></thead>
+    <tbody>${chatRows.map(chatRow).join("")}</tbody></table>
+    <div class="actions"><button class="btn" id="chats-again">刷新</button><span class="msg" id="cmsg" role="status">${CMSG}</span></div>`;
+  $("#chats-again").onclick = loadChats;
+  bindChats();
+}
+
+function chatRow(c) {
+  const ownerNames = c.owners.map((o) => o.name).join("、");
+  const owner = c.owners.length > 1 ? `<span>${esc(ownerNames)}</span>`
+    : `<span class="owner" data-owner="${esc(c.chat_id)}"><button class="link" data-pick="${esc(c.chat_id)}">${ownerNames ? esc(ownerNames) : "设负责人"}</button></span>`;
+  return `<tr class="${c.active ? "" : "off"}" data-row="${esc(c.chat_id)}"><td>${esc(c.name)}${c.platform !== "飞书" ? `<span class="tag">${esc(c.platform)}</span>` : ""}${c.external ? '<span class="tag ext">外部群</span>' : ""}</td>
+    <td class="n">${c.members ? `${c.members} 人` : c.known ? "" : "还没登记"}</td>
+    <td><button class="sw" role="switch" aria-checked="${c.active}" aria-label="${esc(c.name)} 上线" data-sw="active"></button></td>
+    <td><button class="sw" role="switch" aria-checked="${c.read_all && c.auto_extract}" aria-label="${esc(c.name)} 自动识别" data-sw="auto_extract"
+      ${c.read_all && c.active ? "" : "disabled"} ${c.read_all ? "" : 'title="这个平台的机器人只收得到 @ 它的消息"'}></button></td>
+    <td>${owner}</td></tr>`;
+}
+
+function bindChats() {
+  $("#chats").querySelectorAll("[data-sw]").forEach((b) => b.onclick = () => {
+    const id = b.closest("tr").dataset.row, on = b.getAttribute("aria-checked") !== "true";
+    saveChat(id, { [b.dataset.sw]: on }, b);
+  });
+  $("#chats").querySelectorAll("[data-pick]").forEach((b) => b.onclick = () => pickOwner(b.dataset.pick));
+}
+
+async function saveChat(id, change, focusEl) {
+  const row = $(`tr[data-row="${CSS.escape(id)}"]`);
+  row.querySelectorAll("button, select").forEach((x) => x.disabled = true);
+  try {
+    const c = await call("/setup/api/chats/save", { chat_id: id, ...change });
+    const i = chatRows.findIndex((x) => x.chat_id === id);
+    if (i >= 0 && c.chat_id) chatRows[i] = c;
+    row.outerHTML = chatRow(chatRows[i]);
+    bindChats();
+    $("#cmsg").className = "msg"; $("#cmsg").textContent = CMSG;
+    const sel = focusEl && focusEl.dataset.sw ? $(`tr[data-row="${CSS.escape(id)}"] [data-sw="${focusEl.dataset.sw}"]`) : null;
+    if (sel) sel.focus();
+  } catch (e) {
+    $("#cmsg").className = "msg bad"; $("#cmsg").textContent = e.message;
+    row.outerHTML = chatRow(chatRows.find((x) => x.chat_id === id));
+    bindChats();
+  }
+}
+
+async function pickOwner(id) {
+  const cell = $(`[data-owner="${CSS.escape(id)}"]`);
+  cell.innerHTML = `<span class="msg">读群成员……</span>`;
+  let d;
+  try { d = await call("/setup/api/chats/members?chat_id=" + encodeURIComponent(id)); }
+  catch (e) { cell.innerHTML = `<span class="msg bad">${esc(e.message)}</span>`; return; }
+  const cur = (chatRows.find((x) => x.chat_id === id).owners[0] || {}).open_id || "";
+  cell.innerHTML = `<select aria-label="负责人"><option value="">不设</option>${d.members.map((m) =>
+    `<option value="${esc(m.open_id)}" ${m.open_id === cur ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select>`;
+  const sel = cell.querySelector("select");
+  sel.focus();
+  sel.onchange = () => saveChat(id, { owner: sel.value });
+  sel.onkeydown = (e) => { if (e.key === "Escape") { $(`tr[data-row="${CSS.escape(id)}"]`).outerHTML = chatRow(chatRows.find((x) => x.chat_id === id)); bindChats(); } };
+}
+
+// ---------- 6 导入通讯录 ----------
+let contactsTimer = null;
+
+let contactsRunning = false;
+
+async function loadContacts() {
+  clearTimeout(contactsTimer);
+  const box = $("#contacts");
+  let d;
+  try { d = await call("/setup/api/contacts"); }
+  catch (e) {
+    if (contactsRunning) { contactsTimer = setTimeout(loadContacts, 5000); return; }  // 正在导：偶尔一次没取到就接着等
+    box.innerHTML = `<div class="err">${esc(e.message)}</div>`; return;
+  }
+  const when = (t) => t ? new Date(t * 1000).toLocaleString("zh-CN", { hour12: false }) : "";
+  const status = (p) => {
+    if (p.why_not) return esc(p.why_not);
+    if (p.state === "running") return `正在导，已经读了 ${p.seen || 0} 人……`;
+    if (p.state === "done") return `${when(p.finished)} 导完：${p.seen} 人，新登记 ${p.new} 人${p.linked ? `，新打通 ${p.linked} 人` : ""}${p.truncated ? `（只导了前 ${p.truncated} 人）` : ""}`;
+    if (p.state === "failed") return `<span class="msg bad">没导成：${esc(p.error || "")}</span>`;
+    if (p.state === "stopped") return `上次导到 ${p.seen || 0} 人时中断了（服务重启），可以重新导`;
+    return "还没导过";
+  };
+  box.innerHTML = `<table class="tbl"><thead><tr><th>平台</th><th class="n">已登记</th><th>情况</th><th></th></tr></thead><tbody>
+    ${d.platforms.map((p) => `<tr><td>${esc(p.label)}</td><td class="n">${p.accounts} 个账号</td><td role="status">${status(p)}</td>
+      <td style="text-align:right">${p.why_not ? "" : `<button class="btn" data-import="${esc(p.platform)}" ${p.state === "running" ? "disabled" : ""}>${p.state === "done" ? "再导一次" : "导入"}</button>`}</td></tr>`).join("")}
+    </tbody></table>
+    <p class="msg" style="margin:12px 0 0">把通讯录里的人登记进来：选负责人、全局管理员时能按名字找到，岗位、权限按人算。${d.match
+      ? `会读手机号、邮箱（只存加密后的摘要），同一个人在几个平台的账号自动归成一个；现在打通了 ${d.linked} 人。`
+      : "只接了一个平台，不读手机号、邮箱。"}</p>`;
+  box.querySelectorAll("[data-import]").forEach((b) => b.onclick = async () => {
+    b.disabled = true;
+    try { await call("/setup/api/contacts/import", { platform: b.dataset.import }); } catch (e) { alert(e.message); }
+    loadContacts();
+  });
+  contactsRunning = d.platforms.some((p) => p.state === "running");
+  if (contactsRunning) contactsTimer = setTimeout(loadContacts, 2000);
+  else if (document.querySelector("#admins .find")) findPeople();  // 导完了：管理员那一步能搜到新登记的人
+}
+
+// ---------- 7 全局管理员 ----------
+let admins = null, adminsSaved = "";
+
+async function loadAdmins() {
+  const box = $("#admins");
+  let d;
+  try { d = await call("/setup/api/admins"); } catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  admins = d.current; adminsSaved = JSON.stringify(admins.map((a) => a.open_id));
+  if (d.env) {
+    box.innerHTML = `<div class="chips">${admins.map((a) => `<span class="chip" style="padding-right:10px">${esc(a.name)}</span>`).join("")}</div>
+      <p class="msg" style="margin:12px 0 0">在环境变量 <code>ADMIN_OPEN_IDS</code> 里设了，要改就改环境变量再重启。</p>`;
+    return;
+  }
+  box.innerHTML = `<p class="msg" style="margin:0 0 10px">全局管理员能看全部群、改平台配置、开多维表，服务出故障时收私信。至少留一个；改了马上生效。</p>
+    <div class="chips" id="chips"></div>
+    <div class="find"><input id="who-q" placeholder="按名字找人" aria-label="按名字找人" autocomplete="off">
+      <ul id="who-list"></ul>${d.total ? "" : `<div class="msg">还没有登记的飞书账号：先导入通讯录，或者让大家在群里说句话。</div>`}</div>
+    <div class="actions"><button class="btn primary" id="admins-save" disabled>保存</button><span class="msg" id="amsg" role="status"></span></div>`;
+  drawChips();
+  let t = null;
+  $("#who-q").oninput = () => { clearTimeout(t); t = setTimeout(findPeople, 250); };
+  $("#admins-save").onclick = saveAdmins;
+  findPeople();
+}
+
+function drawChips() {
+  $("#chips").innerHTML = admins.length ? admins.map((a, i) => `<span class="chip">${esc(a.name)}<button data-rm="${i}" aria-label="去掉 ${esc(a.name)}">×</button></span>`).join("")
+    : `<span class="msg bad">还没有全局管理员</span>`;
+  $("#chips").querySelectorAll("[data-rm]").forEach((b) => b.onclick = () => { admins.splice(+b.dataset.rm, 1); drawChips(); findPeople(); });
+  $("#admins-save").disabled = JSON.stringify(admins.map((a) => a.open_id)) === adminsSaved || !admins.length;
+}
+
+let findSeq = 0;
+
+async function findPeople() {
+  const q = $("#who-q").value.trim(), seq = ++findSeq;
+  let d;
+  try { d = await call("/setup/api/admins?q=" + encodeURIComponent(q)); } catch (e) { return; }
+  if (seq !== findSeq) return;  // 后面又搜过：这次的结果作废
+  const have = new Set(admins.map((a) => a.open_id));
+  $("#who-list").innerHTML = d.people.map((p) => `<li><span>${esc(p.name)}<code>${esc(p.open_id.slice(0, 12))}…</code></span>
+    ${have.has(p.open_id) ? '<span class="msg">已是</span>' : `<button class="btn" data-add="${esc(p.open_id)}" data-name="${esc(p.name)}">加上</button>`}</li>`).join("")
+    || `<li><span class="msg">${q ? "没找到" : "没有登记的人"}</span></li>`;
+  $("#who-list").querySelectorAll("[data-add]").forEach((b) => b.onclick = () => {
+    admins.push({ open_id: b.dataset.add, name: b.dataset.name }); drawChips(); findPeople();
+  });
+}
+
+async function saveAdmins() {
+  const btn = $("#admins-save"); btn.disabled = true;
+  $("#amsg").className = "msg"; $("#amsg").textContent = "正在保存……";
+  try {
+    const d = await call("/setup/api/admins", { open_ids: admins.map((a) => a.open_id) });
+    admins = d.current; adminsSaved = JSON.stringify(admins.map((a) => a.open_id));
+    drawChips(); findPeople();
+    $("#amsg").textContent = "已保存，马上生效";
+  } catch (e) { $("#amsg").className = "msg bad"; $("#amsg").textContent = e.message; btn.disabled = false; }
 }
 
 start();

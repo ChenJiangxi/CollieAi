@@ -122,7 +122,7 @@ async def due() -> None:
     now = tu.now()
     for chat in await db.fetchall("SELECT * FROM chats"):
         shifts = people.settings_of(chat).get("shifts") or []
-        if not shifts:
+        if not shifts or not people.is_active(chat):
             continue
         b = boundaries(shifts, now)
         if not b:

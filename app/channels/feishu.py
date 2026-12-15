@@ -66,6 +66,10 @@ class FeishuChannel(Channel):
     async def user_contacts(self, user_ids: list[str]) -> dict[str, dict]:
         return await fs.users_contacts(user_ids)
 
+    async def directory(self):
+        async for u in fs.directory():
+            yield u
+
     async def chat_info(self, chat_id: str) -> dict:
         return await fs.chat_info(chat_id)
 

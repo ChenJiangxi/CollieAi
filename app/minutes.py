@@ -100,7 +100,7 @@ async def chats_for(title: str) -> list[str]:
         return []
     out = []
     for c in await db.fetchall("SELECT * FROM chats WHERE settings LIKE '%\"meetings\"%'"):
-        if not warroom.is_war_room(c) and any(re.sub(r"\s+", "", k) in flat for k in keywords(c)):
+        if not warroom.is_war_room(c) and people.is_active(c) and any(re.sub(r"\s+", "", k) in flat for k in keywords(c)):
             out.append(c["chat_id"])
     return out
 

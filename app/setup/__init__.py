@@ -10,6 +10,9 @@
   Docker、systemd 看不出来）。拆成几个进程时别的进程看到 kv config_saved 变了也各自重启。
 - 一键测通：在子进程里跑体检（app/doctor 各节的 check_*，Report(echo=False) 收集结果），子进程用填的值，
   不碰正在跑的服务的 token、连接（见 checks.py）。
+- 接上平台以后（正常运行时）还有几步：权限和事件逐项打勾、上线的群、导入通讯录、全局管理员（见 onboard.py）。
+  全局管理员不是密钥：明文存在 kv（ADMINS_KEY），启动时和解密的配置一起叠上（环境变量 ADMIN_OPEN_IDS 优先），
+  改了马上生效、不重启，也不用主密钥（拆成几个进程、各自的 data 目录时不会因为它多出一个解不开的主密钥）。
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-from .. import config, db, vault
+from .. import cluster, config, db, vault
 from ..config import get_settings
 from ..preflight import FEISHU_DOMAINS
 
@@ -130,7 +133,7 @@ async def load() -> str:
         return (f"库里存着配置向导填的 {n} 项配置，但{e}。主密钥要和存的时候是同一个（{vault.KEY_FILE}，"
                 f"或者环境变量 {vault.ENV}），拆成几个进程、换了机器时要一起带过去；确定丢了就运行 "
                 "python -m app.setup clear 清掉库里存的配置，再用配置向导重新填")
-    config.use_stored(values)
+    config.use_stored(_with_admins(values, await stored_admins()))
     if values:
         shadowed = [n for n in values if env_value(BY_NAME[n])]
         log.info("配置向导存的配置：%s 项%s", len(values),
@@ -147,13 +150,20 @@ def load_readonly() -> tuple[str, str]:
     if con is None:
         return "", ""
     try:
+        adm = con.execute(f"SELECT value FROM kv WHERE key='{ADMINS_KEY}'").fetchone()
+        admins = json.loads(dict(adm)["value"]) if adm else ""
+        admins = admins if isinstance(admins, str) else ""
         rows = [dict(r) for r in con.execute("SELECT name, value FROM config_values").fetchall()]
         chk = con.execute(f"SELECT value FROM kv WHERE key='{CHECK_KEY}'").fetchone()
     except db.errors():
         return "", ""  # 旧库还没有这张表
+    except ValueError:
+        admins, rows, chk = "", [], None
     finally:
         con.close()
     if not rows:
+        if admins:
+            config.use_stored(_with_admins({}, admins))
         return "", ""
     try:
         vault.key()
@@ -162,7 +172,7 @@ def load_readonly() -> tuple[str, str]:
         values = {r["name"]: vault.decrypt(r["name"], r["value"]) for r in rows if r["name"] in BY_NAME}
     except vault.VaultError as e:
         return "fail", f"库里存着 {len(rows)} 项，但{e}；服务会拒绝启动"
-    config.use_stored(values)
+    config.use_stored(_with_admins(values, admins))
     shadowed = [n for n in values if env_value(BY_NAME[n])]
     return "ok", (f"{len(values)} 项（{vault.source()} 解密）"
                   + (f"，其中 {'、'.join(shadowed)} 环境变量里也设了，以环境变量为准" if shadowed else ""))
@@ -211,12 +221,13 @@ def bad_values(values: dict[str, str]) -> list[str]:
     out = []
     for name, v in values.items():
         f = BY_NAME[name]
+        where = GROUPS.get(f.group, "")
         if len(v) > MAX_LEN:
-            out.append(f"{GROUPS[f.group]}的「{f.label}」太长")
+            out.append(f"{where}的「{f.label}」太长")
         elif any(ord(c) < 32 or ord(c) == 127 or c in "\u0085\u2028\u2029" for c in v):
-            out.append(f"{GROUPS[f.group]}的「{f.label}」里有换行或看不见的字符，重新复制一下")
+            out.append(f"{where}的「{f.label}」里有换行或看不见的字符，重新复制一下")
         elif name in URLS and not v.startswith(("https://", "http://")):
-            out.append(f"{GROUPS[f.group]}的「{f.label}」要以 https:// 或 http:// 开头")
+            out.append(f"{where}的「{f.label}」要以 https:// 或 http:// 开头")
         elif name == "FEISHU_DOMAIN" and v.rstrip("/") not in FEISHU_DOMAINS:
             # 只收官方的两个：填别的地址点「测一下」，App Secret 会被发到那个地址去（私有化部署的飞书用环境变量设）
             out.append(f"飞书的「{f.label}」只能填 {' 或 '.join(FEISHU_DOMAINS)}（私有化部署的飞书在环境变量里设 FEISHU_DOMAIN）")
@@ -244,6 +255,39 @@ async def write(new: dict[str, str], by: str) -> None:
     changed = sorted((old.keys() ^ new.keys()) | {n for n in new if old.get(n) != new[n]})
     log.info("配置向导保存：%s 改了 %s", by, "、".join(changed) or "没有改动")
     await db.kv_set(SAVED_KEY, f"{STATE['boot']}:{time.time_ns()}")
+
+
+ADMINS_KEY = "setup_admins"  # 向导里选的全局管理员（open_id，逗号分隔）
+
+
+async def stored_admins() -> str:
+    v = await db.kv_get(ADMINS_KEY, "")
+    return v if isinstance(v, str) else ""
+
+
+def _with_admins(values: dict[str, str], admins: str) -> dict[str, str]:
+    return {**values, "ADMIN_OPEN_IDS": admins} if admins else dict(values)
+
+
+async def save_admins(value: str, by: str) -> None:
+    """存向导里选的全局管理员：马上用上（不重启），拆成几个进程时别的进程跟着重读。"""
+    await db.kv_set(ADMINS_KEY, value)
+    _apply_admins(value)
+    log.info("配置向导保存：%s 改了全局管理员（%s 人）", by, len([x for x in value.split(",") if x]))
+    await cluster.changed(ADMINS_KEY)
+
+
+def _apply_admins(value: str) -> None:
+    cur = config.stored()
+    cur.pop("ADMIN_OPEN_IDS", None)
+    config.use_stored(_with_admins(cur, value))
+
+
+async def _reload_admins() -> None:
+    _apply_admins(await stored_admins())
+
+
+cluster.on_change(ADMINS_KEY, _reload_admins)
 
 
 async def clear_all() -> int:

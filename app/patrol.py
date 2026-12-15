@@ -89,8 +89,9 @@ async def _say(agent: str, t: dict, text: str) -> str:
 
 
 def _quiet_chat(chat: dict | None) -> bool:
-    """不主动说话的群：私聊（没有群名）、外部群、抢修群。"""
-    return not chat or not chat.get("name") or bool(chat.get("external")) or warroom.is_war_room(chat)
+    """不主动说话的群：私聊（没有群名）、外部群、抢修群、暂停（没上线）的群。"""
+    return not chat or not chat.get("name") or bool(chat.get("external")) or warroom.is_war_room(chat) \
+        or not people.is_active(chat)
 
 
 # ---------- 每轮入口 ----------

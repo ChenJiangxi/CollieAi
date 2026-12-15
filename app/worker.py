@@ -247,6 +247,8 @@ async def daily_reports() -> None:
         cs = people.settings_of(chat)
         if cs.get("shifts") and not cs.get("report_time"):
             continue  # 设了班次的群发交接班摘要，不再发日报
+        if not people.is_active(chat):
+            continue  # 暂停的群不发
         rt = cs.get("report_time") or s.daily_report_time
         if tu.window(rt, now) is None:  # 错过一小时就不补发
             continue
@@ -269,7 +271,7 @@ async def weekly_reports() -> None:
     today = tu.day_start()
     for chat in await db.fetchall("SELECT * FROM chats WHERE last_weekly_day<?", (today,)):
         await db.execute("UPDATE chats SET last_weekly_day=? WHERE chat_id=?", (today, chat["chat_id"]))
-        if people.settings_of(chat).get("report_time") == "off":
+        if people.settings_of(chat).get("report_time") == "off" or not people.is_active(chat):
             continue
         text, has = await report.build_stats(chat["chat_id"], 7)
         if not has:

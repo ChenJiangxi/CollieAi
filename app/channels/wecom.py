@@ -794,7 +794,7 @@ class WeComChannel(ApiChannel):
         live = row.get("kind") == "card" and not typed
         cap = self._clicks.setdefault(mid, {"card": None}) if live else None
         where = "" if self._dm_user(row.get("chat_id") or "") else (row.get("chat_id") or "")  # 单聊里的卡片不算哪个群
-        task = asyncio.ensure_future(events.on_card_action(value, operator, where))
+        task = asyncio.ensure_future(events.on_card_action(value, operator, where, button=not typed))
         try:
             text, kind, new_card = await asyncio.wait_for(asyncio.shield(task), CLICK_BUDGET if live else None)
         except asyncio.TimeoutError:  # 5 秒内换不了卡片了：做完以后有错再说
