@@ -214,6 +214,7 @@ CREATE TABLE IF NOT EXISTS ticket_links (
   reason TEXT DEFAULT '',
   created_by TEXT DEFAULT '',
   created_at INTEGER NOT NULL,
+  synced TEXT DEFAULT '',          -- 同步到改不了卡片的平台（企业微信）时，上次说过的「状态|负责人」，变了再说一句
   PRIMARY KEY (ticket_id, chat_id)
 );
 CREATE INDEX IF NOT EXISTS ticket_links_chat ON ticket_links(chat_id);
@@ -580,6 +581,8 @@ MIGRATIONS = [
     ("decisions", "end_reason", "TEXT DEFAULT ''"),
     # 抢修群：同步关系记在 ticket_links（kind='war_room'），tickets.war_room 记群号，卡片据此显示
     ("ticket_links", "kind", "TEXT DEFAULT 'link'"),
+    # 跨平台同步：企业微信的卡片发出去就改不了，状态或负责人变了在那边补一句，记下上次说的
+    ("ticket_links", "synced", "TEXT DEFAULT ''"),
     ("tickets", "war_room", "TEXT DEFAULT ''"),
     # 设备告警自动派单：处置要求（有它的单卡片按维修工单样式画）
     ("tickets", "instructions", "TEXT DEFAULT ''"),

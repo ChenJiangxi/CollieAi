@@ -15,7 +15,7 @@ import json
 import logging
 import re
 
-from . import cards, db, delegations, feishu, people, roles
+from . import cards, db, delegations, feishu, identity, people, roles
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -112,7 +112,7 @@ async def _can_sign(t: dict, actor: str, role: str) -> bool:
     if not actor or actor in ("bot", "bitable"):
         return False
     who = await who_for(t, role)
-    if actor in who:
+    if identity.among(actor, who):  # 按人比：他在别的平台的账号担任这个角色也算
         return True
     if who:  # 担任这个角色的人请假了：代理人替他签
         return await delegations.acts_for(actor, who, t["chat_id"])

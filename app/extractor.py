@@ -6,7 +6,7 @@ import logging
 import re
 import time
 
-from . import approvals, bg, db, decisions, links, llm, people, prompts, roles, signoff, tickets, usage
+from . import approvals, bg, channels, db, decisions, links, llm, people, prompts, roles, signoff, tickets, usage
 from . import timeutil as tu
 from .cards import STATUS
 from .config import get_settings
@@ -146,7 +146,10 @@ async def run(chat_id: str) -> None:
     others = await links.internal_chats(exclude=chat_id) if people.knowledge_scope(chat) == "shared" else []
     others = others[:30]
     chat_code = {f"C{i + 1}": c["chat_id"] for i, c in enumerate(others)}
-    other_lines = [f"C{i + 1} {c['name']}" + (f"：{people.settings_of(c).get('role')}" if people.settings_of(c).get("role") else "")
+    here = channels.platform_of(chat_id)  # 别的平台的群标出来（「焊装车间协同群（钉钉）」）
+    other_lines = [f"C{i + 1} {c['name']}" + (f"（{channels.label_of(c['chat_id'])}）"
+                                             if channels.platform_of(c["chat_id"]) != here else "")
+                   + (f"：{people.settings_of(c).get('role')}" if people.settings_of(c).get("role") else "")
                    for i, c in enumerate(others)]
     ticket_lines = [_ticket_line(t, code_of) + (f"｜从「{origin_of[t['id']]}」同步过来" if t["id"] in origin_of else "")
                     for t in active]

@@ -6,6 +6,7 @@ import hashlib
 import json
 
 from . import card as card_model
+from . import markup
 
 
 def digest(obj) -> str:
@@ -39,3 +40,66 @@ def card_text(c: card_model.Card) -> str:
         elif isinstance(b, card_model.Fields):
             out.extend(f"{k} {v}" for k, v in b.items)
     return "\n".join(out)
+
+
+# ---------- 别的平台的账号（跨平台的单） ----------
+
+def _foreign_possible(s: str, platform: str) -> bool:
+    """粗查：文字里可能 @ 了别的平台的账号（只用一个平台时直接跳过，行为不变）。"""
+    if platform == "feishu":
+        return "ding:" in s or "wecom:" in s
+    return "<at " in s
+
+
+def localize(text: str, platform: str) -> str:
+    """文字里 @ 的别的平台的账号，换成这个人在 platform 上的账号（统一身份）；那个平台上没有他的账号就原样。"""
+    if not text or not _foreign_possible(text, platform):
+        return text
+    from .. import identity
+
+    def local(uid: str) -> str:
+        return uid if uid == "all" else identity.local_id(uid, platform)
+
+    text = markup.AT_TEXT.sub(lambda m: markup.at(local(m.group(1))), text)
+    return markup.AT_CARD.sub(lambda m: markup.card_at(local(m.group(1))), text)
+
+
+def localize_card(c: card_model.Card, platform: str) -> card_model.Card:
+    """卡片里的 @ 同上（返回新的 Card，按钮不变）。"""
+    def fix(b):
+        if isinstance(b, card_model.Markdown):
+            return card_model.Markdown(localize(b.text, platform), b.button)
+        if isinstance(b, card_model.Note):
+            return card_model.Note(localize(b.text, platform))
+        if isinstance(b, card_model.Fields):
+            return card_model.Fields([(localize(k, platform), localize(v, platform)) for k, v in b.items])
+        return b
+    return card_model.Card(c.title, c.color, [fix(b) for b in c.blocks], c.wide, c.shared)
+
+
+async def plain_foreign(text: str, platform: str) -> str:
+    """飞书用：先 localize；还剩下的别的平台的账号（这个人在飞书上没有账号）写成「@名字」——飞书不认别的平台的编号。"""
+    text = localize(text, platform)
+    if not _foreign_possible(text, platform):
+        return text
+    from . import platform_of
+    ids = [x for x in markup.mentions(text) if x != "all" and platform_of(x) != platform]
+    if not ids:
+        return text
+    n = await names(ids)
+
+    def sub(m):
+        uid = m.group(1)
+        return f"@{n.get(uid) or '同事'}" if uid in ids else m.group(0)
+
+    return markup.AT_CARD.sub(sub, markup.AT_TEXT.sub(sub, text))
+
+
+def reply_target(rows: list[dict]) -> dict | None:
+    """「回复 1」点哪张卡片：rows 是这个会话里带按钮的卡片，最近发出或更新过的在前（卡片被更新时 created_at 也改成
+    更新的时刻）。只有「撤销」按钮的（工单更新卡片）跳过：撤销要在那张卡片上点，不能被一个「1」误点。"""
+    for r in rows:
+        bs = json.loads(r.get("buttons") or "[]")
+        if any(((b.get("v") or {}).get("a") or "") != "undo" for b in bs):
+            return r
+    return None

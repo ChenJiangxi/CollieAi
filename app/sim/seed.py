@@ -1,4 +1,5 @@
-"""演示数据：一家整车厂的三个群、十来个人、几条以前的处理经验，以及几段可以一句句发的「剧本」。"""
+"""演示数据：一家整车厂的五个群（三个飞书群，焊装车间用钉钉，物流仓储用企业微信）、十几个人、几条以前的处理经验，
+以及几段可以一句句发的「剧本」。"""
 
 import json
 
@@ -8,6 +9,8 @@ from .. import timeutil as tu
 STAMPING = "oc_sim_stamping"
 ASSEMBLY = "oc_sim_assembly"
 SUPPLIER = "oc_sim_supplier"
+WELD = "ding:cidsimweld"            # 焊装车间用钉钉（演示里的钉钉群，平台接口见 platforms.py）
+WAREHOUSE = "wecom:wrsimwarehouse"  # 物流仓储用企业微信
 
 PEOPLE = {
     "ou_sim_zhang": ("张建国", "冲压班长"),
@@ -21,6 +24,23 @@ PEOPLE = {
     "ou_sim_wu": ("吴经理", "供应商"),
     "ou_sim_xiaowang": ("小王", "新进操作工"),
     "ou_sim_he": ("何振华", "生产主管"),
+    # 钉钉上的人（焊装车间）：李明、陈静在飞书上也有账号，通讯录手机号相同，自动归为一个人
+    "ding:sim_gao": ("高峰", "焊装班长"),
+    "ding:sim_ma": ("马丽", "焊装质量"),
+    "ding:sim_li": ("李明", "模修"),
+    "ding:sim_chen": ("陈静", "生产计划"),
+    # 企业微信上的人（物流仓储）：赵磊在飞书上也有账号，但企业微信读不到手机号，要本人绑定或管理员合并
+    "wecom:sim_qian": ("钱多多", "仓库主管"),
+    "wecom:sim_lin": ("林芳", "物流调度"),
+    "wecom:sim_zhao": ("赵磊", "设备维修"),
+}
+
+# 通讯录里的手机号（演示的飞书、钉钉通讯录接口按它返回）：接了两个以上平台时 Collie 读群成员顺带读手机号，
+# 只存哈希，手机号相同的账号归为一个人。企业微信的智能机器人读不到手机号，不在这里
+CONTACTS = {
+    "ou_sim_li": "13800000101", "ding:sim_li": "+86 138 0000 0101",
+    "ou_sim_chen": "13800000106", "ding:sim_chen": "13800000106",
+    "ou_sim_zhang": "13800000102", "ding:sim_gao": "13800000201", "ding:sim_ma": "13800000202",
 }
 
 CHATS = [
@@ -36,6 +56,13 @@ CHATS = [
     (SUPPLIER, "螺栓供应商对接群（外部）", "ou_sim_sun", 1,
      ["ou_sim_sun", "ou_sim_wu", "ou_sim_chen"],
      {"role": "和外部螺栓供应商对接交货和来料质量"}),
+    # 钉钉群、企业微信群：机器人只收得到 @ 它的消息，不自动识别聊天，@Collie 建单、问答、卡片按钮流转
+    (WELD, "焊装车间协同群", "ding:sim_gao", 0,
+     ["ding:sim_gao", "ding:sim_ma", "ding:sim_li", "ding:sim_chen"],
+     {"role": "焊装车间协同：焊装夹具、焊点质量、冲压来件缺件"}),
+    (WAREHOUSE, "物流仓储群", "wecom:sim_qian", 0,
+     ["wecom:sim_qian", "wecom:sim_lin", "wecom:sim_zhao"],
+     {"role": "物流仓储：立体库、AGV、线边配送"}),
 ]
 
 # 这些群模拟「仅群主和管理员可添加群成员」：Collie 不是群主，改派给群外的人时拉不进，改成私信通知
@@ -53,17 +80,22 @@ ROLES = [
     (SUPPLIER, "物料", "ou_sim_sun"),
     (roles.GLOBAL, "质量", "ou_sim_wang"),
     (roles.GLOBAL, "设备", "ou_sim_zhao"),
+    (WELD, "负责人", "ding:sim_gao"),
+    (WELD, "班长", "ding:sim_gao"),
+    (WELD, "质量", "ding:sim_ma"),
+    (WAREHOUSE, "负责人", "wecom:sim_qian"),
+    (WAREHOUSE, "主管", "wecom:sim_qian"),
 ]
 
-# 以前的处理经验（演示「以前类似的」）
-# 统一身份：李明在钉钉上的账号和飞书账号手机号相同，自动归为一个人；赵磊在企业微信上的账号没读到手机号，
-# 看板人员页提示「可能是同一个人」，由管理员合并或本人用绑定码绑。钉钉、企微的群在第 30 项加，到时沿用这两个编号
+# 统一身份：李明在钉钉上的账号和飞书账号手机号相同，自动归为一个人（陈静的两个账号由读通讯录自动归并，见 CONTACTS）；
+# 赵磊在企业微信上的账号没读到手机号，看板人员页提示「可能是同一个人」，由管理员合并或本人用绑定码绑
 IDENTITIES = [
     ("ou_sim_li", "李明", "13800000101"),
     ("ding:sim_li", "李明", "+86 138 0000 0101"),
     ("wecom:sim_zhao", "赵磊", ""),
 ]
 
+# 以前的处理经验（演示「以前类似的」）
 EXPERIENCES = [
     (STAMPING, "左门内板 R 角开裂", "左门内板 R 角处连续开裂，一个批次 30 多件",
      "模具拉延间隙偏小，加上这批料延伸率偏低", "模具间隙 +0.05 mm，R 角抛光，首件复检合格后恢复生产；这批料单独隔离",
@@ -197,6 +229,32 @@ SCRIPTS = [
     {"title": "外部群：经验不外流", "chat_id": SUPPLIER, "lines": [
         ("ou_sim_wu", "@Collie 你们以前左门内板开裂是怎么处理的？"),
         ("ou_sim_sun", "吴经理，这批 M8 螺栓镀层又有起皮的，明天能补一批吗"),
+    ]},
+    # 跨平台五段。钉钉群、企业微信群里机器人只收得到 @Collie 的消息（没 @ 的那句 Collie 收不到，也不会建单）；
+    # 卡片是钉钉、企业微信自己的样子，按钮能点，也能 @Collie 回复编号
+    {"title": "钉钉：焊装夹具（@Collie 建单）", "chat_id": WELD, "lines": [
+        ("ding:sim_gao", "@Collie 建个单：3 号焊装夹具定位销磨损，左前门总成焊点偏了 1.5 mm，让李明今天下班前换掉定位销"),
+        ("ding:sim_ma", "这两个小时焊的 40 件左前门我先扣着，等夹具修好复测"),
+        ("ding:sim_li", "@Collie 定位销换好了，复测 5 件焊点位置都在公差内"),
+        ("ding:sim_gao", "@Collie 夹具那张单验收通过"),
+    ]},
+    {"title": "企业微信：AGV 充电桩", "chat_id": WAREHOUSE, "lines": [
+        ("wecom:sim_lin", "@Collie 建个单：2 号 AGV 充电桩不充电，AGV 电量只剩 20%，下午总装线边配送要用，让赵磊两个小时内修好"),
+        ("wecom:sim_zhao", "@Collie 充电桩接触器烧了，换好了，AGV 已经在充电"),
+        ("wecom:sim_lin", "@Collie 充电桩那张单验收通过"),
+    ]},
+    # 飞书冲压群的单同步到钉钉焊装群：同步卡片由钉钉发，「来自」写明飞书；冲压群里处理完，钉钉那张跟着更新
+    {"title": "跨平台：冲压缺件同步到焊装（钉钉）", "chat_id": STAMPING, "lines": [
+        ("ou_sim_zhang", "@Collie 建个单：左门内板 B2405 批次 R 角开裂，在制品 600 件隔离，李明负责，两个小时内修好模具"),
+        ("ou_sim_zhang", "@Collie 这张单同步到焊装车间协同群，焊装那边今天的左门总成可能缺件"),
+        ("ou_sim_li", "模具间隙调好了，首件复检合格，B 线恢复生产"),
+    ]},
+    # 钱多多只在企业微信上：飞书群里的单派给她，工单卡片和「交给你了」私信发到她的企业微信（看「私信（演示）」）
+    {"title": "跨平台：派给只在企业微信上的钱多多", "chat_id": ASSEMBLY, "lines": [
+        ("ou_sim_chen", "@Collie 建个单：左后视镜线边只剩两箱，让钱多多从立体库调 200 件到总装线边，一个小时内"),
+    ]},
+    {"title": "私信：钱多多在企业微信里回复", "chat_id": "oc_sim_dm", "lines": [
+        ("wecom:sim_qian", "左后视镜那张单处理完了，200 件已经送到总装线边"),
     ]},
 ]
 
@@ -382,6 +440,12 @@ async def run() -> None:
             n, title = PEOPLE[oid]
             await db.execute("INSERT INTO sim_members(chat_id, open_id, name, title) VALUES(?,?,?,?)",
                              (chat_id, oid, n, title))
+        if chat_id.startswith("wecom:"):
+            # 企业微信的机器人读不到群名和成员：当作有人 @Collie「本群叫物流仓储群」、大家都说过话（members 里有人）
+            await db.execute("INSERT OR IGNORE INTO chats(chat_id, platform, name, created_at) VALUES(?, 'wecom', ?, ?)",
+                             (chat_id, name, tu.now()))
+            for oid in members:
+                await people.remember_name(chat_id, oid, PEOPLE[oid][0])
         await people.ensure_chat(chat_id, force=True)
         await people.update_settings(chat_id, settings)
     for chat_id, role, oid in ROLES:

@@ -10,8 +10,8 @@ actor 是飞书 open_id，机器人按群聊自动做的记 "bot"，在多维表
 import json
 import logging
 
-from . import (agents, bg, bitable, cards, channels, db, delegations, entities, knowledge, learning, links, people,
-               roles, signoff, transfer, warroom)
+from . import (agents, bg, bitable, cards, channels, db, delegations, entities, identity, knowledge, learning, links,
+               people, reach, roles, signoff, transfer, warroom)
 from . import timeutil as tu
 from .config import get_settings
 
@@ -45,6 +45,12 @@ async def active_in_chat(chat_id: str) -> list[dict]:
 def person(actor: str) -> str:
     """操作人是真人就原样返回 open_id，机器人或多维表返回空。"""
     return "" if actor in SYSTEM_ACTORS else (actor or "")
+
+
+def local(chat_id: str, uid: str) -> str:
+    """派到 chat_id 这个群的人换成他在这个群所在平台上的账号（李明在飞书群里说「交给李明」找到的是钉钉账号时，
+    换成他的飞书账号，@ 和拉群才对）；那个平台上没有他的账号就原样（跨平台私信找他，见 reach.py）。"""
+    return identity.local_id(uid, chat_id) if uid and uid not in SYSTEM_ACTORS else uid
 
 
 async def actor_name(actor: str, chat_id: str = "") -> str:
@@ -99,6 +105,10 @@ async def bring_in(t: dict, open_id: str, what: str = "负责人", actor: str = 
     chats = [t["chat_id"]] + ([t["war_room"]] if t.get("war_room") else [])
     results = []
     for c in chats:
+        if reach.remote(c, open_id):  # 他在这个平台上没有账号：拉不了群，私信到他常用的平台（下面统一发）
+            row = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (c,))
+            results.append({"chat_id": c, "name": (row or {}).get("name") or "", "result": "remote", "why": ""})
+            continue
         res, why = await people.pull_in(c, open_id)
         if res != "in":
             row = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (c,))
@@ -114,15 +124,23 @@ async def bring_in(t: dict, open_id: str, what: str = "负责人", actor: str = 
     pulled = [where(r) for r in results if r["result"] == "pulled"]
     if pulled:
         parts.append(f"{who} 原来不在群里，已同步拉入{'和'.join(pulled)}")
-    stuck = [r for r in results if r["result"] != "pulled"]
+    far = [r for r in results if r["result"] == "remote"]
+    sent = ""
+    if far:
+        label = channels.label_of(far[0]["chat_id"])
+        sent = await reach.send_ticket(t, open_id, what)
+        parts.append(f"{who} 不在{label}上，工单已私信发到{sent}，群里 @ 的消息也会转告" if sent
+                     else f"{who} 不在{label}上，私信也没发出去，请在{label}上找人跟或换人")
+    stuck = [r for r in results if r["result"] not in ("pulled", "remote")]
     for r in stuck:
         head = f"已申请拉 {who} 进{where(r)}" if r["result"] == "pending" else f"{who} 不在{where(r)}，没能拉进来"
         parts.append(f"{head}（{r['why']}）")
     dm = await _dm_stuck(t, open_id, what, stuck) if stuck else False
     if stuck:
         parts.append("已私信通知本人" if dm else "私信也没发出去，请群主拉人进群")
-    await log_event(t["id"], actor, "pull_in", {"open_id": open_id, "as": what, "chats": results, "dm": dm})
-    return "；".join(parts), not stuck
+    await log_event(t["id"], actor, "pull_in", {"open_id": open_id, "as": what, "chats": results, "dm": dm,
+                                                **({"remote": sent or "failed"} if far else {})})
+    return "；".join(parts), not stuck and (not far or bool(sent))
 
 
 async def _dm_stuck(t: dict, open_id: str, what: str, stuck: list[dict]) -> bool:
@@ -183,19 +201,20 @@ async def set_collaborators(tid: int, add: list[str] | None = None, remove: list
     owner = t.get("assignee_open_id") or ""
     current = collaborators_of(t)
     raw = json.loads(t.get("collaborators") or "[]")
-    want_add = [x for x in dict.fromkeys(add or []) if x and x not in SYSTEM_ACTORS]
-    want_remove = [x for x in dict.fromkeys(remove or []) if x]
-    if actor not in SYSTEM_ACTORS and not set(want_add + want_remove) <= {actor} \
-            and actor not in (owner, t.get("reporter_open_id")) and actor not in current \
+    want_add = [local(t["chat_id"], x) for x in dict.fromkeys(add or []) if x and x not in SYSTEM_ACTORS]
+    # 去掉的按人找：说的是他钉钉账号，单上记的是飞书账号，也算
+    want_remove = [next((c for c in current if identity.same(c, x)), x) for x in dict.fromkeys(remove or []) if x]
+    if actor not in SYSTEM_ACTORS and not all(identity.same(x, actor) for x in want_add + want_remove) \
+            and not identity.among(actor, [owner, t.get("reporter_open_id") or "", *current]) \
             and not await people.is_manager(t["chat_id"], actor):
         return False, "负责人、提出人、协办人或群负责人才能改别人的协办；自己要一起处理直接说「我来配合」"
     skipped = []
     for x in want_add:
-        if x == owner:
+        if identity.same(x, owner):
             skipped.append(f"{await people.name_of(x, t['chat_id'])} 是负责人")
-        elif x in current:
+        elif identity.among(x, current):
             skipped.append(f"{await people.name_of(x, t['chat_id'])} 已经在协办")
-    added = [x for x in want_add if x != owner and x not in current]
+    added = [x for x in want_add if not identity.same(x, owner) and not identity.among(x, current)]
     removed = [x for x in want_remove if x in current]
     if not added and not removed:
         return False, "；".join(skipped) or "协办人没有变化"
@@ -243,7 +262,9 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
     priority = priority if priority in ("高", "中", "低") else "中"
     equipment = await entities.canonical("设备", equipment)  # 同一台设备不同写法，统一成标准名
     part = await entities.canonical("件号", part)
-    collabs = [x for x in dict.fromkeys(collaborators or []) if x and x not in SYSTEM_ACTORS and x != assignee]
+    assignee = local(chat_id, assignee)
+    collabs = [local(chat_id, x) for x in dict.fromkeys(collaborators or []) if x and x not in SYSTEM_ACTORS]
+    collabs = [x for x in dict.fromkeys(collabs) if not identity.same(x, assignee)]
     agent = agents.route(category, title, detail, equipment, part, process)  # 归哪个岗位助手跟，空是 Collie 自己
     tid = await db.execute(
         "INSERT INTO tickets(chat_id, status, source, title, detail, priority, category, equipment, part, process,"
@@ -258,6 +279,7 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
     if post:
         await post_card(t, reply_to)
         t = await get(tid)
+    pulled = ""
     if status == "open" and (assignee or collabs):
         pulled = await _bring_team(t, actor)
         if assignee:
@@ -273,7 +295,8 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
         bg.spawn(warroom.maybe_auto(tid), f"war_room_{tid}")
         from . import consult
         bg.spawn(consult.maybe_auto(tid), f"consult_auto_{tid}")  # 跨领域的高优先级单：按群设置自动会商
-    return t
+    # pulled：负责人、协办人进群的情况（拉进来了、拉不进私信了、不在这个平台上私信到别的平台），问答工具原样告诉模型
+    return {**t, "pulled": pulled}
 
 
 async def post_card(t: dict, reply_to: str = "") -> bool:
@@ -366,6 +389,10 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
     for k, kind in (("equipment", "设备"), ("part", "件号")):
         if changes.get(k):
             changes[k] = await entities.canonical(kind, changes[k])
+    if changes.get("assignee_open_id"):
+        changes["assignee_open_id"] = local(t["chat_id"], changes["assignee_open_id"])
+        if identity.same(changes["assignee_open_id"], t.get("assignee_open_id") or ""):
+            changes.pop("assignee_open_id")  # 同一个人换了个平台的账号说：不算改派
     changes = {k: v for k, v in changes.items() if k in EDITABLE and v is not None and v != t.get(k)}
     if gate and changes.get("due_at"):
         from . import approvals
@@ -553,7 +580,7 @@ async def drop(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:
         return False, "这张单不能撤了"
     # 多维表只给管理员开权限，能在表里改的人按管理员算
     if t["status"] == "open" and actor not in SYSTEM_ACTORS \
-            and actor not in (t["reporter_open_id"], t["assignee_open_id"]) \
+            and not identity.among(actor, (t["reporter_open_id"], t["assignee_open_id"])) \
             and not await people.is_manager(t["chat_id"], actor):
         return False, "已建的单只有提出人、负责人或群负责人能撤"
     await db.execute("UPDATE tickets SET status='dropped', updated_at=? WHERE id=?", (tu.now(), tid))
@@ -601,21 +628,21 @@ async def resolve(tid: int, actor: str, result: str = "", cause: str = "", close
             return False, f"这张单要会签（{'、'.join(signoff.pending(await get(tid)))}），已改成待会签，签完才结案"
         return True, "已标记处理完，等会签"
     reporter = t.get("reporter_open_id") or ""
-    if not reporter or reporter == actor or close:
+    if not reporter or identity.same(reporter, actor) or close:
         return await _close(t, actor)
     await refresh(t)
     ask_result = "" if t.get("result") else "\n处理人顺手在这条下面说一句怎么处理的、原因是什么，我记进经验库。"
     await _say(t, f"{await delegations.mentions([reporter], t['chat_id'])} #{tid}「{t['title']}」说已处理完" +
-               (f"：{t['result']}" if t.get("result") else "") + "。请在单子上点「验收通过」或「退回重做」。" + ask_result)
+               (f"：{t['result'].rstrip('。.；; ')}" if t.get("result") else "") + "。请在单子上点「验收通过」或「退回重做」。" + ask_result)
     return True, "已标记处理完，等验收"
 
 
 async def _can_accept(t: dict, actor: str) -> bool:
     """提出人、本群验收人、群负责人；他们请假时，代理人在代理期内也能验收。"""
-    if actor == "bitable" or actor == t.get("reporter_open_id"):  # 多维表只给管理员开权限
+    if actor == "bitable" or identity.same(actor, t.get("reporter_open_id") or ""):  # 多维表只给管理员开权限
         return True
     for who in [actor, *await delegations.principals(actor, t["chat_id"])]:
-        if who == t.get("reporter_open_id") or await roles.has(t["chat_id"], who, "验收人") \
+        if identity.same(who, t.get("reporter_open_id") or "") or await roles.has(t["chat_id"], who, "验收人") \
                 or await people.is_manager(t["chat_id"], who):
             return True
     return False

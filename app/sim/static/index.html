@@ -34,6 +34,7 @@
   .chat-item .meta { min-width: 0; }
   .chat-item .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .chat-item .tag { font-size: 11px; color: #b26a00; }
+  .chat-item .tag.platform { color: #3370ff; }
   .chat-item .name .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #f54a45; margin-left: 6px; vertical-align: middle; }
   .clock { border-top: 1px solid var(--line); padding: 14px 16px 16px; }
   .clock .label { font-size: 12px; color: var(--ink-3); }
@@ -216,7 +217,7 @@ const colorOf = (id) => { let h = 0; for (const c of id) h = (h * 31 + c.charCod
 
 function md(src) {
   let h = esc(src);
-  h = h.replace(/&lt;at (?:id|user_id)=(?:&quot;)?([\w-]+)(?:&quot;)?&gt;&lt;\/at&gt;/g, (_, id) => `<span class="at">@${esc(nameOf(id))}</span>`);
+  h = h.replace(/&lt;at (?:id|user_id)=(?:&quot;)?([\w:-]+)(?:&quot;)?&gt;&lt;\/at&gt;/g, (_, id) => `<span class="at">@${esc(nameOf(id))}</span>`);
   h = h.replace(/&lt;font color=&#39;(\w+)&#39;&gt;([\s\S]*?)&lt;\/font&gt;/g, (_, c, t) => `<span class="c-${c}">${t}</span>`);
   h = h.replace(/\*\*([\s\S]+?)\*\*/g, "<b>$1</b>");
   h = h.replace(/~~([\s\S]+?)~~/g, "<s>$1</s>");
@@ -421,8 +422,9 @@ function drawChats() {
     const b = document.createElement("button");
     b.className = "chat-item"; b.setAttribute("aria-current", c.chat_id === state.chat);
     const tag = c.external ? "外部群" : c.war_room ? "抢修群" : "";
+    const plat = !c.dm && c.platform !== "飞书" ? c.platform : "";  // 钉钉群、企业微信群标出来
     const fresh = state.fresh && state.fresh.has(c.chat_id) ? '<span class="dot" aria-label="新群"></span>' : "";
-    b.innerHTML = `<span class="gavatar">${esc(c.name.replace(/^\[[^\]]*\]\s*/, "").slice(0, 2))}</span><span class="meta"><div class="name">${esc(c.name)}${fresh}</div>${tag ? `<div class="tag">${tag}</div>` : ""}</span>`;
+    b.innerHTML = `<span class="gavatar">${esc(c.name.replace(/^\[[^\]]*\]\s*/, "").slice(0, 2))}</span><span class="meta"><div class="name">${esc(c.name)}${fresh}</div>${tag ? `<div class="tag">${tag}</div>` : ""}${plat ? `<div class="tag platform">${esc(plat)}</div>` : ""}</span>`;
     b.onclick = () => { state.fresh?.delete(c.chat_id); openChat(c.chat_id); };
     box.appendChild(b);
   }
@@ -432,11 +434,12 @@ function openChat(chatId, sender) {
   state.chat = chatId; setReply(null);
   const c = currentChat();
   $("#title").textContent = c.name;
-  $("#count").textContent = `${c.members.length} 人`;
+  $("#count").textContent = c.dm ? "选发言人，按他的平台私聊 Collie"
+    : c.only_at ? `${c.members.length} 人 · ${c.platform}群，Collie 只收得到 @ 它的消息` : `${c.members.length} 人`;
   const sel = $("#as");
   sel.innerHTML = c.members.map((m) => `<option value="${m.open_id}">${esc(m.name)}${m.title ? " · " + esc(m.title) : ""}</option>`).join("");
   if (sender) sel.value = sender;
-  $("#chips").innerHTML = [state.boot.bot.name, ...atAgents(), ...c.members.map((m) => m.name)]
+  $("#chips").innerHTML = (c.dm ? [] : [state.boot.bot.name, ...(c.platform === "飞书" ? atAgents() : []), ...c.members.map((m) => m.name)])
     .map((n) => `<button class="chip" data-at="${esc(n)}">@${esc(n)}</button>`).join(" ");
   drawChats(); drawAll(); drawScripts(); loadTickets(); poll();
 }

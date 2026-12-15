@@ -83,14 +83,40 @@ def enabled() -> list[Channel]:
     return out
 
 
+def reachable(user_id: str) -> bool:
+    """能不能私信这个账号：他所在的平台接上了（凭据配齐），而且这个平台能私信。"""
+    try:
+        ch = of(user_id)
+    except ChannelError:
+        return False
+    return ch.configured() and ch.supports("dm")
+
+
 # ---------- 业务代码用的发消息、读群（按编号分到各平台） ----------
 
 async def send_text(chat_id: str, text: str) -> str:
-    return await of(chat_id).send_text(chat_id, text)
+    mid = await of(chat_id).send_text(chat_id, text)
+    await _forward(chat_id, text)
+    return mid
 
 
 async def reply_text(message_id: str, text: str) -> str:
-    return await of(message_id).reply_text(message_id, text)
+    mid = await of(message_id).reply_text(message_id, text)
+    await _forward(message_id, text, reply=True)
+    return mid
+
+
+async def _forward(where: str, text: str, reply: bool = False) -> None:
+    """文字里 @ 到的人在这个平台上没有账号（钉钉群里的单派给了只用飞书的人）：群里的 @ 他收不到，
+    私信转告到他常用的平台（app/reach.py）。转告失败只记日志，不影响这条消息。"""
+    if "<at " not in text:
+        return
+    from .. import reach  # 业务模块，放在这里导入免得循环
+    try:
+        await reach.forward(where, text, reply=reply)
+    except Exception:  # noqa: BLE001  转告是顺带的，不能让群里那条算发送失败
+        import logging
+        logging.getLogger(__name__).exception("跨平台转告失败")
 
 
 async def send_card(chat_id: str, card_) -> str:

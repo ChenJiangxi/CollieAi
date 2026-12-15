@@ -1,4 +1,4 @@
-"""本地演示模式：不连飞书，用网页模拟几个工作群。
+"""本地演示模式：不连飞书、钉钉、企业微信，用网页模拟几个工作群（三个飞书群、一个钉钉群、一个企业微信群）。
 
   LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim          # 打开 http://127.0.0.1:8791/sim，看板在 /admin
   secret exec DEEPSEEK_API_KEY -- .venv/bin/python -m app.sim --reset  # 清空演示数据重来
@@ -32,7 +32,7 @@ if os.environ.get("SIM_AGENT_BOTS", "1") != "0":
 from .. import agents, db, events, identity, llm, preflight, roles, worker  # noqa: E402  环境变量要先于配置读取
 from ..config import get_settings  # noqa: E402
 from ..webhook import app  # noqa: E402
-from . import backend, seed, web  # noqa: E402
+from . import backend, platforms, seed, web  # noqa: E402
 
 
 async def amain() -> None:
@@ -50,6 +50,7 @@ async def amain() -> None:
     await roles.migrate()
     await backend.init()
     backend.install()
+    platforms.install()  # 演示里的钉钉群、企业微信群：正式的渠道代码，平台接口换成演示表
     events.BOT_OPEN_ID = backend.BOT_OPEN_ID
     events.MAIN_LOOP = asyncio.get_running_loop()
     seed.prepare_files()

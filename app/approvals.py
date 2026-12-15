@@ -25,7 +25,7 @@ import json
 import logging
 import re
 
-from . import cards, channels, db, delegations, people, roles
+from . import cards, channels, db, delegations, identity, people, roles
 from . import timeutil as tu
 from .config import get_settings
 
@@ -160,9 +160,9 @@ async def can_approve(a: dict, actor: str, role: str, t: dict | None = None) -> 
     if not actor or actor in ("bot", "bitable"):
         return False
     who = await who_for(a["chat_id"], role, t)
-    if actor in who:
+    if identity.among(actor, who):  # 按人比：他在别的平台的账号担任这一级也算
         return True
-    by_proxy = actor != a.get("requester")
+    by_proxy = not identity.same(actor, a.get("requester") or "")
     if who:
         return by_proxy and await delegations.acts_for(actor, who, a["chat_id"])
     if await people.is_manager(a["chat_id"], actor):  # 没人担任这一级：群主、负责人、主管代批
@@ -175,7 +175,7 @@ async def basis(a: dict, actor: str, role: str, t: dict | None = None) -> str:
     """actor 凭什么批这一级（can_approve 通过以后调）：本人担任返回空串；
     「代 何振华」（代理请假的审批人）；「本群没设厂长，群主代批」这类（没人担任，由管理者代批）。"""
     who = await who_for(a["chat_id"], role, t)
-    if actor in who:
+    if identity.among(actor, who):
         return ""
     chat = a["chat_id"]
     if who:
@@ -194,7 +194,7 @@ async def _manager_title(chat_id: str, actor: str) -> str:
         if await roles.has(chat_id, actor, r):
             return r
     chat = await people.ensure_chat(chat_id)
-    if chat and chat.get("owner_open_id") == actor:
+    if chat and identity.same(chat.get("owner_open_id") or "", actor):
         return "群主"
     return "管理员"
 
@@ -216,7 +216,7 @@ async def notify_targets(a: dict, role: str, t: dict | None = None) -> tuple[lis
     targets = await delegations.route(raw, a["chat_id"], exclude=skip)
     proxy: dict[str, list[str]] = {}
     for x, d in (await delegations.cover(raw, a["chat_id"])).items():
-        if d in targets and d not in skip:
+        if d in targets and not identity.among(d, skip):
             proxy.setdefault(d, []).append(x)
     return targets, proxy
 
@@ -470,7 +470,8 @@ async def cancel(aid: int, actor: str, reason: str = "") -> tuple[bool, str]:
         return False, "没有这条审批"
     if a["status"] != "pending":
         return False, f"{code(aid)} {STATUS.get(a['status'], '已结束')}，不能撤回"
-    if actor != "bot" and actor != a.get("requester") and not await people.is_manager(a["chat_id"], actor):
+    if actor != "bot" and not identity.same(actor, a.get("requester") or "") \
+            and not await people.is_manager(a["chat_id"], actor):
         return False, "只有发起人或群负责人能撤回"
     n = await db.update("UPDATE approvals SET status='cancelled', decided_at=? WHERE id=? AND status='pending'",
                         (tu.now(), aid))

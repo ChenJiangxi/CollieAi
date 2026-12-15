@@ -9,7 +9,7 @@
 import json
 import logging
 
-from . import cards, channels, db, learning, people
+from . import cards, channels, db, identity, learning, people
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -73,7 +73,7 @@ async def keep_rule(did: int, actor: str) -> tuple[bool, str]:
     d = await db.fetchone("SELECT * FROM decisions WHERE id=?", (did,))
     if not d or d["status"] != "active":
         return False, "这条规矩已经不在用了"
-    if actor != d["decided_by"] and not await people.is_manager(d["chat_id"], actor):  # 和停用同样的权限
+    if not identity.same(actor, d["decided_by"] or "") and not await people.is_manager(d["chat_id"], actor):  # 和停用同样的权限
         return False, "只有定这条规矩的人、群负责人或管理员能确认"
     await db.execute("UPDATE decisions SET reviewed_at=? WHERE id=?", (tu.now(), did))
     return True, "好的，继续执行"

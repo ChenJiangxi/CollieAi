@@ -47,7 +47,7 @@ from ..config import get_settings
 from . import card as card_model
 from . import markup
 from .base import Channel, ChannelError, inbound_message
-from .common import card_text as _card_text, digest as _digest, names as _names
+from .common import card_text as _card_text, digest as _digest, names as _names, reply_target
 from .voice import current_voice, label_text, label_title
 
 log = logging.getLogger(__name__)
@@ -678,9 +678,9 @@ class WeComChannel(Channel):
 
         reply = card_model.parse_reply(text) if not images else None
         if reply:  # 「1」「回复 2」「1 同意，……」：点这个会话里最近一张卡片上的按钮
-            row = await db.fetchone(
+            row = reply_target(await db.fetchall(
                 "SELECT * FROM channel_messages WHERE platform=? AND chat_id=? AND buttons!='' AND created_at>? "
-                "ORDER BY created_at DESC LIMIT 1", (self.platform, chat_id, int(time.time()) - REPLY_WINDOW))
+                "ORDER BY created_at DESC, rowid DESC LIMIT 5", (self.platform, chat_id, int(time.time()) - REPLY_WINDOW)))
             buttons = json.loads((row or {}).get("buttons") or "[]")
             idx = reply[0] - 1
             # 「3 号线冲压机漏油」不是点第 3 个按钮：后面带了话的，只有那个按钮要填意见时才算
@@ -775,8 +775,9 @@ class WeComChannel(Channel):
             tc = self._template(c, self._title(c), names, self.local(mid), not self._dm_user(row["chat_id"]))
             update = {"response_type": "update_template_card", "template_card": tc}
             from .. import db
-            await db.execute("UPDATE channel_messages SET buttons=?, digest=? WHERE message_id=?",
-                             (json.dumps(self._buttons(c), ensure_ascii=False), _digest(tc), mid))
+            # 换过的卡片算「最近的」：「回复 1」点它
+            await db.execute("UPDATE channel_messages SET buttons=?, digest=?, created_at=? WHERE message_id=?",
+                             (json.dumps(self._buttons(c), ensure_ascii=False), _digest(tc), int(time.time()), mid))
             if self.mode() == "ws" and req_id:
                 try:
                     await self._request("aibot_respond_update_msg", update, req_id=req_id)

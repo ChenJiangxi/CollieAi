@@ -229,12 +229,24 @@ class Ctx:
     async def sees_ticket(self, t: dict) -> bool:
         if self.sees(t["chat_id"]):
             return True
+        # 派给他、他协办、他提的单：哪怕在别的平台的群里（他不在那个群），也能私聊查、私聊操作
+        if identity.among(self.asker, [t.get("assignee_open_id") or "", t.get("reporter_open_id") or "",
+                                       *tickets.collaborators_of(t)]):
+            return True
         return any(self.sees(r["chat_id"]) for r in await links.linked(t["id"]))
 
-    def scope_sql(self, col: str = "chat_id") -> tuple[str, list]:
+    def scope_sql(self, col: str = "chat_id", own: bool = False) -> tuple[str, list]:
+        """限定在他能看的群；own=True（查工单表时）再加上派给他、他协办、他提的单（可能在别的平台的群里）。"""
         if self.visible is None:
             return "", []
-        return f" AND {col} IN ({','.join('?' * len(self.visible))})", list(self.visible)
+        sql, params = f"{col} IN ({','.join('?' * len(self.visible))})", list(self.visible)
+        if own:
+            ids = identity.aliases(self.asker)
+            marks = ",".join("?" * len(ids))
+            sql += (f" OR assignee_open_id IN ({marks}) OR reporter_open_id IN ({marks}) OR "
+                    + " OR ".join(["collaborators LIKE ?"] * len(ids)))
+            params += [*ids, *ids, *(f'%"{x}"%' for x in ids)]
+        return f" AND ({sql})", params
 
     async def knowledge_chats(self) -> list[str] | None:
         if self.chat_type != "p2p":
@@ -263,7 +275,7 @@ async def resolve_person(ctx: Ctx, name: str | None) -> str | None:
         return ctx.asker
     if name in ctx.mentions:
         return ctx.mentions[name]
-    if name.startswith("ou_"):
+    if name.startswith(("ou_", "ding:", "wecom:")):
         return name
     rows = await db.fetchall("SELECT open_id, name FROM members WHERE chat_id=?", (ctx.chat_id,))
     exact = [r for r in rows if r["name"] == name]
@@ -345,10 +357,12 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             oid = ctx.asker if scope == "mine" else await resolve_person(ctx, args.get("person"))
             if not oid:
                 return {"error": f"没找到「{args.get('person')}」这个人"}
-            cond += " AND (assignee_open_id=? OR collaborators LIKE ?)"
-            params += [oid, f'%"{oid}"%']
-        if scope != "this_chat":
-            extra, extra_params = ctx.scope_sql()
+            ids = identity.aliases(oid)  # 按人：他在各个平台上的账号负责、协办的单
+            cond += (f" AND (assignee_open_id IN ({','.join('?' * len(ids))}) OR "
+                     + " OR ".join(["collaborators LIKE ?"] * len(ids)) + ")")
+            params += [*ids, *(f'%"{x}"%' for x in ids)]
+        if scope not in ("this_chat", "mine"):  # 自己的单不受群范围限制（可能在别的平台的群里，他不在那个群）
+            extra, extra_params = ctx.scope_sql(own=True)
             cond += extra
             params += extra_params
         limit = max(1, min(int(args.get("limit") or 20), 50))
@@ -392,7 +406,8 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             collaborators=collabs)
         missing = [x for x, v in (("负责人", assignee), ("截止时间", t.get("due_at"))) if not v]
         return {"ok": True, "id": t["id"], "缺": missing,
-                "说明": "卡片已经发到群里" + ("" if not args.get("assignee") or assignee else f"；没找到「{args['assignee']}」")
+                "说明": "卡片已经发到群里" + (f"；{t['pulled']}" if t.get("pulled") else "")
+                + ("" if not args.get("assignee") or assignee else f"；没找到「{args['assignee']}」")
                 + (f"；没找到协办人「{'、'.join(unknown)}」" if unknown else "") + (f"；{late}" if late else "")}
 
     if name in ("collaborators", "transfer_ticket"):
@@ -1072,6 +1087,21 @@ async def handle(message: dict, mentions: dict[str, str], named: str = "") -> No
     chat = await people.ensure_chat(chat_id) if chat_type != "p2p" else None
     s = people.settings_of(chat)
     members = ""
+    if chat_type == "p2p":  # 私聊：他手上没结束的单（可能在他不在的群、别的平台的群里），说「那张单处理完了」时直接用
+        ids = identity.aliases(asker)
+        marks = ",".join("?" * len(ids))
+        mine = await db.fetchall(
+            f"SELECT * FROM tickets WHERE status IN ('draft','open','resolved') AND (assignee_open_id IN ({marks}) OR "
+            + " OR ".join(["collaborators LIKE ?"] * len(ids)) + ") ORDER BY id DESC LIMIT 10",
+            [*ids, *(f'%"{x}"%' for x in ids)])
+        if mine:
+            lines = []
+            for t in mine:
+                where = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (t["chat_id"],))
+                role = "负责" if identity.same(t.get("assignee_open_id") or "", asker) else "协办"
+                lines.append(f"#{t['id']} [{status_label(t)}] {t['title']}｜你{role}｜在「{(where or {}).get('name') or ''}」"
+                             f"（{channels.label_of(t['chat_id'])}）｜截止 {tu.fmt(t.get('due_at'))}")
+            members = "私聊对象手上没结束的单：\n" + "\n".join(lines)
     if chat_type != "p2p":
         rows = await people.members(chat_id)
         if rows and len(rows) <= 80:
@@ -1137,6 +1167,9 @@ async def handle(message: dict, mentions: dict[str, str], named: str = "") -> No
                 except Exception as e:
                     log.exception("工具 %s 出错", fn.get("name"))
                     out = {"error": f"出错了：{e}"}
+                # 模型调了什么、工具回了错没有：问答没办成时（「步骤有点多」）靠这行查
+                log.info("问答 %s 调 %s %s%s", ctx.chat_id, fn.get("name"), json.dumps(args, ensure_ascii=False)[:160],
+                         f" -> {out['error']}" if isinstance(out, dict) and out.get("error") else "")
                 msgs.append({"role": "tool", "tool_call_id": c.get("id", ""),
                              "content": json.dumps(out, ensure_ascii=False)[:6000]})
         else:

@@ -145,12 +145,17 @@ async def _dm_name(open_id: str) -> str:
 
 
 async def _dm(open_id: str, msg_type: str, content: dict) -> str:
+    """飞书私信（钉钉、企业微信的私信见 platforms.py，都放进同一个「私信（演示）」窗口，标明发给谁、哪个平台）。"""
     if msg_type == "text":
-        return await _insert(DM_CHAT, BOT_OPEN_ID, "text", {"text": f"→ {await _dm_name(open_id)}：{content.get('text', '')}"})
+        return await _insert(DM_CHAT, BOT_OPEN_ID, "text",
+                             {"text": f"→ {await _dm_name(open_id)}（飞书）：{content.get('text', '')}"})
     card = json.loads(json.dumps(content))
     head = (card.get("header") or {}).get("title") or {}
     if head:
-        head["content"] = f"→ {await _dm_name(open_id)}｜{head.get('content', '')}"
+        head["content"] = f"→ {await _dm_name(open_id)}（飞书）｜{head.get('content', '')}"
+    else:
+        card["header"] = {"title": {"tag": "plain_text", "content": f"→ {await _dm_name(open_id)}（飞书）"},
+                          "template": "blue"}
     return await _insert(DM_CHAT, BOT_OPEN_ID, "card", card)
 
 
@@ -213,6 +218,12 @@ async def add_chat_members(chat_id: str, user_ids: list[str]) -> dict:
 
 async def download_resource(*_a, **_k) -> tuple[bytes, str]:
     return b"", ""
+
+
+async def users_contacts(open_ids: list[str]) -> dict[str, dict]:
+    """飞书通讯录里的手机号（演示种子 CONTACTS）：统一身份按它和钉钉账号自动归并。"""
+    from .seed import CONTACTS
+    return {x: {"name": await _dm_name(x), "mobile": CONTACTS[x], "email": ""} for x in open_ids if x in CONTACTS}
 
 
 # ---------- 妙记和日历（「模拟班前会结束」用） ----------
@@ -283,6 +294,7 @@ REPLACED = {
     "update_message": update_message, "user_id_of": user_id_of, "main_open_id": main_open_id,
     "chat_info": chat_info, "chat_members": chat_members,
     "download_resource": download_resource, "create_chat": create_chat, "rename_chat": rename_chat,
+    "users_contacts": users_contacts,
     "add_chat_members": add_chat_members,
     "minute_info": minute_info, "minute_artifacts": minute_artifacts, "minute_transcript": minute_transcript,
     "calendar_primary": calendar_primary, "calendar_create_event": calendar_create_event,
@@ -310,6 +322,19 @@ async def post_app_message(chat_id: str, sender: str, text: str) -> str:
                     "content": json.dumps({"text": text}, ensure_ascii=False), "mentions": [],
                     "create_time": str(tu.now() * 1000), "parent_id": "", "root_id": ""},
         "sender": {"sender_id": {"open_id": sender}, "sender_type": "bot"},
+    }
+    bg.spawn(events.on_message(ev), f"sim_message_{mid}")
+    return mid
+
+
+async def post_p2p_message(sender: str, text: str) -> str:
+    """网页上「私信（演示）」窗口里，飞书上的人私聊 Collie 说的一句：飞书单聊事件。"""
+    mid = await _insert(DM_CHAT, sender, "text", {"text": f"{await _dm_name(sender)} → {get_settings().bot_name}（飞书）：{text}"})
+    ev = {
+        "message": {"message_id": mid, "chat_id": DM_CHAT, "chat_type": "p2p", "message_type": "text",
+                    "content": json.dumps({"text": text}, ensure_ascii=False), "mentions": [],
+                    "create_time": str(tu.now() * 1000), "parent_id": "", "root_id": ""},
+        "sender": {"sender_id": {"open_id": sender}, "sender_type": "user"},
     }
     bg.spawn(events.on_message(ev), f"sim_message_{mid}")
     return mid

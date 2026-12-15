@@ -13,6 +13,8 @@ started / ended（worker 到点做过没有）。
 - 设备告警自动派单优先选不在请假的人；
 - 早间私信：他的加一句「你请假，单子李明在跟」，代理人多一段「你代理的」。
 代理人自己也请假了，就顺着再找他的代理人（最多三层，绕回来就停）。
+都按人算（identity.py）：在飞书上设的请假，他在钉钉、企业微信群里的单也算；代理人换成那个群所在平台上他的账号，
+那个平台上没有代理人的账号就跨平台私信找他（reach.py）。
 开始时（设好时已经开始，或 worker 到点）把代理人拉进相关工单的群、刷新卡片；设好时 @ 代理人说明交接了哪些事；
 结束（到期或提前取消）后刷新卡片，私信本人这期间代理人跟了哪些单。
 """
@@ -20,7 +22,7 @@ started / ended（worker 到点做过没有）。
 import logging
 from datetime import timedelta
 
-from . import channels, db, people, roles
+from . import channels, db, identity, people, roles
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -39,24 +41,25 @@ async def active(open_id: str, chat_id: str, at: int | None = None) -> dict | No
     if not open_id or open_id in SYSTEM:
         return None
     at = at or tu.now()
+    ids = identity.aliases(open_id)  # 按人：在哪个平台设的都算
     rows = await db.fetchall(
-        "SELECT * FROM delegations WHERE open_id=? AND chat_id IN (?, ?) AND cancelled_at=0 AND start_at<=? AND end_at>? "
-        "ORDER BY CASE WHEN chat_id=? THEN 0 ELSE 1 END, id DESC LIMIT 1",
-        (open_id, chat_id or GLOBAL, GLOBAL, at, at, chat_id or GLOBAL))
+        f"SELECT * FROM delegations WHERE open_id IN ({','.join('?' * len(ids))}) AND chat_id IN (?, ?) "
+        "AND cancelled_at=0 AND start_at<=? AND end_at>? ORDER BY CASE WHEN chat_id=? THEN 0 ELSE 1 END, id DESC LIMIT 1",
+        (*ids, chat_id or GLOBAL, GLOBAL, at, at, chat_id or GLOBAL))
     return rows[0] if rows else None
 
 
 async def delegate_of(open_id: str, chat_id: str) -> str:
-    """现在替他跟的人；代理人也请假了就顺着找下去。没请假返回空串。"""
-    seen = {open_id}
+    """现在替他跟的人（换成这个群所在平台上他的账号）；代理人也请假了就顺着找下去。没请假返回空串。"""
+    seen = {identity.key(open_id)}
     cur, out = open_id, ""
     for _ in range(MAX_HOPS):
         d = await active(cur, chat_id)
-        if not d or d["delegate"] in seen:
+        if not d or identity.key(d["delegate"]) in seen:
             break
         out = cur = d["delegate"]
-        seen.add(cur)
-    return out
+        seen.add(identity.key(cur))
+    return identity.local_id(out, chat_id) if out and chat_id and chat_id != GLOBAL else out
 
 
 async def away(open_id: str, chat_id: str) -> bool:
@@ -80,7 +83,7 @@ async def route(ids, chat_id: str, exclude=()) -> list[str]:
         if not x:
             continue
         d = await delegate_of(x, chat_id)
-        y = d if d and d not in exclude else x
+        y = d if d and not identity.among(d, exclude) else x
         if y not in out:
             out.append(y)
     return out
@@ -92,7 +95,7 @@ async def mentions(ids, chat_id: str, exclude=()) -> str:
     whom: dict[str, list[str]] = {}
     for x in dict.fromkeys(i for i in ids if i):
         d = await delegate_of(x, chat_id)
-        y = d if d and d not in exclude else x
+        y = d if d and not identity.among(d, exclude) else x
         if y not in whom:
             whom[y] = []
             order.append(y)
@@ -112,13 +115,14 @@ async def principals(actor: str, chat_id: str) -> list[str]:
     now = tu.now()
     rows = await db.fetchall("SELECT DISTINCT open_id FROM delegations WHERE chat_id IN (?, ?) AND cancelled_at=0 "
                              "AND start_at<=? AND end_at>?", (chat_id or GLOBAL, GLOBAL, now, now))
-    return [r["open_id"] for r in rows if r["open_id"] != actor and await delegate_of(r["open_id"], chat_id) == actor]
+    return [r["open_id"] for r in rows if not identity.same(r["open_id"], actor)
+            and identity.same(await delegate_of(r["open_id"], chat_id), actor)]
 
 
 async def acts_for(actor: str, ids, chat_id: str) -> bool:
     """actor 是不是这些人里某个请假的人的代理人。"""
-    ids = {i for i in ids if i}
-    return bool(ids) and any(p in ids for p in await principals(actor, chat_id))
+    ids = [i for i in ids if i]
+    return bool(ids) and any(identity.among(p, ids) for p in await principals(actor, chat_id))
 
 
 async def for_ticket(t: dict) -> dict[str, str]:
@@ -175,9 +179,11 @@ async def in_effect(chat_id: str | None = None, open_id: str = "") -> list[dict]
     if chat_id:
         sql += " AND chat_id IN (?, ?)"
         params += [chat_id, GLOBAL]
-    if open_id:
-        sql += " AND (open_id=? OR delegate=?)"
-        params += [open_id, open_id]
+    if open_id:  # 按人：他在别的平台的账号设的、被托付的也算
+        ids = identity.aliases(open_id)
+        marks = ",".join("?" * len(ids))
+        sql += f" AND (open_id IN ({marks}) OR delegate IN ({marks}))"
+        params += [*ids, *ids]
     return await db.fetchall(sql + " ORDER BY start_at, id", params)
 
 
@@ -203,7 +209,7 @@ async def on_assign(t: dict, open_id: str, what: str = "负责人", actor: str =
 
 async def check_permission(actor: str, open_id: str, chat_id: str) -> str:
     """能不能给 open_id 设或取消 chat_id（* 是所有群）的代理。返回错误说明，能就返回空串。"""
-    if actor == open_id or people.is_admin(actor):
+    if identity.same(actor, open_id) or people.is_admin(actor):
         return ""
     if chat_id == GLOBAL:
         if await roles.has(GLOBAL, actor, *roles.MANAGER_ROLES):
@@ -220,7 +226,7 @@ async def create(open_id: str, delegate: str, start_at: int, end_at: int, chat_i
     now = tu.now()
     if not open_id or not delegate or delegate in SYSTEM or open_id in SYSTEM:
         return None, "要说清谁请假、交给谁"
-    if delegate == open_id:
+    if identity.same(delegate, open_id):
         return None, "代理人不能是自己"
     start_at = max(start_at or now, now - 60)
     if not end_at or end_at <= max(start_at, now):
@@ -228,11 +234,12 @@ async def create(open_id: str, delegate: str, start_at: int, end_at: int, chat_i
     if end_at - start_at > MAX_DAYS * 86400:
         return None, f"代理最长 {MAX_DAYS} 天"
     back = await active(delegate, chat_id, at=start_at)
-    if back and back["delegate"] == open_id:
+    if back and identity.same(back["delegate"], open_id):
         return None, f"{await people.name_of(delegate)}那时也请假，交给了{await people.name_of(open_id)}，不能互相代理"
     # 同一个人、同一范围、时间重叠的旧代理：被新的替换（「改成交给赵磊」）
-    old = await db.fetchall("SELECT * FROM delegations WHERE open_id=? AND chat_id=? AND cancelled_at=0 AND end_at>? "
-                            "AND start_at<?", (open_id, chat_id, start_at, end_at))
+    ids = identity.aliases(open_id)
+    old = await db.fetchall(f"SELECT * FROM delegations WHERE open_id IN ({','.join('?' * len(ids))}) AND chat_id=? "
+                            "AND cancelled_at=0 AND end_at>? AND start_at<?", (*ids, chat_id, start_at, end_at))
     for o in old:
         await db.execute("UPDATE delegations SET cancelled_at=?, cancelled_by=?, ended=1 WHERE id=?", (now, by or "bot", o["id"]))
     did = await db.execute(
@@ -268,7 +275,7 @@ async def cancel(d: dict, by: str) -> bool:
 
 
 async def can_cancel(actor: str, d: dict) -> bool:
-    if actor in (d["open_id"], d["created_by"]):
+    if identity.among(actor, (d["open_id"], d["created_by"])):
         return True
     return not await check_permission(actor, d["open_id"], d["chat_id"])
 
@@ -277,9 +284,10 @@ async def can_cancel(actor: str, d: dict) -> bool:
 
 async def _affected(d: dict) -> list[dict]:
     """这条代理管到的、没结束的单：他负责或协办的。"""
-    sql = ("SELECT * FROM tickets WHERE status IN ('draft','open','resolved') "
-           "AND (assignee_open_id=? OR collaborators LIKE ?)")
-    params: list = [d["open_id"], f'%"{d["open_id"]}"%']
+    ids = identity.aliases(d["open_id"])  # 他在各个平台上的账号负责、协办的单
+    sql = ("SELECT * FROM tickets WHERE status IN ('draft','open','resolved') AND (assignee_open_id IN ("
+           + ",".join("?" * len(ids)) + ") OR " + " OR ".join(["collaborators LIKE ?"] * len(ids)) + ")")
+    params: list = [*ids, *(f'%"{x}"%' for x in ids)]
     if d["chat_id"] != GLOBAL:
         sql += " AND chat_id=?"
         params.append(d["chat_id"])
@@ -299,20 +307,21 @@ async def _handoff_lines(d: dict) -> list[str]:
     for t in await _affected(d):
         due = f"，截止 {tu.fmt(t['due_at'])}" if t.get("due_at") and t["status"] == "open" else ""
         line = f"#{t['id']}「{t['title']}」{due}"
-        if t.get("assignee_open_id") == oid:
+        if identity.same(t.get("assignee_open_id") or "", oid):
             mine.append(line)
-        elif oid in tickets.collaborators_of(t):
+        elif identity.among(oid, tickets.collaborators_of(t)):
             collab.append(line)
     for t in await db.fetchall("SELECT * FROM tickets WHERE status='resolved' AND signoff!=''"):
         if not _in_scope(d, t["chat_id"]) or not signoff.pending(t):
             continue
-        rs = (await signoff.waiting_on(t, route_proxy=False)).get(oid)
+        waits = await signoff.waiting_on(t, route_proxy=False)
+        rs = next((v for k, v in waits.items() if identity.same(k, oid)), None)
         if rs:
             sign.append(f"#{t['id']}「{t['title']}」（{'、'.join(rs)}）")
     aps = []
     for a in await db.fetchall("SELECT * FROM approvals WHERE status='pending' ORDER BY id"):
         _, s = approvals.current(a)
-        if s and oid in (s.get("who") or []) and _in_scope(d, a["chat_id"], a.get("post_chat") or ""):
+        if s and identity.among(oid, s.get("who") or []) and _in_scope(d, a["chat_id"], a.get("post_chat") or ""):
             aps.append(f"{approvals.code(a['id'])} {a['kind']}：{a['title']}（{s['role']}）")
     out = []
     for label, items in (("负责的", mine), ("协办的", collab), ("等他审批的", aps), ("等他会签的", sign)):
@@ -335,7 +344,7 @@ async def _announce(d: dict) -> None:
         if d.get("created_in"):
             await channels.send_text(d["created_in"], f"{channels.at(d['delegate'])} {head}{body}{tail}")
         else:
-            await channels.send_text_to_user(d["delegate"], f"{head}{body}{tail}")
+            await channels.send_text_to_user(await identity.preferred(d["delegate"]), f"{head}{body}{tail}")
     except channels.ChannelError as e:
         log.warning("代理 %s 交接通知失败：%s", d["id"], e)
 
@@ -351,7 +360,7 @@ async def start(d: dict) -> None:
         who = await delegate_of(d["open_id"], t["chat_id"])
         if not who:
             continue
-        what = "负责人" if t.get("assignee_open_id") == d["open_id"] else "协办人"
+        what = "负责人" if identity.same(t.get("assignee_open_id") or "", d["open_id"]) else "协办人"
         if t["status"] != "draft":
             await tickets.bring_in(t, who, what="代理人", actor="bot")
             await tickets.log_event(t["id"], "bot", "proxy", {"for": d["open_id"], "delegate": who, "as": what,
@@ -370,9 +379,10 @@ async def finish(d: dict, early: bool = False) -> None:
     for t in (await _affected(d))[:30]:
         await tickets.refresh(t)
     end = min(tu.now(), d["end_at"])
-    sql = ("SELECT * FROM tickets WHERE assignee_open_id=? AND updated_at>=? AND status!='dropped'"
-           + ("" if d["chat_id"] == GLOBAL else " AND chat_id=?") + " ORDER BY id DESC LIMIT 10")
-    rows = await db.fetchall(sql, [d["open_id"], d["start_at"]] + ([] if d["chat_id"] == GLOBAL else [d["chat_id"]]))
+    ids = identity.aliases(d["open_id"])
+    sql = (f"SELECT * FROM tickets WHERE assignee_open_id IN ({','.join('?' * len(ids))}) AND updated_at>=? "
+           "AND status!='dropped'" + ("" if d["chat_id"] == GLOBAL else " AND chat_id=?") + " ORDER BY id DESC LIMIT 10")
+    rows = await db.fetchall(sql, [*ids, d["start_at"]] + ([] if d["chat_id"] == GLOBAL else [d["chat_id"]]))
     by = await people.name_of(d["delegate"])
     lines = []
     for t in rows:
@@ -381,21 +391,24 @@ async def finish(d: dict, early: bool = False) -> None:
     acts = 0
     if rows:
         ids = [t["id"] for t in rows]
-        row = await db.fetchone(f"SELECT COUNT(*) AS n FROM ticket_events WHERE actor=? AND created_at BETWEEN ? AND ? "
-                                f"AND ticket_id IN ({','.join('?' * len(ids))})", [d["delegate"], d["start_at"], end, *ids])
+        by_ids = identity.aliases(d["delegate"])
+        row = await db.fetchone(f"SELECT COUNT(*) AS n FROM ticket_events WHERE actor IN ({','.join('?' * len(by_ids))}) "
+                                f"AND created_at BETWEEN ? AND ? AND ticket_id IN ({','.join('?' * len(ids))})",
+                                [*by_ids, d["start_at"], end, *ids])
         acts = (row or {}).get("n") or 0
     head = "代理已提前结束" if early else "欢迎回来，代理到期了"
     text = f"{head}。{_when(d['start_at'])} 到 {_when(end, end=True)}，{by}代你跟了{await scope_name(d)}的事" + \
            (f"，在你的单上操作了 {acts} 次" if acts else "") + \
            ("。你名下这期间有变动的单：\n" + "\n".join(lines) if lines else "。这期间你名下的单没有变动。")
-    try:
-        await channels.send_text_to_user(d["open_id"], text)
+    try:  # 私信发到他常用的平台
+        await channels.send_text_to_user(await identity.preferred(d["open_id"]), text)
     except channels.ChannelError as e:
         log.info("代理 %s 结束私信本人失败：%s", d["id"], e)
     if early:
         who = await people.name_of(d["open_id"])
         try:
-            await channels.send_text_to_user(d["delegate"], f"{who}的代理已取消，他的单子交回给他了，提醒和审批不再找你。")
+            await channels.send_text_to_user(await identity.preferred(d["delegate"]),
+                                             f"{who}的代理已取消，他的单子交回给他了，提醒和审批不再找你。")
         except channels.ChannelError as e:
             log.info("代理 %s 取消私信代理人失败：%s", d["id"], e)
 
@@ -423,8 +436,9 @@ async def due() -> None:
 
 async def leave_line(open_id: str) -> str:
     """他自己早间私信里的一句：「你请假到 12-19，所有群的单子 李明 在跟。」没请假返回空串。"""
-    rows = await db.fetchall("SELECT * FROM delegations WHERE open_id=? AND cancelled_at=0 AND start_at<=? AND end_at>? "
-                             "ORDER BY id DESC", (open_id, tu.now(), tu.now()))
+    ids = identity.aliases(open_id)
+    rows = await db.fetchall(f"SELECT * FROM delegations WHERE open_id IN ({','.join('?' * len(ids))}) AND cancelled_at=0 "
+                             "AND start_at<=? AND end_at>? ORDER BY id DESC", (*ids, tu.now(), tu.now()))
     parts = []
     for d in rows:
         who = await delegate_of(open_id, d["chat_id"] if d["chat_id"] != GLOBAL else "")

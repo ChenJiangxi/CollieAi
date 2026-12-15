@@ -6,7 +6,7 @@
 import json
 import logging
 
-from . import agents, cards, channels, db, entities, knowledge, people
+from . import agents, cards, channels, db, entities, identity, knowledge, people
 from . import timeutil as tu
 from .expertise import same
 
@@ -32,7 +32,7 @@ def parse_id(v) -> int | None:
 
 async def can_change(d: dict, actor: str) -> bool:
     """撤销、停用、替换一条规矩：定规矩的人、群负责人或管理员；机器人按群聊识别时也可以。"""
-    return actor == "bot" or actor == d["decided_by"] or await people.is_manager(d["chat_id"], actor)
+    return actor == "bot" or identity.same(actor, d["decided_by"] or "") or await people.is_manager(d["chat_id"], actor)
 
 
 async def active_in_chat(chat_id: str, limit: int = 20) -> list[dict]:

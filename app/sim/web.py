@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from .. import agents, alarms, bg, db, events, feishu, minutes, people, worker
+from .. import agents, alarms, bg, channels, db, events, feishu, minutes, people, worker
 from .. import timeutil as tu
 from ..cards import status_label
 from ..config import get_settings
@@ -43,6 +43,9 @@ async def bootstrap() -> dict:
     names.update({b["open_id"]: b["name"] for b in bots})
     names[backend.BOT_OPEN_ID] = get_settings().bot_name
     war = {r["chat_id"] for r in await db.fetchall("SELECT chat_id FROM ticket_links WHERE kind='war_room'")}
+    # 「私信（演示）」窗口：谁都能在这里私聊 Collie（按发言人的平台走飞书、钉钉或企业微信的单聊）
+    everyone = [{"open_id": oid, "name": n, "title": f"{t} · {channels.label_of(oid)}" if t else channels.label_of(oid)}
+                for oid, (n, t) in seed.PEOPLE.items()]
     return {
         "bot": {"open_id": backend.BOT_OPEN_ID, "name": get_settings().bot_name},
         "apps": list(seed.APPS),
@@ -50,8 +53,11 @@ async def bootstrap() -> dict:
         "roster": backend.roster(),
         "chats": [{"chat_id": c["chat_id"], "name": c["name"], "external": bool(c["external"]),
                    "owner": c["owner_open_id"], "war_room": c["chat_id"] in war,
-                   "members": [{"open_id": m["open_id"], "name": m["name"], "title": m["title"]}
-                               for m in members if m["chat_id"] == c["chat_id"]]} for c in chats],
+                   "platform": channels.label_of(c["chat_id"]), "dm": c["chat_id"] == backend.DM_CHAT,
+                   "only_at": not channels.supports(c["chat_id"], "read_all"),
+                   "members": everyone if c["chat_id"] == backend.DM_CHAT else
+                   [{"open_id": m["open_id"], "name": m["name"], "title": m["title"]}
+                    for m in members if m["chat_id"] == c["chat_id"]]} for c in chats],
         "names": names,
         "scripts": [{"title": s["title"], "chat_id": s["chat_id"],
                      "lines": [{"sender": a, "text": b} for a, b in s["lines"]]} for s in seed.SCRIPTS],
@@ -68,8 +74,11 @@ async def messages(chat_id: str, since: int = 0) -> dict:
         for p in await db.fetchall(f"SELECT * FROM sim_messages WHERE message_id IN ({','.join('?' * len(pids))})", pids):
             parents[p["message_id"]] = p
     out = []
+    marks = await _button_actions([r["message_id"] for r in rows if r["kind"] == "card"])
     for r in rows:
         content = json.loads(r["content"])
+        if r["message_id"] in marks:
+            _mark_buttons(content, marks[r["message_id"]])
         parent = parents.get(r["parent_id"])
         quote = None
         if parent:
@@ -80,6 +89,25 @@ async def messages(chat_id: str, since: int = 0) -> dict:
         out.append({"id": r["id"], "message_id": r["message_id"], "sender": r["sender_open_id"], "kind": r["kind"],
                     "content": content, "quote": quote, "time": tu.local(r["created_at"]).strftime("%H:%M")})
     return {"messages": out, "version": backend.version(), "roster": backend.roster(), "now": tu.fmt_model(tu.now())}
+
+
+async def _button_actions(ids: list[str]) -> dict[str, list[str]]:
+    """钉钉、企业微信卡片上每个按钮原本是什么动作（channel_messages 里记的），网页自动播放按动作找按钮用。"""
+    ids = [x for x in ids if channels.platform_of(x) != "feishu"]
+    if not ids:
+        return {}
+    rows = await db.fetchall(f"SELECT message_id, buttons FROM channel_messages WHERE message_id IN "
+                             f"({','.join('?' * len(ids))}) AND buttons!=''", ids)
+    return {r["message_id"]: [str((b.get("v") or {}).get("a") or "") for b in json.loads(r["buttons"])] for r in rows}
+
+
+def _mark_buttons(card: dict, acts: list[str]) -> None:
+    for el in card.get("elements") or []:
+        for b in el.get("actions") or []:
+            v = b.get("value") or {}
+            key = str(v.get("id") or v.get("key") or "")
+            if key.startswith("b") and key[1:].isdigit() and int(key[1:]) < len(acts):
+                v["a"] = acts[int(key[1:])]
 
 
 # 不算「还在处理」的后台任务：模型出错后 60 秒再试、预算提醒、多维表补推
@@ -102,12 +130,27 @@ class SendBody(BaseModel):
 
 @router.post("/api/send")
 async def send(body: SendBody) -> dict:
-    if not body.text.strip():
+    text = body.text.strip()
+    if not text:
         raise HTTPException(400, "空消息")
+    if body.chat_id == backend.DM_CHAT:  # 私聊 Collie：按发言人的平台走那个平台的单聊
+        if body.sender not in seed.PEOPLE:
+            raise HTTPException(400, "没有这个人")
+        if channels.platform_of(body.sender) == "feishu":
+            return {"message_id": await backend.post_p2p_message(body.sender, text)}
+        mid = await channels.of(body.sender).sim_message("", body.sender, text, [], p2p=True)
+        return {"message_id": mid}
     member = await db.fetchone("SELECT 1 FROM sim_members WHERE chat_id=? AND open_id=?", (body.chat_id, body.sender))
     if not member:
         raise HTTPException(400, "这个人不在这个群里")
-    mid = await backend.post_user_message(body.chat_id, body.sender, body.text.strip(), body.parent_id)
+    if channels.platform_of(body.chat_id) != "feishu":  # 钉钉群、企业微信群：走那个平台的渠道代码
+        names = {r["name"]: r["open_id"] for r in await db.fetchall(
+            "SELECT open_id, name FROM sim_members WHERE chat_id=?", (body.chat_id,))}
+        mentioned = [oid for n, oid in names.items() if f"@{n}" in text]
+        ch = channels.of(body.chat_id)
+        bg.spawn(ch.sim_message(body.chat_id, body.sender, text, mentioned), f"sim_message_{ch.platform}")
+        return {"message_id": ""}
+    mid = await backend.post_user_message(body.chat_id, body.sender, text, body.parent_id)
     return {"message_id": mid}
 
 
@@ -119,6 +162,12 @@ class ActionBody(BaseModel):
 
 @router.post("/api/card_action")
 async def card_action(body: ActionBody) -> dict:
+    where = body.value.get("_sim")
+    if where in ("dingtalk", "wecom"):  # 钉钉、企业微信卡片上的按钮：走平台的卡片回调，结果由渠道代码说在群里
+        ch = channels.get(where)
+        button = str(body.value.get("id") or body.value.get("key") or "")
+        await ch.sim_click(body.message_id, body.operator, button)
+        return {"toast": f"已点（{channels.label_of(where)}卡片回调）", "kind": "info"}
     chat = await db.fetchone("SELECT chat_id FROM sim_messages WHERE message_id=?", (body.message_id,))
     text, kind, card = await events.on_card_action(body.value, body.operator, (chat or {}).get("chat_id", ""))
     if card is not None:

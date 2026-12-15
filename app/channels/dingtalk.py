@@ -52,7 +52,7 @@ import httpx
 from ..config import get_settings
 from . import card as card_model
 from . import markup
-from .common import card_text as _card_text, digest as _digest, names as _names
+from .common import card_text as _card_text, digest as _digest, localize, localize_card, names as _names, reply_target
 from .base import Channel, ChannelError, inbound_message
 from .voice import current_voice, label_text, label_title
 
@@ -299,8 +299,9 @@ class DingTalkChannel(Channel):
         return await self._group_text(row["chat_id"], text)
 
     async def _group_text(self, chat_id: str, text: str) -> str:
+        text = localize(text, self.platform)  # 别的平台的账号换成他的钉钉账号；没有钉钉账号的只写名字
         at = [x for x in markup.mentions(text) if x == "all" or x.startswith(self.prefix)]
-        names = await _names(at)
+        names = await _names(markup.mentions(text))
         if at:
             mid = await self._via_webhook(chat_id, text, at, names)
             if mid:
@@ -429,8 +430,9 @@ class DingTalkChannel(Channel):
         """发一张卡片（群或私信）；模板不能用就发成文字，按钮写成「回复 1」。"""
         v = current_voice()
         title = label_title(c.title, v) if c.title else (v.name if v else "")
+        c = localize_card(c, self.platform)
         ids = [x for x in markup.mentions(_card_text(c)) if x.startswith(self.prefix)]
-        names = await _names(ids)
+        names = await _names(markup.mentions(_card_text(c)))
         if at is None and chat_id:  # 和飞书卡片里的 @ 一样提醒到人：投放时 @ 卡片上提到的人
             at = {self.local(x): names.get(x, "") for x in ids}
         if self.cards_on():
@@ -490,7 +492,7 @@ class DingTalkChannel(Channel):
         row = await self._row(message_id)
         if not row:
             raise self._err(-1, "找不到这张卡片（消息记录过期了？）", "patch")
-        c = card_model.of(card)
+        c = localize_card(card_model.of(card), self.platform)
         v = current_voice()
         title = label_title(c.title, v) if c.title else (v.name if v else "")
         names = await _names(markup.mentions(_card_text(c)))
@@ -501,8 +503,9 @@ class DingTalkChannel(Channel):
             if digest == row["digest"]:
                 return
             await self.update_card(self.local(message_id), params)
-            await db.execute("UPDATE channel_messages SET buttons=?, digest=? WHERE message_id=?",
-                             (json.dumps(self._buttons(c), ensure_ascii=False), digest, message_id))
+            # 更新过的卡片算「最近的」：「回复 1」点它（比如刚变成待验收、多了「验收通过」）
+            await db.execute("UPDATE channel_messages SET buttons=?, digest=?, created_at=? WHERE message_id=?",
+                             (json.dumps(self._buttons(c), ensure_ascii=False), digest, int(time.time()), message_id))
             return
         # 当初发成了文字：钉钉改不了已发的消息，内容变了就再发一条（按钮对应记到新消息上）
         text = self._as_text(c, title, names, group=bool(row["chat_id"]))
@@ -639,10 +642,10 @@ class DingTalkChannel(Channel):
 
         reply = card_model.parse_reply(text) if not images else None
         if reply:  # 「1」「回复 2」「1 同意，……」：点这个群（或私聊）里最近一张卡片上的按钮
-            row = await db.fetchone(
+            row = reply_target(await db.fetchall(
                 "SELECT * FROM channel_messages WHERE platform=? AND buttons!='' AND created_at>? AND "
-                + ("chat_id='' AND user_id=?" if p2p else "chat_id=?") + " ORDER BY created_at DESC LIMIT 1",
-                (self.platform, int(time.time()) - REPLY_WINDOW, sender if p2p else chat_id))
+                + ("chat_id='' AND user_id=?" if p2p else "chat_id=?") + " ORDER BY created_at DESC, rowid DESC LIMIT 5",
+                (self.platform, int(time.time()) - REPLY_WINDOW, sender if p2p else chat_id)))
             buttons = json.loads((row or {}).get("buttons") or "[]")
             idx = reply[0] - 1
             # 「3 号线冲压机漏油」不是点第 3 个按钮：后面带了话的，只有那个按钮要填意见时才算

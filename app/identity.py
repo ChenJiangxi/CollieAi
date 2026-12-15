@@ -89,6 +89,11 @@ def same(a: str, b: str) -> bool:
     return bool(a and b) and (a == b or key(a) == key(b))
 
 
+def among(uid: str, ids) -> bool:
+    """uid 这个人是不是 ids 里的某一个（按人比：他在别的平台的账号也算）。权限判断用。"""
+    return bool(uid) and any(same(uid, x) for x in ids if x)
+
+
 def group(ids) -> dict[str, list[str]]:
     """一组账号按人分组：键 -> [账号]，保持原来的顺序。"""
     out: dict[str, list[str]] = {}
@@ -127,18 +132,17 @@ def pick_in(uid: str, pool) -> str:
 
 
 async def preferred(ids) -> str:
-    """几个账号里最常用的那个：最近说过话的；都没说过话，取第一个能私信的平台上的。私信、通知发到这里。"""
+    """几个账号里最常用的那个：能私信的（平台接上了、能私信）账号里最近说过话的；都没说过话，取第一个能私信的。
+    私信、跨平台转告发到这里。都不能私信时退回最近说过话的那个（发不出去由调用方处理）。"""
     all_ids = list(dict.fromkeys(a for x in ([ids] if isinstance(ids, str) else ids) for a in aliases(x)))
     if len(all_ids) <= 1:
         return all_ids[0] if all_ids else ""
-    row = await db.fetchone(f"SELECT sender_open_id FROM messages WHERE sender_open_id IN ({','.join('?' * len(all_ids))}) "
-                            "ORDER BY created_at DESC, id DESC LIMIT 1", all_ids)
-    if row:
-        return row["sender_open_id"]
-    for x in all_ids:
-        if channels.supports(x, "dm"):
-            return x
-    return all_ids[0]
+    usable = [x for x in all_ids if channels.reachable(x)] or all_ids
+    if len(usable) == 1:
+        return usable[0]
+    row = await db.fetchone(f"SELECT sender_open_id FROM messages WHERE sender_open_id IN ({','.join('?' * len(usable))}) "
+                            "ORDER BY created_at DESC, id DESC LIMIT 1", usable)
+    return row["sender_open_id"] if row else usable[0]
 
 
 # ---------- 登记 ----------
