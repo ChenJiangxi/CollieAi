@@ -82,7 +82,7 @@ async function init() {
   let d;
   try { d = await api("/admin/api/chats"); }
   catch (e) { $("#groups").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
-  $("#who").innerHTML = `${esc(d.user.name)} · ${d.user.role === "admin" ? "全局管理员" : "群负责人"}<a href="/admin/logout">退出</a>`;
+  $("#who").innerHTML = `${esc(d.user.name)} · ${d.user.role === "admin" ? "全局管理员<a href=\"/setup\">平台配置</a>" : "群负责人"}<a href="/admin/logout">退出</a>`;
   chats = d.chats; isAdmin = d.user.role === "admin";
   if (!chats.length && !isAdmin) { $("#groups").innerHTML = `<div class="empty">还没有群。</div>`; return; }
   const want = new URLSearchParams(location.search).get("chat");

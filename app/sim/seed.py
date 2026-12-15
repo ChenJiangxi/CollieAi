@@ -43,6 +43,17 @@ CONTACTS = {
     "ou_sim_zhang": "13800000102", "ding:sim_gao": "13800000201", "ding:sim_ma": "13800000202",
 }
 
+# 演示的飞书通讯录（配置向导「导入通讯录」读的，模拟的接口见 backend.call）：(部门编号, 部门名) -> 人。
+# 唐晓（安全员）不在任何演示群里，导入通讯录后才登记上；外部供应商吴经理不在通讯录里
+DIRECTORY = {
+    ("od-sim-stamping", "冲压车间"): ["ou_sim_zhang", "ou_sim_liu", "ou_sim_li", "ou_sim_xiaowang"],
+    ("od-sim-assembly", "总装车间"): ["ou_sim_zhou", "ou_sim_sun"],
+    ("od-sim-quality", "质量部"): ["ou_sim_wang"],
+    ("od-sim-equipment", "设备部"): ["ou_sim_zhao"],
+    ("od-sim-office", "生产管理部"): ["ou_sim_chen", "ou_sim_he", "ou_sim_tang"],
+}
+DIRECTORY_EXTRA = {"ou_sim_tang": ("唐晓", "安全员")}
+
 CHATS = [
     (STAMPING, "冲压 B 线夜班群", "ou_sim_zhang", 0,
      ["ou_sim_zhang", "ou_sim_liu", "ou_sim_li", "ou_sim_wang", "ou_sim_zhao", "ou_sim_xiaowang", "ou_sim_he"],

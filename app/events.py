@@ -346,6 +346,9 @@ async def _on_card_action(value: dict, operator: str, chat_id: str = "") -> tupl
         if action == "mt_skip":  # 会议待办汇总卡：这一项不用建 / 不关联
             ok, msg = await minutes.skip_item(int(value.get("m") or 0), int(value.get("i") or 0), operator)
             return msg, "success" if ok else "error", None
+        if action == "setup_ping":  # 配置向导「试一下」发的欢迎卡片上的试按钮：只记下卡片回调通了
+            from .setup import first
+            return await first.pinged(operator, chat_id), "success", None
     except ValueError:
         return "按钮数据不对", "error", None
     try:

@@ -106,6 +106,7 @@
   .tbl td { padding: 8px; border-bottom: 1px solid var(--line-2); vertical-align: middle; }
   .tbl td.n { color: var(--ink-3); font-size: 12px; white-space: nowrap; }
   .tbl tr.off td:first-child { color: var(--ink-3); }
+  .tbl .btn, .tbl td.nw { white-space: nowrap; }
   .tag { font-size: 11px; border-radius: 4px; padding: 0 6px; line-height: 18px; display: inline-block; background: var(--hover); color: var(--ink-2); margin-left: 6px; white-space: nowrap; }
   .tag.ext { background: #fff1e0; color: var(--amber); }
   .sw { position: relative; width: 34px; height: 20px; border-radius: 10px; border: 0; background: #c9cdd4; padding: 0; vertical-align: middle; }
@@ -124,6 +125,14 @@
   .find li { display: flex; justify-content: space-between; align-items: center; padding: 5px 10px; font-size: 13px; border-bottom: 1px solid var(--line-2); }
   .find li:last-child { border-bottom: 0; }
   .find li code { font: 11px var(--mono); color: var(--ink-3); margin-left: 6px; }
+
+  /* 试一下 */
+  .pick { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .pick select { border: 1px solid #d0d3d6; border-radius: 6px; padding: 5px 8px; font-size: 13px; max-width: 360px; background: var(--panel); }
+  .chk.first { margin-top: 14px; }
+  .chk.first li { grid-template-columns: 18px minmax(0, 1fr); }
+  .chk.first li.todo > .mk { color: var(--ink-3); }
+  .chk.first .det { grid-column: 2; }
 
   /* 设置码 */
   .login { max-width: 420px; }
@@ -188,7 +197,7 @@ async function start() {
 function showLogin(hello) {
   $("#who").textContent = "";
   if (!hello.code) {
-    main.innerHTML = `<section class="login"><h2>平台配置</h2><p>只有全局管理员能改平台配置。</p>
+    main.innerHTML = `<section class="login"><h2>平台配置</h2><p>${hello.sim ? "演示模式：到看板选一个全局管理员登录。" : "只有全局管理员能改平台配置。"}</p>
       <a class="btn primary" href="/admin/login" style="text-decoration:none;display:inline-block">用看板登录</a>
       <p style="margin-top:12px">登录后再打开这个页面（/setup）。</p></section>`;
     return;
@@ -212,36 +221,40 @@ function group(key) { return st.groups.find((g) => g.key === key); }
 
 function render() {
   const plats = st.groups.filter((g) => g.platform);
-  const head = st.mode === "setup"
+  const head = st.sim
+    ? `<div class="note">演示模式：飞书、钉钉、企业微信都是模拟的。前三步只能看（正式部署时在这里选平台、填凭据、测通）；后面几步对着模拟的平台照常能走。</div>`
+    : st.mode === "setup"
     ? `<div class="note">服务还没接上平台，现在只开着这个页面。填好、测通以后点「保存并启用」，服务会自己重启并接上平台。</div>`
     : `<div class="note">服务在正常运行。改了配置点「保存并重启」，服务会收尾后重启，大约半分钟。</div>`;
   const probs = st.problems.length
     ? `<div class="err">上次按存的配置启动时出了问题，改好再保存：<ul>${st.problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul></div>` : "";
   main.innerHTML = `${head}${probs}
-  <section><h2><span class="no">1</span>选平台</h2>
+  <section class="pre"><h2><span class="no">1</span>选平台</h2>
     <div class="plats">${plats.map((g) => `<label class="plat"><input type="checkbox" data-plat="${g.key}" ${g.on ? "checked" : ""} ${g.required ? "disabled" : ""}>
       <div><b>${esc(g.label)}</b><span>${g.required ? "必选：看板登录、全局管理员、妙记和多维表都靠飞书" : g.key === "dingtalk" ? "钉钉群里 @Collie、卡片按钮、提醒" : "企业微信群里 @Collie、卡片按钮"}</span></div></label>`).join("")}</div>
     <div class="segrow" id="wmode" style="margin-top:12px">企业微信接收方式
       <span class="seg" role="group" aria-label="企业微信接收方式"><button type="button" data-m="ws">长连接（推荐）</button><button type="button" data-m="callback">回调</button></span>
       <span id="wnote"></span></div>
   </section>
-  <section><h2><span class="no">2</span>填凭据</h2><div id="form"></div>
+  <section class="pre"><h2><span class="no">2</span>填凭据</h2><div id="form"></div>
     <p class="msg" style="margin:14px 0 0">密钥存进库之前用主密钥加密（${esc(st.key || "第一次保存时生成 data/master.key")}）。环境变量里设了的以环境变量为准，这里改不了。</p></section>
-  <section><h2><span class="no">3</span>测通并启用</h2>
-    <div class="res" id="res"><div class="msg">用填的值拿 token、看机器人、试权限${group("llm").fields.some((f) => f.has) ? "、调一次模型" : ""}，不会往群里发消息。</div></div>
+  <section class="pre"><h2><span class="no">3</span>测通并启用</h2>
+    <div class="res" id="res"><div class="msg">${st.sim ? "演示模式不用测：平台是模拟的。" : `用填的值拿 token、看机器人、试权限${group("llm").fields.some((f) => f.has) ? "、调一次模型" : ""}，不会往群里发消息。`}</div></div>
     <div class="actions"><button class="btn" id="test">测一下</button><button class="btn primary" id="save">${st.mode === "setup" ? "保存并启用" : "保存并重启"}</button><span class="msg" id="smsg" role="status"></span></div>
   </section>
   ${st.mode === "running" ? `
   <section id="s-perms"><h2><span class="no">4</span>权限和事件</h2><div id="perms"><div class="msg">正在查……</div></div></section>
   <section id="s-chats"><h2><span class="no">5</span>上线的群</h2><div id="chats"><div class="msg">加载中……</div></div></section>
   <section id="s-contacts"><h2><span class="no">6</span>导入通讯录</h2><div id="contacts"><div class="msg">加载中……</div></div></section>
-  <section id="s-admins"><h2><span class="no">7</span>全局管理员</h2><div id="admins"><div class="msg">加载中……</div></div></section>` : ""}`;
+  <section id="s-admins"><h2><span class="no">7</span>全局管理员</h2><div id="admins"><div class="msg">加载中……</div></div></section>
+  <section id="s-first"><h2><span class="no">8</span>试一下</h2><div id="first"><div class="msg">加载中……</div></div></section>` : ""}`;
   main.querySelectorAll("[data-plat]").forEach((cb) => cb.onchange = () => { markDirty(); drawForm(); });
   main.querySelectorAll("#wmode [data-m]").forEach((b) => b.onclick = () => { wecomMode = b.dataset.m; markDirty(); drawForm(); });
   $("#test").onclick = test;
   $("#save").onclick = save;
   drawForm();
-  if (st.mode === "running") { loadPerms(); loadChats(); loadContacts(); loadAdmins(); }
+  if (st.sim) main.querySelectorAll("section.pre input, section.pre button").forEach((x) => { x.disabled = true; });
+  if (st.mode === "running") { loadPerms(); loadChats(); loadContacts(); loadAdmins(); loadFirst(); }
 }
 
 function chosen() { return [...main.querySelectorAll("[data-plat]:checked")].map((x) => x.dataset.plat); }
@@ -405,6 +418,7 @@ async function loadChats() {
     <div class="actions"><button class="btn" id="chats-again">刷新</button><span class="msg" id="cmsg" role="status">${CMSG}</span></div>`;
   $("#chats-again").onclick = loadChats;
   bindChats();
+  drawFirst();
 }
 
 function chatRow(c) {
@@ -436,6 +450,7 @@ async function saveChat(id, change, focusEl) {
     if (i >= 0 && c.chat_id) chatRows[i] = c;
     row.outerHTML = chatRow(chatRows[i]);
     bindChats();
+    drawFirst();
     $("#cmsg").className = "msg"; $("#cmsg").textContent = CMSG;
     const sel = focusEl && focusEl.dataset.sw ? $(`tr[data-row="${CSS.escape(id)}"] [data-sw="${focusEl.dataset.sw}"]`) : null;
     if (sel) sel.focus();
@@ -485,7 +500,7 @@ async function loadContacts() {
     return "还没导过";
   };
   box.innerHTML = `<table class="tbl"><thead><tr><th>平台</th><th class="n">已登记</th><th>情况</th><th></th></tr></thead><tbody>
-    ${d.platforms.map((p) => `<tr><td>${esc(p.label)}</td><td class="n">${p.accounts} 个账号</td><td role="status">${status(p)}</td>
+    ${d.platforms.map((p) => `<tr><td class="nw">${esc(p.label)}</td><td class="n">${p.accounts} 个账号</td><td role="status">${status(p)}</td>
       <td style="text-align:right">${p.why_not ? "" : `<button class="btn" data-import="${esc(p.platform)}" ${p.state === "running" ? "disabled" : ""}>${p.state === "done" ? "再导一次" : "导入"}</button>`}</td></tr>`).join("")}
     </tbody></table>
     <p class="msg" style="margin:12px 0 0">把通讯录里的人登记进来：选负责人、全局管理员时能按名字找到，岗位、权限按人算。${d.match
@@ -555,9 +570,84 @@ async function saveAdmins() {
   try {
     const d = await call("/setup/api/admins", { open_ids: admins.map((a) => a.open_id) });
     admins = d.current; adminsSaved = JSON.stringify(admins.map((a) => a.open_id));
-    drawChips(); findPeople();
+    drawChips(); findPeople(); loadFirst();
     $("#amsg").textContent = "已保存，马上生效";
   } catch (e) { $("#amsg").className = "msg bad"; $("#amsg").textContent = e.message; btn.disabled = false; }
+}
+
+// ---------- 8 试一下 ----------
+const FMARK = { ok: "✓", todo: "…", warn: "!", skip: "–" };
+const FSAY = { ok: "通了", todo: "还没有", warn: "这样试不出来", skip: "这次不看" };
+let firstData = null, firstTimer = null, firstT0 = Date.now();
+
+async function loadFirst() {
+  clearTimeout(firstTimer);
+  let d;
+  try { d = await call("/setup/api/first"); }
+  catch (e) {
+    if (firstData) { firstTimer = setTimeout(loadFirst, 5000); return; }  // 等着的时候偶尔一次没取到：接着等
+    $("#first").innerHTML = `<div class="err">${esc(e.message)}</div>`; return;
+  }
+  firstData = d;
+  drawFirst();
+  // 发了卡片、还没全通：每 3 秒看一次，最多看 15 分钟（再点「发欢迎卡片」或刷新页面重新算）
+  if (d.chat_id && !d.passed && Date.now() - firstT0 < 15 * 60000) firstTimer = setTimeout(loadFirst, 3000);
+}
+
+function drawFirst() {
+  const d = firstData, box = $("#first");
+  if (!d || !box) return;
+  const opts = chatRows.filter((c) => c.active);
+  const cur = $("#first-chat") ? $("#first-chat").value : "";
+  const pick = opts.some((c) => c.chat_id === cur) ? cur
+    : opts.some((c) => c.chat_id === d.chat_id) ? d.chat_id : ((opts.find((c) => c.platform === "飞书") || opts[0] || {}).chat_id || "");
+  const when = (t) => new Date(t * 1000).toLocaleString("zh-CN", { hour12: false });
+  const intro = d.model
+    ? `往一个上线的群发一张欢迎卡片，点卡片上的按钮，再在群里说一件要办的事，看到 ${esc(d.bot)} 发出待确认卡片，就说明收消息、识别、发卡片、按钮都通了。`
+    : `往一个上线的群发一张欢迎卡片，点卡片上的按钮，再 @${esc(d.bot)} 说句话，看收发通不通。还没配模型：识别建单试不出来，配好模型后再发一张试。`;
+  const checks = d.checks.length ? `<ul class="chk first">${d.checks.map((c) => `<li class="${c.status}">
+      <span class="mk" role="img" aria-label="${FSAY[c.status] || ""}">${FMARK[c.status] || ""}</span><span class="what">${esc(c.label)}</span>
+      ${c.detail ? `<span class="det">${esc(c.detail)}</span>` : ""}</li>`).join("")}</ul>
+    <p class="msg" role="status" style="margin:10px 0 0">${d.passed ? (d.model ? "都通了。" : "收发和按钮都通了（识别建单要配好模型再试）。")
+      : Date.now() - firstT0 < 15 * 60000 ? "等着群里的动静，每 3 秒看一次……" : "不自动刷新了：刷新页面再看，或者再发一张"}</p>` : "";
+  const finish = d.done
+    ? `<div class="note" style="margin-top:16px">向导 ${when(d.done)} 走完了：设置码不再管用，以后全局管理员用看板登录进这个页面改配置。</div>`
+    : `<div class="actions"><button class="btn primary" id="first-done" ${d.admins ? "" : "disabled"}>完成</button>
+      <span class="msg" id="fmsg" role="status">${d.admins ? "完成以后设置码不再管用，只有全局管理员能进这个页面" : "先在第 7 步选好全局管理员"}</span></div>`;
+  box.innerHTML = `<p class="msg" style="margin:0 0 12px">${intro}</p>
+    ${opts.length ? `<div class="pick"><select id="first-chat" aria-label="发到哪个群">${opts.map((c) => `<option value="${esc(c.chat_id)}" ${c.chat_id === pick ? "selected" : ""}>${esc(c.name)}（${esc(c.platform)}）</option>`).join("")}</select>
+      <button class="btn" id="first-send">${d.chat_id ? "再发一张" : "发欢迎卡片"}</button><span class="msg bad" id="fsend" role="status"></span></div>`
+      : `<div class="msg">还没有上线的群：先在第 5 步打开一个群的「上线」。</div>`}
+    ${checks}${finish}`;
+  if ($("#first-send")) $("#first-send").onclick = sendFirst;
+  if ($("#first-done")) $("#first-done").onclick = finishFirst;
+}
+
+async function sendFirst() {
+  const btn = $("#first-send"); btn.disabled = true; $("#fsend").textContent = "";
+  try {
+    firstData = await call("/setup/api/first/send", { chat_id: $("#first-chat").value });
+    firstT0 = Date.now();
+    loadFirst();
+  } catch (e) { $("#fsend").textContent = e.message; btn.disabled = false; }
+}
+
+async function finishFirst() {
+  const d = firstData;
+  if (!d.chat_id && !confirm("还没试过收发，仍然完成？")) return;
+  if (d.chat_id && !d.passed && !confirm("还有几项没通，仍然完成？")) return;
+  const btn = $("#first-done"); btn.disabled = true;
+  try {
+    firstData = await call("/setup/api/first/done", {});
+    if (st.via === "code") {  // 设置码会话随之失效
+      clearTimeout(firstTimer);
+      main.innerHTML = `<section class="login"><h2>向导走完了</h2><p>设置码不再管用。以后全局管理员用看板登录，再打开这个页面（/setup）改配置。</p>
+        <a class="btn primary" href="/admin" style="text-decoration:none;display:inline-block">去看板</a></section>`;
+      $("#who").textContent = "";
+      return;
+    }
+    drawFirst();
+  } catch (e) { $("#fmsg").className = "msg bad"; $("#fmsg").textContent = e.message; btn.disabled = false; }
 }
 
 start();

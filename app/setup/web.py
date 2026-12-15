@@ -18,8 +18,13 @@ GET  /setup/api/contacts            导入通讯录的进度
 POST /setup/api/contacts/import     {platform}：开始导入（后台慢慢导）
 GET  /setup/api/admins              ?q=：全局管理员、按名字搜人
 POST /setup/api/admins              {open_ids}
+GET  /setup/api/first               最后一步「试一下」：发到哪个群、各项通没通、向导走完没有（见 first.py）
+POST /setup/api/first/send          {chat_id}：往这个群发试用的欢迎卡片
+POST /setup/api/first/done          走完向导（记 setup_done，之后设置码不再管用）
 
-改动请求（POST）走 webhook 的 _csrf：Origin 必须是本站。演示模式下向导先不开（404）。
+改动请求（POST）走 webhook 的 _csrf：Origin 必须是本站。
+演示模式（app.sim）：三个平台都是模拟的，前三步（选平台、填凭据、测通保存）只能看、不能测不能存（回 409），不发设置码，
+全局管理员用看板选人登录进来；后面几步对着模拟的平台照常走（见 app/sim 里模拟的权限列表、群列表、通讯录）。
 """
 
 import asyncio
@@ -35,7 +40,7 @@ from ..admin import auth
 from ..config import get_settings, stored, trial
 from . import (BY_NAME, COOKIE, FIELDS, GROUPS, PLATFORM_GROUPS, SESSION_TTL, STATE, bad_values, done, env_value,
                merge, new_session, read_stored, request_restart, revoke_sessions, session_ok, use_code, write)
-from . import checks, onboard
+from . import checks, first, onboard
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/setup")
@@ -43,15 +48,19 @@ PAGE = Path(__file__).parent / "static" / "setup.html"
 # 输错设置码不限次数：码有 12 位（约 59 位随机），在线猜不出来；限次数反而能让别人故意输错把真正的管理员挡在外面
 
 
-def _off() -> None:
-    if get_settings().sim_mode:
-        raise HTTPException(404)
+def _sim() -> bool:
+    return get_settings().sim_mode
+
+
+def _no_sim() -> None:
+    """演示模式里不能测、不能存凭据（平台是模拟的；存了还会原地重启演示进程）。"""
+    if _sim():
+        raise HTTPException(409, "演示模式：三个平台都是模拟的，不用填凭据；正式部署时在这里选平台、填凭据、测通")
 
 
 async def _who(request: Request) -> dict:
     """设置码会话，或者（正常运行时）看板登录的全局管理员。"""
-    _off()
-    if await session_ok(request.cookies.get(COOKIE)):
+    if not _sim() and await session_ok(request.cookies.get(COOKIE)):
         return {"via": "code", "name": "设置码", "open_id": ""}
     if not STATE["setup"]:
         user = auth.verify(request.cookies.get(auth.COOKIE))
@@ -64,16 +73,14 @@ async def _who(request: Request) -> dict:
 
 @router.get("", response_class=HTMLResponse)
 async def page():
-    _off()
     return HTMLResponse(PAGE.read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/hello")
 async def hello():
-    _off()
     finished = await done()
-    return {"setup": STATE["setup"], "boot": STATE["boot"], "code": STATE["setup"] or not finished,
-            "admin": not STATE["setup"]}
+    return {"setup": STATE["setup"], "boot": STATE["boot"], "code": not _sim() and (STATE["setup"] or not finished),
+            "admin": not STATE["setup"], "sim": _sim()}
 
 
 class Login(BaseModel):
@@ -87,7 +94,8 @@ def _https(request: Request) -> bool:
 
 @router.post("/api/login")
 async def login(body: Login, request: Request):
-    _off()
+    if _sim():
+        raise HTTPException(409, "演示模式没有设置码：用看板选全局管理员登录")
     if not (STATE["setup"] or not await done()):
         raise HTTPException(403, "向导已经走完，设置码不再管用：用看板登录（全局管理员）")
     if not await use_code(body.code[:40]):
@@ -101,8 +109,7 @@ async def login(body: Login, request: Request):
 
 @router.post("/api/logout")
 async def logout(request: Request):
-    _off()
-    if await session_ok(request.cookies.get(COOKIE)):
+    if not _sim() and await session_ok(request.cookies.get(COOKIE)):
         await revoke_sessions()  # 服务端也作废（cookie 被人拷走也用不了）；没登录的请求不能借这个把别人踢出去
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(COOKIE, path="/setup")
@@ -125,14 +132,14 @@ async def state(request: Request):
     groups = []
     for g, label in GROUPS.items():
         fields = [_field(f, cur) for f in FIELDS if f.group == g]
-        on = g == "feishu" or g not in PLATFORM_GROUPS or any(x["has"] for x in fields if x["mode"] != "app")
+        on = g == "feishu" or g not in PLATFORM_GROUPS or any(x["has"] for x in fields if x["mode"] != "app") or _sim()
         groups.append({"key": g, "label": label, "platform": g in PLATFORM_GROUPS, "required": g == "feishu",
                        "on": on, "fields": fields})
     s = get_settings()
     return {"mode": "setup" if STATE["setup"] else "running", "boot": STATE["boot"], "problems": STATE["problems"],
             "via": who["via"], "who": who["name"], "groups": groups,
             "wecom_mode": "callback" if (s.wecom_token or s.wecom_aes_key) and not s.wecom_bot_id else "ws",
-            "key": vault.source(), "shared": cluster.shared()}
+            "key": vault.source(), "shared": cluster.shared(), "sim": _sim()}
 
 
 class Form(BaseModel):
@@ -173,6 +180,7 @@ def _validate(new: dict[str, str], typed: dict[str, str]) -> tuple[list[str], li
 @router.post("/api/test")
 async def test(body: Form, request: Request):
     await _who(request)
+    _no_sim()
     new, platforms, typed = await _merged(body)
     errors, warns = _validate(new, typed)
     sections = [{"title": "填写检查", "items": [{"status": "fail", "name": "写法", "detail": x, "fix": ""} for x in errors]
@@ -197,6 +205,7 @@ async def test(body: Form, request: Request):
 @router.post("/api/save")
 async def save(body: Form, request: Request):
     who = await _who(request)
+    _no_sim()
     new, _, typed = await _merged(body)
     errors, _ = _validate(new, typed)
     if errors:
@@ -318,3 +327,35 @@ async def admin_save(body: AdminsForm, request: Request):
         return await onboard.save_admins(body.open_ids[:100], who["open_id"], _by(who))
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+
+
+# ---------- 最后一步：试一下、走完向导 ----------
+
+@router.get("/api/first")
+async def first_status(request: Request):
+    await _running(request)
+    return await first.status()
+
+
+class FirstForm(BaseModel):
+    chat_id: str
+
+
+@router.post("/api/first/send")
+async def first_send(body: FirstForm, request: Request):
+    who = await _running(request)
+    try:
+        return await first.send(body.chat_id[:200], _by(who))
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@router.post("/api/first/done")
+async def first_done(request: Request):
+    who = await _running(request)
+    try:
+        return await first.finish(_by(who))
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e

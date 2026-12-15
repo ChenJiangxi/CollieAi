@@ -285,7 +285,47 @@ async def _unsupported(*_a, **_k):
     raise feishu.FeishuError(-1, "演示模式没有接这个飞书接口", "sim")
 
 
+async def call(method: str, path: str, params: dict | None = None, body: dict | None = None, app=None,
+               retry: bool | None = None) -> dict:
+    """直接调飞书开放接口的那一层（app.feishu.call）：演示里只接配置向导用到的几个——已开通的权限、机器人所在的群、
+    通讯录（权限范围、部门、部门成员）、体检那套用假编号试的接口——按演示数据回；别的一律当没接（不去连真飞书，
+    .env 里配了飞书凭据也不会）。"""
+    from .. import channels
+    from ..setup.onboard import FEISHU_SCOPES
+    from .seed import CONTACTS, DIRECTORY, DIRECTORY_EXTRA, PEOPLE
+
+    params = params or {}
+    if path == "/open-apis/application/v6/scopes":
+        # 演示里「获取用户邮箱信息」没开：向导的「权限和事件」会把它列成缺的、放进可复制的清单
+        names = dict.fromkeys(n.scopes[0] for n in FEISHU_SCOPES if n.key != "email")
+        return {"scopes": [{"scope_name": x, "grant_status": 1} for x in names]}
+    if path == "/open-apis/im/v1/chats":  # 机器人所在的群：演示里的飞书群（Collie 建的抢修群也在，向导自己会去掉）
+        rows = await db.fetchall("SELECT chat_id, name, owner_open_id, external FROM sim_chats ORDER BY sort")
+        return {"items": [{"chat_id": r["chat_id"], "name": r["name"], "owner_id": r["owner_open_id"],
+                           "external": bool(r["external"])} for r in rows
+                          if channels.platform_of(r["chat_id"]) == "feishu" and r["chat_id"] != DM_CHAT],
+                "has_more": False}
+    if path == "/open-apis/contact/v3/scopes":  # 通讯录权限范围：全部成员（根部门 0）
+        return {"department_ids": ["0"], "user_ids": [], "has_more": False}
+    m = re.fullmatch(r"/open-apis/contact/v3/departments/([^/]+)/children", path)
+    if m:
+        kids = [{"open_department_id": d, "name": n} for d, n in DIRECTORY] if m.group(1) == "0" else []
+        return {"items": kids, "has_more": False}
+    if path == "/open-apis/contact/v3/users/find_by_department":
+        ids = next((v for (d, _n), v in DIRECTORY.items() if d == params.get("department_id")), [])
+        names = {**PEOPLE, **DIRECTORY_EXTRA}
+        return {"items": [{"open_id": x, "name": names[x][0], "mobile": CONTACTS.get(x, ""), "status": {"is_resigned": False}}
+                          for x in ids], "has_more": False}
+    probe = " ".join([path, *(str(v) for v in params.values())])  # 假编号可能在路径里，也可能在参数里（知识库）
+    if "colliedoctor" in probe or "collie_doctor" in probe:  # 体检和向导用假编号试权限：像真飞书一样回「查不到」，不是缺权限
+        raise feishu.FeishuError(404, "演示：假编号查不到", path)
+    if path == "/open-apis/calendar/v4/calendars/primary":
+        return {"calendars": [{"calendar": {"calendar_id": await calendar_primary()}}]}
+    raise feishu.FeishuError(-1, "演示模式没有接这个飞书接口", path)
+
+
 REPLACED = {
+    "call": call,  # 没单独换的接口（bot_chats、directory……）最后都走它
     "bot_info": bot_info, "post_message": post_message, "reply_message": reply_message,
     "update_message": update_message, "user_id_of": user_id_of, "main_open_id": main_open_id,
     "chat_info": chat_info, "chat_members": chat_members,

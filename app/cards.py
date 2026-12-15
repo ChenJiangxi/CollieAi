@@ -435,6 +435,22 @@ def welcome_card(bot_name: str) -> dict:
     return _card(f"{bot_name} 已加入", "blue", [_md(text)])
 
 
+def setup_welcome_card(bot_name: str, model: bool, read_all: bool, auto: bool) -> dict:
+    """配置向导「试一下」发的欢迎卡片：平时的欢迎说明，加上怎么试和一个试按钮（a=setup_ping：看卡片回调通不通）。
+    model：配没配模型（没配时不叫人说要办的事，只试收发）；read_all：机器人收不收得到没 @ 它的消息；auto：群里开没开自动识别。"""
+    card = welcome_card(bot_name)
+    example = "3 号线贴标机又卡纸了，今天下班前要修好"
+    if not model:
+        say = f"@{bot_name} 说句话，看我能不能回复（还没接上模型：识别建单、问答要等管理员配好模型）"
+    elif read_all and auto:
+        say = f"在群里说一件要办的事，比如「{example}」，群里安静十几秒后我会发一张待确认的卡片"
+    else:
+        say = f"@{bot_name} 说一件要办的事，比如「@{bot_name} {example}」，我会发一张待确认的卡片"
+    card["elements"] += [{"tag": "hr"}, _md(f"**正在试收发（管理员在配置向导里发的）**\n1. 点下面的按钮\n2. {say}"),
+                         {"tag": "action", "actions": [_button("点一下试试", {"a": "setup_ping"}, "primary")]}]
+    return card
+
+
 def _numbered(items: list[str]) -> str:
     return "\n".join(f"{i + 1}. {x}" for i, x in enumerate(items))
 

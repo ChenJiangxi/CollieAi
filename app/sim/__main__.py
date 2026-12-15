@@ -4,6 +4,8 @@
   .venv/bin/python -m app.sim --reset                        # 清空演示数据重来（不配模型也能启动）
   .venv/bin/python -m app.sim --database-url postgresql://用户@主机:端口/库名 [--reset]   # 演示跑在 PostgreSQL 上
 
+看板选全局管理员（陈静）登录后点名字旁的「平台配置」，能对着模拟的平台走一遍配置向导 /setup（凭据那几步只能看）。
+
 配了模型就照常调用（识别工单、整理经验要用）；没配也能启动，靠模型的功能关掉（页面左下角有提示），
 卡片按钮、提醒、会签审批代理、告警派单、看板照常。数据存在 data/sim.db，和正式库分开。
 

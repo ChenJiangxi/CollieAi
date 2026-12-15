@@ -127,7 +127,7 @@ async function load() {
   try { d = await getJSON(`/admin/api/tickets?${p}`); }
   catch (e) { $("#list").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   labels = d.status_labels;
-  $("#who").innerHTML = `${esc(d.user.name)} · ${d.user.role === "admin" ? "全局管理员" : "群负责人"}<a href="/admin/logout">退出</a>`;
+  $("#who").innerHTML = `${esc(d.user.name)} · ${d.user.role === "admin" ? "全局管理员<a href=\"/setup\">平台配置</a>" : "群负责人"}<a href="/admin/logout">退出</a>`;
   if (!filled) {
     $("#f-chat").insertAdjacentHTML("beforeend", d.chats.map((c) => `<option value="${esc(c.chat_id)}">${esc(c.name)}${c.external ? "（外部群）" : ""}</option>`).join(""));
     $("#f-assignee").insertAdjacentHTML("beforeend", d.assignees.map((a) => `<option value="${esc(a.open_id)}">${esc(a.name)}</option>`).join(""));

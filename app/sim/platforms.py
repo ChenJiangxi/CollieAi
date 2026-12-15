@@ -13,6 +13,8 @@ import re
 import time
 import uuid
 
+import httpx
+
 from .. import db
 from .. import timeutil as tu
 from ..channels import ChannelError
@@ -59,11 +61,29 @@ class SimFeishu(FeishuChannel):
 
 # ---------- 钉钉 ----------
 
+class _NoNet:
+    """演示里钉钉渠道不连网：配置向导「权限和事件」用假编号试接口（ch.http().request）时回「查不到」，
+    和真钉钉对假编号的回法一样，不算缺权限。"""
+
+    async def request(self, method: str, url: str, **_k) -> httpx.Response:
+        return httpx.Response(404, json={"code": "sim.NotFound", "message": "演示：假编号查不到"},
+                              request=httpx.Request(method, url))
+
+    async def post(self, url: str, **k) -> httpx.Response:
+        return await self.request("POST", url, **k)
+
+
 class SimDingTalk(DingTalkChannel):
     """钉钉渠道，平台接口换成演示表。"""
 
     def configured(self) -> bool:
         return True
+
+    def connected(self) -> bool | None:  # 演示没有 Stream 长连接，网页直接调：一直算连着
+        return True
+
+    def http(self):
+        return _NoNet()
 
     def robot_code(self) -> str:
         return "simrobot"
@@ -156,6 +176,15 @@ class SimDingTalk(DingTalkChannel):
         raise ChannelError(404, "演示里没有这个钉钉接口", path, self.platform)
 
     async def oapi(self, path: str, body: dict, retry: bool | None = None) -> dict:
+        if path == "/topapi/v2/department/listsubid":  # 通讯录（配置向导导入用）：演示里只有根部门
+            return {"result": {"dept_id_list": []}}
+        if path == "/topapi/v2/user/list":  # 根部门的成员：演示里钉钉上的人，手机号按演示通讯录
+            from .seed import CONTACTS, PEOPLE
+            if int(body.get("dept_id") or 0) != 1:
+                return {"result": {"list": [], "has_more": False}}
+            return {"result": {"list": [{"userid": self.local(oid), "name": n, "mobile": CONTACTS.get(oid, "")}
+                                        for oid, (n, _t) in PEOPLE.items() if oid.startswith(self.prefix)],
+                               "has_more": False}}
         if path == "/topapi/v2/user/get":  # 通讯录：演示种子里的手机号（统一身份按它自动归并）
             from .seed import CONTACTS
             uid = self.wrap(body.get("userid") or "")
@@ -205,6 +234,9 @@ class SimWeCom(WeComChannel):
 
     def mode(self) -> str:
         return "ws"
+
+    def connected(self) -> bool | None:  # 演示没有长连接，网页直接调：一直算连着
+        return True
 
     def start(self, loop) -> None:
         self.conn["connected_at"] = time.time()
