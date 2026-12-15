@@ -16,6 +16,7 @@
 事件里 sender_type 是 bot（历史消息接口里叫 app）；自定义机器人（Webhook）发的算不算，官方文档没写，未实测。
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -32,6 +33,8 @@ MIN_SHIFT_LEFT = 30 * 60  # 离交班不到半小时，「本班次内」来不�
 REPEAT_QUIET = 30 * 60    # 同一张单又报警：半小时内只记进单子，不在群里再说
 MAX_ALARMS = 5
 BOT_SENDERS = ("bot", "app")  # 事件里叫 bot，历史消息接口里叫 app
+_locks: dict[str, asyncio.Lock] = {}  # 每个群一把：查「这台设备有没有没结的告警单」到建单之间要调模型写处置要求，
+                                      # 设备连着报两条时不排队会建出两张单
 LOOKS_LIKE = re.compile(r"告警|报警|预警|警报|异常|超限|超阈值|阈值|超温|过载|过流|跳闸|故障|停机|宕机|alarm|alert|fault", re.I)
 
 PARSE_SYSTEM = """你在读工厂里设备监控系统、MES 或其他机器人发进群的消息，判断是不是设备告警，是就拆成字段。只输出 JSON，键名照这个示例：
@@ -202,7 +205,14 @@ async def receive(chat_id: str, alarm: dict, *, via: str, reply_to: str = "", as
     priority = alarm.get("priority") if alarm.get("priority") in ("高", "中", "低") else "中"
     part, process = str(alarm.get("part") or ""), str(alarm.get("process") or "")
     reply_to = reply_to if via == "bot" else ""
+    async with _locks.setdefault(chat_id, asyncio.Lock()):
+        return await _receive(chat, chat_id, alarm, via, reply_to, assignee, due_minutes, message_ids,
+                              equipment, title, detail, summary, priority, part, process)
 
+
+async def _receive(chat: dict | None, chat_id: str, alarm: dict, via: str, reply_to: str, assignee: str,
+                   due_minutes: int | None, message_ids: list[str] | None, equipment: str, title: str, detail: str,
+                   summary: str, priority: str, part: str, process: str) -> dict:
     old = await _open_alarm(chat_id, equipment, title)
     if old:
         await _repeat(old, summary, reply_to)

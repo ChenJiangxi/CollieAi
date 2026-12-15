@@ -421,6 +421,12 @@ async def calendar_add_attendees(calendar_id: str, event_id: str, open_ids: list
                {"attendees": [{"type": "user", "user_id": x} for x in open_ids], "need_notification": notify})
 
 
+async def calendar_delete_event(calendar_id: str, event_id: str, notify: bool = False) -> None:
+    """删日程（工单结案、撤单、改了截止或负责人时删掉旧的）。要 calendar:calendar 或 calendar:calendar.event:delete。"""
+    await call("DELETE", f"/open-apis/calendar/v4/calendars/{calendar_id}/events/{event_id}",
+               {"need_notification": "true" if notify else "false"})
+
+
 # ---------- 云文档 ----------
 
 async def docx_raw(document_id: str) -> str:

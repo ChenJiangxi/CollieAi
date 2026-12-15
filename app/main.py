@@ -11,7 +11,7 @@ import sys
 
 import uvicorn
 
-from . import agents, bitable, channels, db, events, feishu, identity, llm, logsetup, preflight, roles, worker
+from . import agents, bitable, channels, db, events, extractor, feishu, identity, llm, logsetup, preflight, roles, worker
 from .config import get_settings
 from .webhook import app
 
@@ -60,6 +60,7 @@ async def amain() -> None:
         if ch.platform != "feishu":
             ch.start(asyncio.get_running_loop())
             logging.info("%s：%s", ch.label, ch.status() or "收消息的连接已启动")
+    await extractor.resume()  # 重启前没来得及识别的群消息补排一次
     worker_task = asyncio.create_task(worker.loop(), name="worker")
     bitable_task = asyncio.create_task(bitable.loop(), name="bitable")  # 拉回多维表的改动，网络慢时不挡提醒
     try:

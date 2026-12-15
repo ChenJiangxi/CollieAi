@@ -91,13 +91,40 @@ def _hits(rule: dict, t: dict) -> bool:
     return True
 
 
+async def _scopes(t: dict) -> list[dict]:
+    """按哪些类别、级别对会签规则：现在的，加上确认以后被没有管理权限的人改掉的旧值——
+    免得先把级别改低（或换个类别）再点处理完躲掉会签。群负责人、管理员（及其代理人）、多维表改的算数，是正常更正；
+    待确认时改的不算（单子还在定）。群聊识别改的按说这话的人算（事件 detail.by）。"""
+    out = [t]
+    since = t.get("confirmed_at") or 0
+    for ev in await db.fetchall("SELECT actor, detail, created_at FROM ticket_events "
+                                "WHERE ticket_id=? AND kind='update' AND undone=0 ORDER BY id", (t["id"],)):
+        if ev["created_at"] < since:
+            continue
+        try:
+            d = json.loads(ev["detail"] or "{}")
+        except ValueError:
+            continue
+        old = {k: v for k, v in (d.get("before") or {}).items() if k in ("category", "priority")}
+        if not old:
+            continue
+        who = str(d.get("by") or ev["actor"] or "")
+        if who == "bitable" or await people.is_manager(t["chat_id"], who) or \
+                any([await people.is_manager(t["chat_id"], p) for p in await delegations.principals(who, t["chat_id"])]):
+            continue
+        out.append({**t, **old})
+    return out
+
+
 async def roles_for(t: dict) -> list[str]:
     """这张单处理完要哪些角色签字；不用会签是空列表。"""
     chat = await db.fetchone("SELECT settings FROM chats WHERE chat_id=?", (t["chat_id"],))
+    rules = rules_of(chat)
     out: list[str] = []
-    for r in rules_of(chat):
-        if _hits(r, t):
-            out += [x for x in r["roles"] if x not in out]
+    for s in await _scopes(t) if rules else []:
+        for r in rules:
+            if _hits(r, s):
+                out += [x for x in r["roles"] if x not in out]
     return out
 
 

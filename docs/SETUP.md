@@ -43,7 +43,7 @@
 | 群与成员信息 | 获取群组信息、获取群成员列表 |
 | 下载现场照片 | `im:resource` |
 | 读取会议妙记 | 查看妙记文件、导出妙记转写文字；会开完自动整理还要订阅下面的「妙记生成」事件 |
-| 会议待办写进日程（`CALENDAR_SYNC=1` 时） | `calendar:calendar`，或者三项细分权限：读主日历 `calendar:calendar:read`、建日程 `calendar:calendar.event:create`、加参与人 `calendar:calendar.event:update`。日程建在机器人自己的主日历上，责任人加成参与人，要在本企业里 |
+| 会议待办写进日程（`CALENDAR_SYNC=1` 时） | `calendar:calendar`，或者三项细分权限：读主日历 `calendar:calendar:read`、建日程 `calendar:calendar.event:create`、加参与人 `calendar:calendar.event:update`、删日程 `calendar:calendar.event:delete`（工单改截止、换负责人、结案时删旧日程）。日程建在机器人自己的主日历上，责任人加成参与人，要在本企业里 |
 | 多维表同步与授权 | `bitable:app`、`drive:drive` / `docs:permission.member:create` |
 | 读取群里分享的文档 | `docx:document:readonly`、`wiki:wiki:readonly`（文档还要对应用可见） |
 | 管理者看板登录 | 获取用户基本信息（网页授权登录用） |

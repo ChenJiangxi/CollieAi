@@ -96,7 +96,9 @@ def today_at(hhmm: str) -> int:
 
 
 def next_morning(hour: int = 9) -> int:
-    d = local() + timedelta(days=1)
+    """「明早 9 点」：凌晨（还没到 9 点）点的是今天早上 9 点，不是隔一天（夜班凌晨一点点了会延 32 小时、还要走延期审批）。"""
+    now = local()
+    d = now if now.hour < hour else now + timedelta(days=1)
     return int(d.replace(hour=hour, minute=0, second=0, microsecond=0).timestamp())
 
 

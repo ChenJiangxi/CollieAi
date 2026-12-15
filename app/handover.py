@@ -23,11 +23,11 @@ def boundaries(shifts: list[str], now: int) -> tuple[int, int] | None:
     for day in (-2, -1, 0):
         d = base + timedelta(days=day)
         for hhmm in shifts:
-            try:
-                h, m = (int(x) for x in hhmm.split(":"))
-            except ValueError:
+            try:  # 旧数据里可能有「24:00」这种：跳过，不让整轮 worker 出错
+                times.append(int(d.replace(hour=int(hhmm.split(":")[0]), minute=int(hhmm.split(":")[1]),
+                                           second=0, microsecond=0).timestamp()))
+            except (ValueError, IndexError, AttributeError):
                 continue
-            times.append(int(d.replace(hour=h, minute=m, second=0, microsecond=0).timestamp()))
     past = sorted(t for t in set(times) if t <= now)
     if len(past) < 2:
         return None
@@ -42,10 +42,10 @@ def upcoming(shifts: list[str], now: int, n: int = 2) -> list[int]:
         d = base + timedelta(days=day)
         for hhmm in shifts:
             try:
-                h, m = (int(x) for x in hhmm.split(":"))
-            except ValueError:
+                times.add(int(d.replace(hour=int(hhmm.split(":")[0]), minute=int(hhmm.split(":")[1]),
+                                        second=0, microsecond=0).timestamp()))
+            except (ValueError, IndexError, AttributeError):
                 continue
-            times.add(int(d.replace(hour=h, minute=m, second=0, microsecond=0).timestamp()))
     return sorted(t for t in times if t > now)[:n]
 
 
@@ -96,8 +96,15 @@ async def build(chat_id: str, since: int, until: int) -> tuple[str, bool]:
             out.append(f"· #{t['id']} {pri}{t['title']}｜{await who(t['assignee_open_id'])}｜截止 {tu.fmt(t.get('due_at'))}{late}")
     waiting = [t for t in active if t["status"] == "resolved"]
     if waiting:
+        from . import signoff, tickets
+
+        async def waits(t: dict) -> str:  # 会签的单写还差哪些角色；没有提出人的单等的是验收人
+            if signoff.pending(t):
+                return "会签还差 " + "、".join(signoff.pending(t))
+            ask = await tickets.acceptors(t)
+            return "等 " + ("、".join([await who(x) for x in ask]) if ask else "未定")
         out.append("\n**等验收**\n" + "\n".join(
-            [f"· #{t['id']} {t['title']}｜等 {await who(t['reporter_open_id'])}" for t in waiting[:8]]))
+            [f"· #{t['id']} {t['title']}｜{await waits(t)}" for t in waiting[:8]]))
     drafts = [t for t in active if t["status"] == "draft"]
     if drafts:
         out.append("\n**还没确认的**\n" + "\n".join(f"· #{t['id']} {t['title']}" for t in drafts[:8]))

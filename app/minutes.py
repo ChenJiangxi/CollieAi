@@ -258,6 +258,12 @@ async def process(chat_id: str, token: str, message_id: str = "", requester: str
         log.error("发会议待办卡片失败：%s", e)
     if cmid:
         await db.execute("UPDATE meetings SET card_message_id=? WHERE id=?", (cmid, mid))
+        return
+    # 汇总卡没发出去：这些草稿群里看不到（补发不发会议待办的单张卡片），撤掉；放掉「整理过」的记录，再发一次链接能重来
+    for r in await db.fetchall("SELECT ticket_id FROM meeting_items WHERE meeting_id=? AND kind='new'", (mid,)):
+        await tickets.drop(r["ticket_id"], "bot", "会议待办卡片没发出去")
+    await db.execute("DELETE FROM minutes_seen WHERE minute_token=? AND chat_id=?", (token, chat_id))
+    await _say(chat_id, message_id, f"「{title or '这场会'}」的待办整理好了，但卡片没发出去，再发一次妙记链接试试。")
 
 
 # ---------- 汇总卡 ----------
@@ -425,6 +431,46 @@ async def _announce(m: dict, created: list[tuple[dict, str, str]], linked: list[
         tail.append("没定负责人的，谁接手在群里说一声，我来改。")
     text = f"「{m['title'] or '会议'}」的待办已确认：\n" + "\n".join(lines) + "\n" + "".join(tail)
     await _say(m["chat_id"], m.get("card_message_id") or "", text)
+
+
+async def calendar_follow(tid: int) -> None:
+    """会议待办写进了日程以后，工单改了截止、换了负责人、结案、撤单：删掉旧日程；还在处理、有负责人和截止的，按新的重建
+    （换了负责人时旧负责人的日历上不留）。tickets 在这些地方用 bg.spawn 调；没写过日程的单直接返回。"""
+    rows = await db.fetchall("SELECT * FROM meeting_items WHERE ticket_id=? AND calendar_event_id!=''", (tid,))
+    if not rows:
+        return
+    t = await tickets.get(tid)
+    try:
+        cal = await feishu.calendar_primary()
+    except channels.ChannelError as e:
+        log.warning("#%s 日程没跟着改：%s", tid, _cal_error(e))
+        return
+    keep = t and t["status"] in ("open", "resolved") and t.get("assignee_open_id") and t.get("due_at")
+    for r in rows:
+        # 先占住这一行：同一张单连着改两次，两个后台任务不会都去删、都去建
+        if not await db.update("UPDATE meeting_items SET calendar_event_id='' WHERE meeting_id=? AND idx=? "
+                               "AND calendar_event_id=?", (r["meeting_id"], r["idx"], r["calendar_event_id"])):
+            continue
+        try:
+            await feishu.calendar_delete_event(cal, r["calendar_event_id"])
+        except channels.ChannelError as e:
+            log.warning("#%s 删旧日程失败：%s", tid, _cal_error(e))
+        if not keep:
+            continue
+        m = await get(r["meeting_id"]) or {}
+        src = f"会议 {r['at']}" if r.get("at") else "会议"
+        desc = (f"「{m.get('title') or '会议'}」（{src}）定的待办，工单 #{tid}。\n{t.get('detail') or ''}\n"
+                f"完成后在群里回一声，{get_settings().bot_name} 会更新工单。")
+        try:
+            eid = await feishu.calendar_create_event(
+                cal, f"#{tid} {t['title']}", desc, t["due_at"] - 1800, t["due_at"],
+                idempotency_key=f"collie-ticket-{tid}-due-{t['due_at']}-at-{tu.now()}-calendar")
+            if eid:
+                await feishu.calendar_add_attendees(cal, eid, [t["assignee_open_id"]])
+                await db.execute("UPDATE meeting_items SET calendar_event_id=? WHERE meeting_id=? AND idx=?",
+                                 (eid, r["meeting_id"], r["idx"]))
+        except channels.ChannelError as e:
+            log.warning("#%s 重建日程失败：%s", tid, _cal_error(e))
 
 
 async def _schedule(m: dict, created: list[tuple[dict, str, str]]) -> str:

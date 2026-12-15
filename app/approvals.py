@@ -409,8 +409,9 @@ async def _finish(a: dict, ok: bool) -> None:
     from . import tickets
 
     now = tu.now()
-    if ok:
-        await db.execute("UPDATE approvals SET status='approved', decided_at=? WHERE id=?", (now, a["id"]))
+    if ok and not await db.update("UPDATE approvals SET status='approved', decided_at=? WHERE id=? AND status='pending'",
+                                  (now, a["id"])):
+        return  # 最后一级同意的同时被撤回了：以撤回为准，不改截止
     a = await get(a["id"])
     await refresh(a)
     t = await _ticket(a)
@@ -456,8 +457,11 @@ async def _apply_extension(a: dict, t: dict) -> str:
     due = int(p.get("due_at") or 0)
     if not due:
         return ""
-    if t["status"] != "open":
+    if t["status"] not in ("open", "resolved"):  # 待验收的单也改：退回以后按批下来的截止算
         return f"#{t['id']} 已经是「{cards.status_label(t)}」，不用再改截止。"
+    old_due = int(p.get("old_due") or 0)
+    if old_due and t.get("due_at") != old_due:  # 审批期间截止已经被别人直接改过：以后来的为准，不拿旧申请覆盖
+        return f"#{t['id']} 的截止在审批期间已经改成 {tu.fmt(t.get('due_at'))}，没按这次审批再改。"
     eid = await tickets.update(t["id"], {"due_at": due}, a.get("requester") or "bot",
                                reason=f"延期审批 {code(a['id'])} 通过", quote=p.get("quote") or "", gate=False)
     return f"#{t['id']} 截止已改到 {tu.fmt(due)}。" if eid else ""
@@ -499,7 +503,8 @@ async def gate_due(t: dict, new_due: int, actor: str, requester: str = "", reaso
     返回一句说明（已转审批）；不用审批返回空串，调用方照常改。
     从「原截止」和「现在」里取晚的那个算往后推了多久：已经超时的单延到明早不算大幅延期。"""
     hours = get_settings().approval_snooze_hours
-    if hours <= 0 or actor == "bitable" or t.get("status") != "open" or not t.get("due_at") or not new_due:
+    if hours <= 0 or actor == "bitable" or t.get("status") not in ("open", "resolved") or not t.get("due_at") \
+            or not new_due:  # 待验收的单也管：不然先点处理完、改截止、再退回，就绕过了审批
         return ""
     base = max(t["due_at"], tu.now())
     if new_due - base <= hours * 3600:
@@ -527,6 +532,14 @@ async def gate_due(t: dict, new_due: int, actor: str, requester: str = "", reaso
     if a["status"] == "approved":
         return ""  # 不会走到这里（上面已经判断过），保险起见照常改
     return f"截止往后推超过 {hours} 小时要审批，已发起 {code(a['id'])}，批准后才改截止（现在还是 {tu.fmt(t['due_at'])}）"
+
+
+async def drop_for_ticket(t: dict, why: str) -> None:
+    """工单结案或撤单：还在等的延期审批撤掉（没有截止可改了，免得审批人一直被提醒、早间私信一直列着）。
+    报废、采购这类关联的业务审批不动，单子结了它们照样要批。"""
+    for a in await db.fetchall("SELECT * FROM approvals WHERE ticket_id=? AND kind=? AND status='pending'",
+                               (t["id"], EXTEND)):
+        await cancel(a["id"], "bot", why)
 
 
 # ---------- 提醒、私信、看板、模型上下文用 ----------

@@ -10,7 +10,7 @@ import asyncio
 import logging
 import time
 
-from . import (agents, approvals, backup, cards, channels, datasources, db, delegations, digest, handover, patrol,
+from . import (agents, approvals, backup, bg, cards, channels, datasources, db, delegations, digest, handover, patrol,
                people, report, review, tickets, usage, warroom)
 from . import timeutil as tu
 from .config import get_settings
@@ -39,20 +39,18 @@ _tick_lock = asyncio.Lock()
 
 async def tick() -> None:
     async with _tick_lock:  # 定时轮询和演示模式的「快进」可能同时触发，排队跑，免得重复提醒
-        await backup.due()  # 放最前面：后面哪一步一直出错，也不耽误备份（它自己接住异常）
-        await delegations.due()  # 代理到点开始、到期结束，放在提醒前面：提醒按最新的代理找人
-        await reminders()
-        await approvals.remind_due()
-        await expire_drafts()
-        await handover.due()
-        await digest.personal_due()
-        await digest.managers_due()
-        await daily_reports()
-        await weekly_reports()
-        await review.due()
-        await datasources.run_watches()
-        await patrol.due()  # 岗位助手的巡检和每天小结，放在风险监控后面：当天监控查出的事能写进小结
-        await cleanup()
+        # 每一步单独接住异常：某个群的坏设置让一步一直出错，别的步骤（日报、私信、巡检、清理）照常跑
+        for step in (backup.due,  # 放最前面
+                     delegations.due,  # 代理到点开始、到期结束，放在提醒前面：提醒按最新的代理找人
+                     reminders, approvals.remind_due, expire_drafts, recover_archives, handover.due,
+                     digest.personal_due, daily_reports, weekly_reports,  # 日报、周报放在要逐个调模型的组织体检前面
+                     digest.managers_due, review.due, datasources.run_watches,
+                     patrol.due,  # 岗位助手的巡检和每天小结，放在风险监控后面：当天监控查出的事能写进小结
+                     cleanup):
+            try:
+                await step()
+            except Exception:
+                log.exception("定时轮询的 %s.%s 出错", step.__module__.rsplit(".", 1)[-1], step.__name__)
 
 
 async def _reply(t: dict, text: str, origin: bool = False) -> None:
@@ -82,10 +80,11 @@ async def reminders() -> None:
             await _remind_accept(r["id"])
         except Exception:
             log.exception("#%s 验收提醒出错", r["id"])
-    # 会议待办还没确认时只在汇总卡上，不补发单张卡片
+    # 会议待办还没确认时只在汇总卡上，不补发单张卡片；两分钟内刚建、刚确认的单可能正在发卡片，不补，免得发出两张
     rows = await db.fetchall("SELECT id FROM tickets WHERE status IN ('draft','open','resolved') AND card_message_id='' "
-                             "AND card_attempts<5 AND created_at>? "
-                             "AND NOT (status='draft' AND id IN (SELECT ticket_id FROM meeting_items))", (tu.now() - 86400,))
+                             "AND card_attempts<5 AND created_at>? AND updated_at<? "
+                             "AND NOT (status='draft' AND id IN (SELECT ticket_id FROM meeting_items))",
+                             (tu.now() - 86400, tu.now() - 120))
     for r in rows:
         t = await tickets.get(r["id"])
         if t and not t["card_message_id"]:
@@ -165,7 +164,8 @@ async def _remind_accept(tid: int) -> None:
     if signoff.pending(t):  # 要会签的单：提醒还没签的人
         await _reply(t, await signoff.remind_text(t))
         return
-    target = await delegations.mentions([t["reporter_open_id"]], t["chat_id"]) if t["reporter_open_id"] else "提出人"
+    ask = await tickets.acceptors(t)  # 提出人；没有提出人的单找验收人
+    target = await delegations.mentions(ask, t["chat_id"]) if ask else "提出人"
     await _reply(t, f"{target} #{tid}「{t['title']}」处理完 {tu.duration(tu.now() - (t['resolved_at'] or tu.now()))}了，"
                     f"还在等你验收。没问题就在单子上点「验收通过」，或者在群里说一声。")
 
@@ -241,6 +241,19 @@ async def cleanup() -> None:
     # 钉钉、企业微信的消息对应关系：卡片留着（工单卡片过很久还要更新），其余跟群消息一样到期删
     await db.execute("DELETE FROM channel_messages WHERE created_at<? AND kind!='card'", (cutoff,))
     await db.execute("DELETE FROM minutes_seen WHERE created_at<?", (cutoff,))
+
+
+async def recover_archives() -> None:
+    """结案后整理经验是后台任务（要调模型），进程中途重启就丢了：结案 5 分钟后还没有经验记录的（3 天内），补整理一次。
+    每张只补一次，再失败就算了（处理结果还在工单里）。"""
+    now = tu.now()
+    rows = await db.fetchall("SELECT id FROM tickets t WHERE status='closed' AND closed_at>? AND closed_at<? "
+                             "AND NOT EXISTS (SELECT 1 FROM experiences e WHERE e.ticket_id=t.id) ORDER BY id LIMIT 20",
+                             (now - 3 * 86400, now - 300))
+    for r in rows:
+        if await db.claim(f"archive_retry:{r['id']}"):
+            log.info("#%s 结案后没整理进经验库（可能中途重启过），补整理", r["id"])
+            bg.spawn(tickets._archive(r["id"]), f"archive_{r['id']}")
 
 
 EXPIRED_REASON = "没人确认，自动收起"

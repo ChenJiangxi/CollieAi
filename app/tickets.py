@@ -21,6 +21,9 @@ EDITABLE = ("title", "detail", "priority", "category", "equipment", "part", "pro
 ACTIVE = ("draft", "open", "resolved")
 CATEGORIES = ("质量", "设备", "物料", "安全", "工艺", "计划", "其他")  # 群聊识别和 @Collie 能改成的类别（「改进」只给根治单）
 SYSTEM_ACTORS = ("bot", "bitable")  # 不是人：不能当提出人、负责人，也没有名字
+RACE = "单子刚被别人改过，请看最新的卡片"  # 带状态条件的更新没改到：别人刚改了状态
+# 改了截止：处理中的单从头提醒；待验收的单 remind_state=4 表示验收提醒发过了，不能清
+REMIND_RESET = ", remind_state=CASE WHEN status='open' THEN 0 ELSE remind_state END"
 LABELS = {"assignee_open_id": "负责人", "due_at": "截止", "priority": "级别", "title": "标题", "detail": "描述",
           "equipment": "设备", "part": "件号", "process": "工序", "category": "类别"}
 
@@ -282,12 +285,13 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
     pulled = ""
     if status == "open" and (assignee or collabs):
         pulled = await _bring_team(t, actor)
+        cproxy = await _proxy_clause(t, collaborators_of(t), actor, "协办人")  # 请假的协办人：同时 @ 代理人
         if assignee:
             proxy = await _proxy_clause(t, [assignee], actor)
-            await _say(t, f"{channels.at(assignee)} #{tid}「{t['title']}」交给你了{proxy}{_collab_clause(t)}，"
+            await _say(t, f"{channels.at(assignee)} #{tid}「{t['title']}」交给你了{proxy}{_collab_clause(t)}{cproxy}，"
                           f"截止 {tu.fmt(due_at)}。" + (f"{pulled}。" if pulled else ""))
         else:
-            await _say(t, f"{at_collaborators(t)} #{tid}「{t['title']}」请你们一起协办，还没定负责人，"
+            await _say(t, f"{at_collaborators(t)} #{tid}「{t['title']}」请你们一起协办{cproxy}，还没定负责人，"
                           f"截止 {tu.fmt(due_at)}。" + (f"{pulled}。" if pulled else ""))
     bg.spawn(_add_similar(tid), f"similar_{tid}")  # 找以前类似的要调模型，不挡着发卡片
     bg.spawn(bitable.sync_ticket(t), f"sync_ticket_{tid}")
@@ -334,7 +338,8 @@ async def _add_similar(tid: int) -> None:
     if sug["text"] or sug["assignee"]:
         await db.execute("UPDATE tickets SET similar=?, similar_ids=?, suggested_assignee=? WHERE id=?",
                          (sug["text"], json.dumps(sug["ids"]), sug["assignee"], tid))
-        t = await get(tid)
+    t = await get(tid)  # 找参考要调模型，这期间可能确认了、换了负责人：后面按现在的单办
+    if sug["text"] or sug["assignee"]:
         if t and t["status"] in ("draft", "open"):
             await refresh(t)
     if t and t["status"] == "open" and t.get("category") != "改进":
@@ -363,8 +368,16 @@ async def update_card_for(event_id: int, undone_by: str = "") -> dict | None:
     if not t:
         return None
     d = json.loads(ev["detail"] or "{}")
+    held = ""
+    if undone_by:  # 撤销时截止改回转了延期审批：卡片上写明截止还没改回
+        for u in await db.fetchall("SELECT detail FROM ticket_events WHERE ticket_id=? AND kind='undo' AND detail LIKE ? "
+                                   "ORDER BY id DESC", (t["id"], '%"held"%')):
+            u = json.loads(u["detail"] or "{}")
+            if u.get("event") == event_id:
+                held = u.get("held") or ""
+                break
     return cards.update_card(t, d.get("before") or {}, d.get("after") or {}, d.get("quote") or d.get("reason") or "",
-                             await _update_footer(ev["actor"], t["chat_id"], t), event_id, undone_by,
+                             await _update_footer(ev["actor"], t["chat_id"], t), event_id, undone_by, held=held,
                              pulled=d.get("pulled") or "", pulled_ok=d.get("pulled_ok", True),
                              moved=_moved_text(d.get("agent")))
 
@@ -402,8 +415,10 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
         return None
     before = {k: t.get(k) for k in changes}
     sets = ", ".join(f"{k}=?" for k in changes)
-    extra = ", remind_state=0" if "due_at" in changes else ""
+    extra = REMIND_RESET if "due_at" in changes else ""
     detail = {"before": before, "after": changes, "reason": reason, "quote": quote}
+    if requester and requester != actor:  # 群聊识别时 actor 是 bot，记下说这话的人（会签按谁改的级别判断）
+        detail["by"] = requester
     old_owner = t.get("assignee_open_id") or ""
     raw = json.loads(t.get("collaborators") or "[]")
     if "assignee_open_id" in changes and old_owner in raw:
@@ -457,6 +472,9 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
     if changes.get("assignee_open_id"):
         from . import mentoring
         bg.spawn(mentoring.attach(await get(tid)), f"mentor_{tid}")
+    if "due_at" in changes or "assignee_open_id" in changes:  # 会议待办写进了日程：日程跟着改
+        from . import minutes
+        bg.spawn(minutes.calendar_follow(tid), f"calendar_{tid}")
     if t["status"] == "open" and ("priority" in changes or "category" in changes):  # 升成高优先级：可能要拉抢修群、会商
         bg.spawn(warroom.maybe_auto(tid), f"war_room_{tid}")
         from . import consult
@@ -541,9 +559,11 @@ async def confirm(tid: int, actor: str, announce: bool = True) -> tuple[bool, st
     if t["status"] != "draft":
         return False, f"这张单已经是「{cards.status_label(t)}」了"
     now = tu.now()
-    await db.execute("UPDATE tickets SET status='open', confirmed_at=?, updated_at=?, "
-                     "reporter_open_id=CASE WHEN reporter_open_id='' THEN ? ELSE reporter_open_id END WHERE id=?",
-                     (now, now, person(actor), tid))
+    # 带上状态条件：两个人同时点、群聊识别和按钮同时到，只有一个算数（下面的「交给你了」只说一遍）
+    if not await db.update("UPDATE tickets SET status='open', confirmed_at=?, updated_at=?, "
+                           "reporter_open_id=CASE WHEN reporter_open_id='' THEN ? ELSE reporter_open_id END "
+                           "WHERE id=? AND status='draft'", (now, now, person(actor), tid)):
+        return False, RACE
     await log_event(tid, actor, "confirm")
     t = await get(tid)
     if not t.get("card_message_id"):  # 会议待办没发过单张卡片，确认时发，回在会议汇总卡下面
@@ -559,14 +579,15 @@ async def confirm(tid: int, actor: str, announce: bool = True) -> tuple[bool, st
         hint = await _estimate_hint(t, t["due_at"] - tu.now())
     pulled = await _bring_team(t, actor)  # 待确认时定的负责人、协办人可能不在群里
     proxy = await _proxy_clause(t, [t.get("assignee_open_id") or ""], actor)  # 负责人请假：同时 @ 代理人
-    if not announce and proxy:
-        pulled = "；".join(x for x in (pulled, proxy.strip("（）")) if x)
+    cproxy = await _proxy_clause(t, collaborators_of(t), actor, "协办人")  # 请假的协办人也一样
+    if not announce and (proxy or cproxy):
+        pulled = "；".join(x for x in (pulled, proxy.strip("（）"), cproxy.strip("（）")) if x)
     if t.get("assignee_open_id"):
         if announce:
-            await _say(t, f"{channels.at(t['assignee_open_id'])} #{tid}「{t['title']}」交给你了{proxy}{_collab_clause(t)}，"
-                          f"截止 {tu.fmt(t.get('due_at'))}。{hint}" + (f"{pulled}。" if pulled else ""))
+            await _say(t, f"{channels.at(t['assignee_open_id'])} #{tid}「{t['title']}」交给你了{proxy}{_collab_clause(t)}"
+                          f"{cproxy}，截止 {tu.fmt(t.get('due_at'))}。{hint}" + (f"{pulled}。" if pulled else ""))
     elif announce:
-        collab = f"{at_collaborators(t)} 已在协办；" if collaborators_of(t) else ""
+        collab = f"{at_collaborators(t)} 已在协办{cproxy}；" if collaborators_of(t) else ""
         await _say(t, f"#{tid} 已建单，{collab}还没定负责人。谁接手在群里说一声，我来改。" + (f"{pulled}。" if pulled else ""))
     bg.spawn(warroom.maybe_auto(tid), f"war_room_{tid}")  # 停线、高优先级设备单：按群设置拉抢修群
     from . import consult
@@ -578,13 +599,18 @@ async def drop(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:
     t = await get(tid)
     if not t or t["status"] not in ("draft", "open"):
         return False, "这张单不能撤了"
+    if actor == "bot" and t["status"] != "draft":  # 系统只收起没人确认的草稿；已经确认的单（可能刚被人点了确认）不动
+        return False, "已经确认的单不自动撤"
     # 多维表只给管理员开权限，能在表里改的人按管理员算
     if t["status"] == "open" and actor not in SYSTEM_ACTORS \
             and not identity.among(actor, (t["reporter_open_id"], t["assignee_open_id"])) \
             and not await people.is_manager(t["chat_id"], actor):
         return False, "已建的单只有提出人、负责人或群负责人能撤"
-    await db.execute("UPDATE tickets SET status='dropped', updated_at=? WHERE id=?", (tu.now(), tid))
+    if not await db.update("UPDATE tickets SET status='dropped', updated_at=? WHERE id=? AND status=?",
+                           (tu.now(), tid, t["status"])):
+        return False, RACE
     await log_event(tid, actor, "drop", {"reason": reason})
+    await _after_end(await get(tid), "工单已撤单")
     if actor == "bot" and reason:
         footer = reason  # 比如「没人确认，自动收起」
     else:
@@ -615,26 +641,38 @@ async def resolve(tid: int, actor: str, result: str = "", cause: str = "", close
     if t["status"] not in ("draft", "open"):
         return False, f"这张单已经是「{cards.status_label(t)}」了"
     now = tu.now()
-    await db.execute("UPDATE tickets SET status='resolved', resolved_at=?, remind_state=0, "
+    n = await db.update("UPDATE tickets SET status='resolved', resolved_at=?, remind_state=0, "
                      "confirmed_at=COALESCE(confirmed_at, ?), "
                      "result=CASE WHEN ?!='' THEN ? ELSE result END, cause=CASE WHEN ?!='' THEN ? ELSE cause END, "
                      "assignee_open_id=CASE WHEN assignee_open_id='' AND ?!='' THEN ? ELSE assignee_open_id END, "
-                     "updated_at=? WHERE id=?",
-                     (now, now, result, result, cause, cause, person(actor), person(actor), now, tid))
+                     "updated_at=? WHERE id=? AND status=?",
+                     (now, now, result, result, cause, cause, person(actor), person(actor), now, tid, t["status"]))
+    if not n:  # 同时有人点了处理完（或撤了单）：会签、请验收只发一次
+        return False, RACE
     await log_event(tid, actor, "resolve", {"result": result, "cause": cause})
     t = await get(tid)
     if await signoff.start(t, actor):  # 要会签：通知签字的人，不请提出人验收
         if close:  # 多维表里直接改成已结案：会签绕不过去，同步备注里写明
             return False, f"这张单要会签（{'、'.join(signoff.pending(await get(tid)))}），已改成待会签，签完才结案"
         return True, "已标记处理完，等会签"
-    reporter = t.get("reporter_open_id") or ""
-    if not reporter or identity.same(reporter, actor) or close:
+    reporter = person(t.get("reporter_open_id") or "")
+    ask = await acceptors(t)
+    if close or not ask or identity.same(reporter, actor) or (not reporter and await _can_accept(t, actor)):
         return await _close(t, actor)
     await refresh(t)
     ask_result = "" if t.get("result") else "\n处理人顺手在这条下面说一句怎么处理的、原因是什么，我记进经验库。"
-    await _say(t, f"{await delegations.mentions([reporter], t['chat_id'])} #{tid}「{t['title']}」说已处理完" +
+    await _say(t, f"{await delegations.mentions(ask, t['chat_id'])} #{tid}「{t['title']}」说已处理完" +
                (f"：{t['result'].rstrip('。.；; ')}" if t.get("result") else "") + "。请在单子上点「验收通过」或「退回重做」。" + ask_result)
     return True, "已标记处理完，等验收"
+
+
+async def acceptors(t: dict) -> list[str]:
+    """等谁验收：提出人；没有提出人的单（设备告警派的）找本群的验收人（本群没设用全厂的），都没有返回空（处理完直接结案）。
+    请验收、验收提醒、早间私信、看板协作页都按它找人。"""
+    reporter = t.get("reporter_open_id") or ""
+    if reporter and reporter not in SYSTEM_ACTORS:
+        return [reporter]
+    return await roles.holders(t["chat_id"], "验收人")
 
 
 async def _can_accept(t: dict, actor: str) -> bool:
@@ -664,14 +702,27 @@ async def accept(tid: int, actor: str, comment: str = "") -> tuple[bool, str]:
 
 async def _close(t: dict, actor: str) -> tuple[bool, str]:
     now = tu.now()
-    await db.execute("UPDATE tickets SET status='closed', closed_at=?, resolved_at=COALESCE(resolved_at, ?), "
-                     "updated_at=? WHERE id=?", (now, now, now, t["id"]))
+    # 结案都从待验收走过来（处理完直接结案的也先标了待验收）：带状态条件，连点、两个人同时验收只结一次、只整理一条经验
+    if not await db.update("UPDATE tickets SET status='closed', closed_at=?, resolved_at=COALESCE(resolved_at, ?), "
+                           "updated_at=? WHERE id=? AND status='resolved'", (now, now, now, t["id"])):
+        return False, RACE
     await log_event(t["id"], actor, "close")
     t = await get(t["id"])
+    await _after_end(t, "工单已结案")
     await refresh(t, "正在把处理过程整理进经验库……")
     bg.spawn(links.announce_closed(t), f"links_closed_{t['id']}")
     bg.spawn(_archive(t["id"]), f"archive_{t['id']}")  # 整理经验要调模型，不挡着按钮回应
     return True, "已结案"
+
+
+async def _after_end(t: dict, why: str) -> None:
+    """结案、撤单以后：等着的延期审批撤掉，会议待办写进的日程删掉。"""
+    from . import approvals, minutes
+    try:
+        await approvals.drop_for_ticket(t, why)
+    except Exception:
+        log.exception("#%s 撤延期审批出错", t["id"])
+    bg.spawn(minutes.calendar_follow(t["id"]), f"calendar_{t['id']}")
 
 
 async def _archive(tid: int) -> None:
@@ -707,8 +758,9 @@ async def reject(tid: int, actor: str, reason: str = "") -> tuple[bool, str]:
         return await signoff.refuse(tid, actor, reason)
     if not await _can_accept(t, actor):
         return False, "只有提出人、本群验收人或群负责人能退回"
-    await db.execute("UPDATE tickets SET status='open', resolved_at=NULL, remind_state=0, signoff='', updated_at=? "
-                     "WHERE id=?", (tu.now(), tid))
+    if not await db.update("UPDATE tickets SET status='open', resolved_at=NULL, remind_state=0, signoff='', updated_at=? "
+                           "WHERE id=? AND status='resolved' AND signoff=?", (tu.now(), tid, t.get("signoff") or "")):
+        return False, RACE
     await log_event(tid, actor, "reject", {"reason": reason})
     name = await actor_name(actor, t["chat_id"])
     await add_note(tid, f"{name} 退回" + (f"：{reason}" if reason else ""), actor)
@@ -747,17 +799,29 @@ async def undo(event_id: int, actor: str) -> tuple[bool, str]:
     back = [x for x in d.get("collab_removed") or [] if x not in json.loads(t.get("collaborators") or "[]")]
     if back:  # 改派时从协办名单里拿掉的原负责人放回去
         before["collaborators"] = json.dumps(json.loads(t.get("collaborators") or "[]") + back)
+    held = ""
+    if before.get("due_at") and before["due_at"] != t.get("due_at"):
+        # 撤销「把截止提前」等于往后推：推得多照样要延期审批（转了审批这次撤销就不改截止，批了再改）
+        from . import approvals
+        held = await approvals.gate_due(t, before["due_at"], actor)
+        if held:
+            before.pop("due_at")
     moved = d.get("agent") or []
     if len(moved) == 2 and (t.get("agent") or "") == moved[1]:  # 这次改类别换了助手：归属一起改回（之后又点名换过的不动）
         before["agent"] = moved[0]
+    if held and not before:  # 只改了截止、转了审批：这次改动先不算撤销（卡片上的撤销还能点，审批没批不会改）
+        return True, held
     if before:
         sets = ", ".join(f"{k}=?" for k in before)
-        extra = ", remind_state=0" if "due_at" in before else ""
+        extra = REMIND_RESET if "due_at" in before else ""
         await db.execute(f"UPDATE tickets SET {sets}{extra}, updated_at=? WHERE id=?",
                          [*before.values(), tu.now(), t["id"]])
     await db.execute("UPDATE ticket_events SET undone=1 WHERE id=?", (event_id,))
-    await log_event(t["id"], actor, "undo", {"event": event_id})
+    await log_event(t["id"], actor, "undo", {"event": event_id, **({"held": held} if held else {})})
+    if "due_at" in before or "assignee_open_id" in before:
+        from . import minutes
+        bg.spawn(minutes.calendar_follow(t["id"]), f"calendar_{t['id']}")
     if "agent" in before:
         await log_event(t["id"], actor, "agent", {"from": moved[1], "to": moved[0], "why": "undo", "event": event_id})
     await refresh(await get(t["id"]))
-    return True, "已撤销"
+    return True, "已撤销" + (f"；{held}" if held else "")

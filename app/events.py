@@ -153,19 +153,29 @@ async def on_message(ev: dict) -> None:
     exists = await db.fetchone("SELECT id FROM messages WHERE message_id=?", (message_id,))
     if exists:  # 飞书可能重推
         return
+    direct = mentions_bot or chat_type == "p2p"
+    # 要看图的群消息先标 2（准备中）：看图要几秒，这期间别的消息触发的识别不会把它当成「[图片]」处理掉
+    looking = not direct and bool(image_keys(msg.get("message_type") or "", msg.get("content") or "")) \
+        and llm.vision_enabled()
     rid = await db.insert_ignore(
         "INSERT OR IGNORE INTO messages(message_id, chat_id, chat_type, sender_open_id, sender_type, msg_type, text,"
         " parent_id, root_id, mentions_bot, processed, platform, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (message_id, chat_id, chat_type, sender_open_id, sender_type, msg.get("message_type") or "", text,
          msg.get("parent_id") or "", msg.get("root_id") or "", 1 if mentions_bot else 0,
-         1 if (mentions_bot or chat_type == "p2p") else 0, channels.platform_of(chat_id), created))
+         1 if direct else 2 if looking else 0, channels.platform_of(chat_id), created))
     if not rid:
         return
 
-    described = await describe_images(message_id, msg.get("message_type") or "", msg.get("content") or "", text)
+    try:
+        described = await describe_images(message_id, msg.get("message_type") or "", msg.get("content") or "", text)
+    except Exception:  # 图片下载不了、看图模型出错：按「[图片]」照常处理，@ 了 Collie 的照样回答
+        log.exception("看图失败：%s", message_id)
+        described = text
     if described != text:
         text = described
         await db.execute("UPDATE messages SET text=? WHERE id=?", (text, rid))
+    if looking:
+        await db.execute("UPDATE messages SET processed=0 WHERE id=? AND processed=2", (rid,))
 
     others: dict[str, str] = {}
     for m in mentions:
@@ -336,6 +346,8 @@ async def on_card_action(value: dict, operator: str, chat_id: str = "") -> tuple
     elif action == "undo":
         eid = int(value.get("e") or 0)
         ok, msg = await tickets.undo(eid, operator)
+        if ok and not (await db.fetchone("SELECT undone FROM ticket_events WHERE id=?", (eid,)) or {}).get("undone"):
+            return msg, "success", None  # 撤销截止转了延期审批，这次改动还在，卡片不变
         if ok:
             t = await tickets.get(tid) or {}
             card = await tickets.update_card_for(eid, await tickets.actor_name(operator, t.get("chat_id", "")))

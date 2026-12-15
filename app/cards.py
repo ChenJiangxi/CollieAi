@@ -204,11 +204,12 @@ OTHER_LABELS = {"title": "标题", "detail": "描述", "equipment": "设备", "p
 
 
 def update_card(t: dict, before: dict, after: dict, quote: str, footer: str, event_id: int | None,
-                undone_by: str = "", pulled: str = "", pulled_ok: bool = True, moved: str = "") -> dict:
+                undone_by: str = "", pulled: str = "", pulled_ok: bool = True, moved: str = "", held: str = "") -> dict:
     """工单更新：改了负责人、截止、级别以后发的分栏卡片，带撤销按钮。
     before / after 是这次改动前后的字段；quote 是更新依据（群里的原话）；undone_by 非空表示已撤销；
     pulled 是新负责人进群的情况（「李明 原来不在群里，已同步拉入本群」），pulled_ok=False 时（没拉进来）标红；
-    moved 是改类别后跟进的岗位助手换了（「设备助手 → 物料助手」）。"""
+    moved 是改类别后跟进的岗位助手换了（「设备助手 → 物料助手」）；
+    held 是撤销时截止改回转了延期审批的说明（截止还没改回）。"""
     kinds = [CHANGE_KINDS[k] for k in CHANGE_KINDS if k in after]
     kinds += [f"{OTHER_LABELS[k]}更新" for k in OTHER_LABELS if k in after]
     if "assignee_open_id" in after:
@@ -244,7 +245,7 @@ def update_card(t: dict, before: dict, after: dict, quote: str, footer: str, eve
         els.append(_md(f"**更新依据**\n<font color='grey'>「{quote[:200]}」</font>"))
     els.append({"tag": "hr"})
     if undone_by:
-        els.append(_note(f"{undone_by} 撤销了这次改动，工单已恢复原样"))
+        els.append(_note(f"{undone_by} 撤销了这次改动，" + (f"其他已恢复原样；{held}" if held else "工单已恢复原样")))
     elif event_id:
         els.append({"tag": "action", "actions": [_button("撤销", {"a": "undo", "t": t["id"], "e": event_id})]})
     els.append(_note(footer))

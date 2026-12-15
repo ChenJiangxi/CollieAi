@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS experiences (
   created_at INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS experiences_ticket ON experiences(ticket_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS experiences_fts USING fts5(
   body, tokenize='trigram'
 );

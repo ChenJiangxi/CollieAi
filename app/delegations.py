@@ -241,7 +241,11 @@ async def create(open_id: str, delegate: str, start_at: int, end_at: int, chat_i
     old = await db.fetchall(f"SELECT * FROM delegations WHERE open_id IN ({','.join('?' * len(ids))}) AND chat_id=? "
                             "AND cancelled_at=0 AND end_at>? AND start_at<?", (*ids, chat_id, start_at, end_at))
     for o in old:
-        await db.execute("UPDATE delegations SET cancelled_at=?, cancelled_by=?, ended=1 WHERE id=?", (now, by or "bot", o["id"]))
+        if identity.same(o["delegate"], delegate):  # 还是同一个代理人（只是改了时间）：悄悄换成新的，不发「代理结束」
+            await db.execute("UPDATE delegations SET cancelled_at=?, cancelled_by=?, ended=1 WHERE id=?",
+                             (now, by or "bot", o["id"]))
+        else:  # 换了代理人：照取消处理，已经开始的走结束交接（卡片去掉代理标记、私信本人和原代理人）
+            await cancel(o, by)
     did = await db.execute(
         "INSERT INTO delegations(open_id, delegate, chat_id, start_at, end_at, reason, created_by, created_in, created_at)"
         " VALUES(?,?,?,?,?,?,?,?,?)",

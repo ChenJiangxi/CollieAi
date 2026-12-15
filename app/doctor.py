@@ -86,6 +86,9 @@ CALENDAR_PROBES = [
     ("建日程", "会议待办写日程", "POST", f"/open-apis/calendar/v4/calendars/{_FAKE_CAL}/events", None),
     ("加日程参与人", "会议待办写日程", "POST",
      f"/open-apis/calendar/v4/calendars/{_FAKE_CAL}/events/colliedoctor_0/attendees", {"user_id_type": "open_id"}),
+    # 工单改截止、换负责人、结案时删旧日程（假编号，删不到真日程）
+    ("删日程", "会议待办写日程", "DELETE", f"/open-apis/calendar/v4/calendars/{_FAKE_CAL}/events/colliedoctor_0",
+     {"need_notification": "false"}),
 ]
 
 

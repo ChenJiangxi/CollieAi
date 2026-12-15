@@ -37,8 +37,11 @@ async def build(chat_id: str) -> tuple[str, bool]:
         out.append("\n**待验收**")
         for t in resolved[:10]:
             left = cards.signoff_pending(t)
+            if not left:
+                from .tickets import acceptors  # 没有提出人的单等的是验收人
+                ask = await acceptors(t)
             out.append(f"· #{t['id']} {t['title']}｜" + (f"会签还差 {'、'.join(left)}" if left else
-                                                         f"等 {await who(t['reporter_open_id'])} 验收"))
+                                                         f"等 {'、'.join([await who(x) for x in ask]) or '未定'} 验收"))
     if drafts:
         out.append("\n**待确认**（没人点确认就不会跟进）")
         for t in drafts[:10]:

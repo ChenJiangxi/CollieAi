@@ -68,13 +68,16 @@ async def personal_due() -> None:
         if signoff.pending(t):  # 要会签的单：等没签字的人，不等提出人
             for oid, rs in (await signoff.waiting_on(t)).items():
                 people_items[oid]["sign"].append((t, rs))
-        elif t["reporter_open_id"]:  # 提出人请假：算到代理人头上
-            for oid in await delegations.route([t["reporter_open_id"]], t["chat_id"]):
+        elif ask := await tickets.acceptors(t):  # 提出人（没有提出人的单是验收人）请假：算到代理人头上
+            for oid in await delegations.route(ask, t["chat_id"]):
                 people_items[oid]["accept"].append(t)
     for oid, pairs in (await approvals.waiting_on()).items():  # 轮到他那一级的审批
         people_items[oid]["approve"].extend(pairs)
     for ids in list(identity.group(people_items).values())[:300]:
-        await _send_personal(ids, _combine([people_items[x] for x in ids]))
+        try:  # 一个人出错（名字、卡片）不耽误后面的人
+            await _send_personal(ids, _combine([people_items[x] for x in ids]))
+        except Exception:
+            log.exception("给 %s 发早间待办失败", ids)
 
 
 def _row(x) -> dict:

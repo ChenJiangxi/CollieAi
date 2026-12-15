@@ -183,8 +183,8 @@ async def _load(ids: list[str], names: dict, chat_names: dict, now: int) -> list
             for oid, rs in (await signoff.waiting_on(t)).items():
                 load[oid]["sign"].append({**ref, "note": f"{'、'.join(rs)}签字，{waited}",
                                           "late": now - (t["resolved_at"] or now) >= SLOW})
-        elif t["reporter_open_id"] and t["reporter_open_id"] not in SYSTEM:
-            for oid in await delegations.route([t["reporter_open_id"]], t["chat_id"]):
+        elif ask := await tickets.acceptors(t):  # 提出人；没有提出人的单是验收人
+            for oid in await delegations.route(ask, t["chat_id"]):
                 load[oid]["accept"].append({**ref, "note": f"等验收，{waited}",
                                             "late": now - (t["resolved_at"] or now) >= SLOW})
     for oid, items in (await approvals.waiting_on()).items():

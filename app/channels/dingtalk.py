@@ -656,8 +656,10 @@ class DingTalkChannel(Channel):
                              mentions_bot=not p2p, create_time=int(d.get("createAt") or 0) // 1000, images=images)
         await events.on_message(ev)
 
-    async def on_card_callback(self, d: dict) -> None:
-        """卡片上的按钮被点了（Stream 回调 /v1.0/card/instances/callback）。"""
+    async def on_card_callback(self, d: dict, stream_id: str = "") -> None:
+        """卡片上的按钮被点了（Stream 回调 /v1.0/card/instances/callback）。stream_id 是 Stream 消息头的 messageId，
+        没收到确认会按同一个编号重推。"""
+        from .. import db
         content = d.get("content") or {}
         if isinstance(content, str):
             try:
@@ -671,6 +673,12 @@ class DingTalkChannel(Channel):
         if not m or not row or not d.get("userId"):
             log.info("钉钉卡片回调没认出是哪张卡片的哪个按钮：outTrackId=%s content=%s", d.get("outTrackId"),
                      json.dumps(content, ensure_ascii=False)[:300])
+            return
+        # 同一次点击重推：按 Stream 消息编号去重（和企业微信一样记在 channel_messages，到期跟群消息一起清）
+        if stream_id and not await db.insert_ignore(
+                "INSERT OR IGNORE INTO channel_messages(message_id, platform, chat_id, chat_type, user_id, kind, created_at)"
+                " VALUES(?,?,?,?,?,?,?)", (self.wrap(f"cb_{stream_id}"), self.platform, row["chat_id"], row["chat_type"],
+                                           self.wrap(d["userId"]), "event", int(time.time()))):
             return
         await self.click(row, int(m.group(1)), self.wrap(d["userId"]))
 
@@ -771,7 +779,7 @@ class DingTalkChannel(Channel):
 
         class CardHandler(ds.CallbackHandler):
             async def process(self, message):
-                submit(ch.on_card_callback(message.data or {}))
+                submit(ch.on_card_callback(message.data or {}, getattr(message.headers, "message_id", "") or ""))
                 return ds.AckMessage.STATUS_OK, {}  # 卡片由 patch_card 用接口更新，回调里不带新卡片
 
         cli = Client(ds.Credential(s.dingtalk_client_id, s.dingtalk_client_secret), logger=log)

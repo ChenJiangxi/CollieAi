@@ -49,6 +49,16 @@ async def _run_after(chat_id: str, delay: float, st: dict) -> None:
             log.error("群 %s 识别工单时模型出错：%s", chat_id, e)
 
 
+async def resume() -> None:
+    """启动时调：识别的等待计时只在内存里，重启前没来得及识别的群消息（一天内），给这些群各排一次；
+    看图做到一半就停了的（processed=2）按原文识别。"""
+    since = tu.now() - 86400
+    await db.execute("UPDATE messages SET processed=0 WHERE processed=2 AND created_at>?", (since,))
+    for r in await db.fetchall("SELECT DISTINCT chat_id FROM messages WHERE processed=0 AND mentions_bot=0 "
+                               "AND chat_type!='p2p' AND created_at>?", (since,)):
+        schedule(r["chat_id"])
+
+
 async def _retry_later(chat_id: str, delay: int = 60) -> None:
     await asyncio.sleep(delay)
     schedule(chat_id)
@@ -394,6 +404,11 @@ async def _apply(cx: dict, a: dict) -> None:
         if not title:
             return
         fresh = not refs or any(m["id"] in cx["new_ids"] for m in refs)
+        # 调模型的几十秒里可能有人 @Collie 建了单、告警派了单：按现在本群在办的单查重（同步过来的单照旧）
+        now_active = {x["id"]: x for x in await tickets.active_in_chat(chat_id)}
+        for k in [k for k, x in active.items() if x["chat_id"] == chat_id and k not in now_active]:
+            active.pop(k)  # 这期间结束了的
+        active.update(now_active)
         dup = next((t for t in active.values() if _same_title(t["title"], title)), None)
         if dup:  # 防重复：同群同一件事还没结束（标题只差空格、符号也算）
             if fresh:  # 模型把补充的话当成了新单：它带的负责人、截止、高优先级补进那张单（那张单已有的不改）
@@ -421,7 +436,10 @@ async def _apply(cx: dict, a: dict) -> None:
     tid = _tid(a)
     if tid is None or tid not in active:
         return
-    t = active[tid]
+    t = await tickets.get(tid)  # 调模型前读的状态可能已经变了（比如刚被人点了确认建单）：按现在的状态办
+    if not t:
+        return
+    active[tid] = t
     # 只依据旧消息的改动不执行：这些消息上一轮已经处理过，有人撤销了那次改动、退回了单子以后，
     # 模型看到旧消息常会把同样的改动再做一遍（撤销了改派又被改回去）
     stale = bool(refs) and not any(m["id"] in cx["new_ids"] for m in refs)
@@ -458,8 +476,8 @@ async def _apply(cx: dict, a: dict) -> None:
         actor = _actor(a, refs, cx) or "bot"  # 提出人自己说的直接结案，所以只认真说了话的人
         await tickets.resolve(tid, actor, str(a.get("result") or ""), str(a.get("cause") or ""))
         active[tid] = await tickets.get(tid) or t  # 同一批里紧跟着的 accept 要看到「待验收」
-    elif kind == "drop" and t["status"] == "draft":
-        await tickets.drop(tid, "bot", str(a.get("reason") or ""))
+    elif kind == "drop" and t["status"] == "draft":  # 记在说「不用建」的人头上：bot 是没人确认、过期收起
+        await tickets.drop(tid, _actor(a, refs, cx) or "bot", str(a.get("reason") or ""))
     elif kind in ("accept", "reject") and t["status"] == "resolved":
         actor = _actor(a, refs, cx)
         if not actor:

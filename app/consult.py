@@ -24,8 +24,8 @@ import json
 import logging
 import re
 
-from . import (agents, bg, cards, channels, db, decisions, delegations, entities, knowledge, learning, llm, people,
-               prompts, usage, warroom)
+from . import (agents, bg, cards, channels, db, decisions, delegations, entities, identity, knowledge, learning, llm,
+               people, prompts, usage, warroom)
 from . import timeutil as tu
 from .config import get_settings
 from .expertise import norm
@@ -243,7 +243,7 @@ async def can_decide(t: dict, actor: str) -> bool:
     """负责人、群负责人（群主、主管、厂长、全局管理员），以及他们请假时的代理人。还没定负责人时提出人也能定。"""
     owners = [t.get("assignee_open_id") or t.get("reporter_open_id") or ""]
     for who in [actor, *await delegations.principals(actor, t["chat_id"])]:
-        if who in owners or await people.is_manager(t["chat_id"], who):
+        if identity.among(who, owners) or await people.is_manager(t["chat_id"], who):  # 按人比：别的平台的账号也算
             return True
     return False
 

@@ -41,6 +41,8 @@ def _matches(topic: str, t: dict) -> bool:
 
 async def attach(t: dict) -> bool:
     """工单有了负责人：如果负责人在带人学这类问题，把学的人加进跟学名单并通知。返回有没有拉上新的人。"""
+    from . import tickets
+    t = await tickets.get(t["id"]) or t  # 调用方手里的可能是调模型以前读的：按现在的负责人和跟学名单办
     if not t.get("assignee_open_id") or t["status"] not in ("draft", "open"):
         return False
     rows = await db.fetchall("SELECT * FROM mentorships WHERE active=1 AND mentor=? AND chat_id=?",
@@ -51,7 +53,6 @@ async def attach(t: dict) -> bool:
         return False
     followers += added
     await db.execute("UPDATE tickets SET followers=? WHERE id=?", (json.dumps(followers), t["id"]))
-    from . import tickets
     t = await tickets.get(t["id"])
     await tickets.refresh(t)
     mentor = await people.name_of(t["assignee_open_id"], t["chat_id"])

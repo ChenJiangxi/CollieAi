@@ -795,9 +795,10 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             changes["consult"] = args["consult"]
         if "shifts" in args:
             shifts = [str(x).strip() for x in (args["shifts"] or [])]
-            if any(not re.fullmatch(r"\d{1,2}:\d{2}", x) for x in shifts):
-                return {"error": "交班时间要 HH:MM"}
-            changes["shifts"] = shifts
+            ok = [re.fullmatch(r"(\d{1,2}):(\d{2})", x) for x in shifts]
+            if any(not m or int(m[1]) > 23 or int(m[2]) > 59 for m in ok):  # 「24:00」要写成 00:00，和看板一样
+                return {"error": "交班时间要 HH:MM（00:00–23:59，半夜十二点写 00:00）"}
+            changes["shifts"] = [f"{int(m[1]):02d}:{m[2]}" for m in ok]
         if "meetings" in args:
             kws = minutes.clean_keywords(args["meetings"] or [])
             if kws is None:
@@ -836,6 +837,8 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
             t = await tickets.get(tid)
             if not t or not await ctx.sees_ticket(t):
                 return {"error": "没有这张单，或者它不在你所在的群里"}
+            if t["status"] not in tickets.ACTIVE:
+                return {"error": f"#{tid} 已经是「{status_label(t)}」，不能再挂审批；要批的事不关联工单单独申请"}
         a, msg = await approvals.request(ctx.chat_id, kind, str(args.get("title") or ""), ctx.asker,
                                          detail=str(args.get("detail") or ""), ticket_id=tid, source="ask",
                                          message_id=ctx.message_id, post_chat=ctx.chat_id)
@@ -1059,6 +1062,21 @@ async def _quick_bind(ctx: Ctx, text: str) -> str | None:
     return await _send_bind_code(ctx) or "私信发不出去。直接私聊我说「绑定账号」，我把绑定码回在私聊里。"
 
 
+def _done_line(name: str, out) -> str:
+    """问答里已经办成的一件事。模型随后出错时把这些告诉提问人，免得他以为没办、再说一遍办重了。查询类工具返回空。"""
+    if not isinstance(out, dict) or out.get("error") or not out.get("ok"):
+        return ""
+    if name == "create_ticket" and out.get("id"):
+        return f"建了 #{out['id']}"
+    if name == "transfer_ticket" and out.get("工单"):
+        return f"#{out['工单']} 换了负责人"
+    if name == "update_ticket":
+        return "改了工单" if out.get("改动") else ""
+    if out.get("说明"):
+        return str(out["说明"]).split("；")[0].split("。")[0][:60]
+    return ""
+
+
 def _clean(text: str) -> str:
     text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
     text = re.sub(r"^#{1,6}(?!\d)\s*", "", text, flags=re.M)  # 去掉标题符号，但行首的工单号「#18」要留着
@@ -1161,6 +1179,7 @@ async def handle(message: dict, mentions: dict[str, str], named: str = "") -> No
     tools = [x for x in TOOLS if x["function"]["name"] in allowed] if allowed else TOOLS
 
     answer = ""
+    done: list[str] = []  # 已经办成的事（模型中途出错时告诉提问人）
     try:
         for _ in range(MAX_STEPS):
             res = await llm.chat(msgs, tools=tools, purpose="ask")
@@ -1183,13 +1202,17 @@ async def handle(message: dict, mentions: dict[str, str], named: str = "") -> No
                 # 模型调了什么、工具回了错没有：问答没办成时（「步骤有点多」）靠这行查
                 log.info("问答 %s 调 %s %s%s", ctx.chat_id, fn.get("name"), json.dumps(args, ensure_ascii=False)[:160],
                          f" -> {out['error']}" if isinstance(out, dict) and out.get("error") else "")
+                if line := _done_line(fn.get("name", ""), out):
+                    done.append(line)
                 msgs.append({"role": "tool", "tool_call_id": c.get("id", ""),
                              "content": json.dumps(out, ensure_ascii=False)[:6000]})
         else:
-            answer = "这件事步骤有点多，我没处理完。可以拆开一件一件跟我说。"
+            answer = "这件事步骤有点多，我没处理完。" + (f"已经办了：{'；'.join(dict.fromkeys(done))}。" if done else "") + \
+                "可以拆开一件一件跟我说。"
     except llm.LLMError as e:
         log.error("回答出错：%s", e)
-        answer = "模型服务暂时连不上，稍后再试。"
+        answer = (f"已经办了：{'；'.join(dict.fromkeys(done))}。后面模型服务连不上，回复没写完，"
+                  "请看群里的卡片确认，不用再说一遍。") if done else "模型服务暂时连不上，稍后再试。"
     answer = _clean(answer) or "好的。"
     if chat and chat.get("external"):  # 外部群里的回复一律脱敏
         from . import privacy
