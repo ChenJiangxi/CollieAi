@@ -4,7 +4,7 @@
 import logging
 from collections import defaultdict
 
-from . import cards, db, decisions, feishu, people, roles
+from . import cards, channels, db, decisions, people, roles
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +42,6 @@ async def welcome(chat_id: str, users: list[dict]) -> None:
     await people.ensure_chat(chat_id, force=True)
     names = "、".join(u.get("name") or "新同事" for u in users[:5])
     try:
-        await feishu.send_card(chat_id, await card_for(chat_id, names))
-    except feishu.FeishuError as e:
+        await channels.send_card(chat_id, await card_for(chat_id, names))
+    except channels.ChannelError as e:
         log.warning("发入门卡片失败：%s", e)

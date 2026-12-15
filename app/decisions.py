@@ -6,7 +6,7 @@
 import json
 import logging
 
-from . import agents, cards, db, entities, feishu, knowledge, people
+from . import agents, cards, channels, db, entities, knowledge, people
 from . import timeutil as tu
 from .expertise import same
 
@@ -82,9 +82,9 @@ async def record(chat_id: str, content: str, decided_by: str = "", equipment: st
             old = None
     card = cards.decision_card(d, old)
     try:
-        mid = await (feishu.reply_card(reply_to, card) if reply_to else feishu.send_card(chat_id, card))
+        mid = await (channels.reply_card(reply_to, card) if reply_to else channels.send_card(chat_id, card))
         await db.execute("UPDATE decisions SET card_message_id=? WHERE id=?", (mid, did))
-    except feishu.FeishuError as e:
+    except channels.ChannelError as e:
         log.warning("发规矩卡片失败：%s", e)
     return await get(did)
 
@@ -111,8 +111,8 @@ async def duplicate_of(chat_id: str, content: str) -> dict | None:
 async def _patch(d: dict) -> None:
     if d and d.get("card_message_id"):
         try:
-            await feishu.patch_card(d["card_message_id"], cards.decision_card(d))
-        except feishu.FeishuError as e:
+            await channels.patch_card(d["card_message_id"], cards.decision_card(d))
+        except channels.ChannelError as e:
             log.warning("更新规矩卡片失败：%s", e)
 
 
@@ -203,9 +203,9 @@ async def breach(did: int, chat_id: str, note: str, message_ids: list[str], repl
     text = f"提醒一下，按规矩 D-{did}：{d['content']}{why}"
     owner = agents.duty_owner("rules")
     try:
-        with feishu.speaking_as(owner):
-            await (feishu.reply_text(reply_to, text) if reply_to else feishu.send_text(chat_id, text))
-    except feishu.FeishuError as e:
+        with channels.speaking_as(owner):
+            await (channels.reply_text(reply_to, text) if reply_to else channels.send_text(chat_id, text))
+    except channels.ChannelError as e:
         log.warning("发规矩提醒失败：%s", e)
         return
     from . import patrol

@@ -5,12 +5,13 @@ import json
 import logging
 import re
 import time
-from contextlib import contextmanager
-from contextvars import ContextVar
-from dataclasses import dataclass
 
 import httpx
 
+from .channels import card as card_model
+from .channels.base import ChannelError
+from .channels.markup import at, card_at  # noqa: F401  文字和卡片里的 @（各渠道共用一种写法）
+from .channels.voice import OWN_APPS, SPEAKER, VOICES, Voice, current_voice, speaking_as  # noqa: F401
 from .config import get_settings
 
 log = logging.getLogger(__name__)
@@ -24,11 +25,11 @@ TOKEN_ERRORS = {99991661, 99991663, 99991664, 99991665, 99991668}
 TOKEN_HINTS = {10015: "App Secret 不对", 20002: "App ID 和 App Secret 不是同一个应用的", 50003: "App ID 不对"}
 
 
-class FeishuError(Exception):
+class FeishuError(ChannelError):
+    """飞书接口出错。是 channels.ChannelError 的子类：业务代码接 ChannelError 就行。"""
+
     def __init__(self, code: int, msg: str, path: str = ""):
-        super().__init__(f"飞书接口 {path} 出错 {code}: {msg}")
-        self.code = code
-        self.msg = msg
+        super().__init__(code, msg, path, "feishu")
 
 
 def client() -> httpx.AsyncClient:
@@ -102,53 +103,21 @@ async def bot_info(app: "Voice | None" = None) -> dict:
     return data.get("bot") or {}
 
 
-# ---------- 消息 ----------
-
-def at(open_id: str) -> str:
-    """文本消息里的 @。"""
-    return f'<at user_id="{open_id}"></at>' if open_id else ""
-
-
-def card_at(open_id: str) -> str:
-    """卡片 lark_md 里的 @。"""
-    return f"<at id={open_id}></at>" if open_id else "未定"
-
-
 # ---------- 发言身份（岗位助手，见 agents.py） ----------
 # 工单归给某个岗位助手时，关于这张单的话由它来说：agents.speaking(t) 设好 SPEAKER，下面的发消息函数照它发——
 # 助手配了自己的飞书应用，就用它自己的机器人发（文字和卡片里 @ 的人换成 user_id，同一企业里各应用通用）；
 # 没配、或者它的机器人不在这个群、发失败了，就用主机器人发，卡片标题前加「质量助手 · 」，文字前加「【质量助手】」。
 # 卡片只能由发它的机器人更新，所以用助手自己的应用发出的消息记在 agent_messages 表里，patch_card 照着找回同一个应用。
 # 私信一律由主机器人发（岗位助手的应用不一定把所有人都加进了可用范围）。
+# Voice、VOICES、OWN_APPS、SPEAKER、speaking_as、current_voice 定义在 channels/voice.py（各渠道共用），这里照旧能用。
 
-@dataclass(frozen=True)
-class Voice:
-    key: str
-    name: str             # 「质量助手」
-    app_id: str = ""      # 它自己的飞书应用；空表示没配，用主机器人发
-    app_secret: str = ""
-
-
-VOICES: dict[str, Voice] = {}  # 在用的岗位助手（agents.reload 写入）；自己的应用暂时用不了的，app_id 为空
-OWN_APPS: dict[str, Voice] = {}  # 配了自己飞书应用的助手（不管现在长连接通不通），更新它发过的卡片要用
-SPEAKER: ContextVar[str] = ContextVar("collie_speaker", default="")
 _AT_TEXT = re.compile(r'<at user_id="([^"]+)">')
 _AT_CARD = re.compile(r"<at id=([^>\s]+)>")
 
 
-@contextmanager
-def speaking_as(key: str):
-    """这段代码里发的消息算谁说的（岗位助手的 key；空串是 Collie 自己）。"""
-    tok = SPEAKER.set(key or "")
-    try:
-        yield
-    finally:
-        SPEAKER.reset(tok)
-
-
-def current_voice() -> Voice | None:
-    k = SPEAKER.get()
-    return VOICES.get(k) if k else None
+def _json(card) -> dict:
+    """卡片可以是飞书卡片 JSON，也可以是中间结构 channels.card.Card（渲染成飞书卡片 JSON）。"""
+    return card_model.to_feishu(card) if isinstance(card, card_model.Card) else card
 
 
 def labeled(content: dict, msg_type: str, v: Voice | None) -> dict:
@@ -288,12 +257,12 @@ async def reply_text(message_id: str, text: str) -> str:
     return await _deliver("text", {"text": text}, reply_to=message_id)
 
 
-async def send_card(chat_id: str, card: dict) -> str:
-    return await _deliver("interactive", card, chat_id=chat_id)
+async def send_card(chat_id: str, card) -> str:
+    return await _deliver("interactive", _json(card), chat_id=chat_id)
 
 
-async def reply_card(message_id: str, card: dict) -> str:
-    return await _deliver("interactive", card, reply_to=message_id)
+async def reply_card(message_id: str, card) -> str:
+    return await _deliver("interactive", _json(card), reply_to=message_id)
 
 
 async def send_text_to_user(open_id: str, text: str) -> str:
@@ -301,13 +270,14 @@ async def send_text_to_user(open_id: str, text: str) -> str:
     return await post_message("open_id", open_id, "text", labeled({"text": text}, "text", current_voice()))
 
 
-async def send_card_to_user(open_id: str, card: dict) -> str:
-    return await post_message("open_id", open_id, "interactive", labeled(card, "interactive", current_voice()))
+async def send_card_to_user(open_id: str, card) -> str:
+    return await post_message("open_id", open_id, "interactive", labeled(_json(card), "interactive", current_voice()))
 
 
-async def patch_card(message_id: str, card: dict) -> None:
+async def patch_card(message_id: str, card) -> None:
     """更新机器人发出的卡片（卡片 config 里要有 update_multi=true，所有人看到的都会变）。
     只能由发这张卡的机器人更新：岗位助手用自己的应用发的，仍用那个应用改。"""
+    card = _json(card)
     sender = await _sender_app(message_id)
     if sender:  # 更新卡片走接口，不需要它的长连接通着，所以用 OWN_APPS（长连接断了也照样能改）
         v = OWN_APPS.get(sender)

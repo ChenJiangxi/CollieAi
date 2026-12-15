@@ -31,7 +31,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from . import agents, cards, db, feishu, llm, people, usage
+from . import agents, cards, channels, db, llm, people, usage
 from . import timeutil as tu
 from .config import ROOT
 
@@ -251,9 +251,9 @@ async def run_watches() -> None:
                 log.warning("监控 %s 写摘要失败：%s", name, e)
         owner = agents.watch_owner(w)  # 交付类归计划助手，库存类归物料助手（见 agents.watch_owner）
         try:
-            with feishu.speaking_as(owner):
-                await feishu.send_card(w["chat"], cards.watch_card(name, points, rows, name))
-        except feishu.FeishuError as e:
+            with channels.speaking_as(owner):
+                await channels.send_card(w["chat"], cards.watch_card(name, points, rows, name))
+        except channels.ChannelError as e:
             log.warning("监控 %s 发送失败：%s", name, e)
             continue
         from . import patrol

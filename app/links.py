@@ -7,7 +7,7 @@
 
 import logging
 
-from . import agents, cards, db, delegations, feishu, people
+from . import agents, cards, channels, db, delegations, people
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -50,10 +50,10 @@ async def link(ticket_id: int, chat_id: str, reason: str = "", actor: str = "bot
                      (ticket_id, chat_id, reason[:200], actor, tu.now()))
     try:
         with agents.speaking(t):  # 同步卡片也由这张单的岗位助手发
-            mid = await feishu.send_card(chat_id, cards.linked_card(t, (origin or {}).get("name") or "", reason))
+            mid = await channels.send_card(chat_id, cards.linked_card(t, (origin or {}).get("name") or "", reason))
         await db.execute("UPDATE ticket_links SET card_message_id=? WHERE ticket_id=? AND chat_id=?",
                          (mid, ticket_id, chat_id))
-    except feishu.FeishuError as e:
+    except channels.ChannelError as e:
         log.warning("同步 #%s 到群 %s 失败：%s", ticket_id, chat_id, e)
     await tickets.log_event(ticket_id, actor, "link", {"chat_id": chat_id, "reason": reason})
     return True, f"已同步到「{(target or {}).get('name') or chat_id}」"
@@ -70,9 +70,9 @@ async def unlink(ticket_id: int, chat_id: str, actor: str) -> tuple[bool, str]:
     if row.get("card_message_id"):
         who = await people.name_of(actor, chat_id)
         try:
-            await feishu.patch_card(row["card_message_id"], cards.plain_card(
+            await channels.patch_card(row["card_message_id"], cards.plain_card(
                 f"<font color='grey'>#{ticket_id} {who} 标记为和本群无关，不再同步</font>"))
-        except feishu.FeishuError:
+        except channels.ChannelError:
             pass
     return True, "不再同步到本群"
 
@@ -94,8 +94,8 @@ async def refresh(t: dict, footer: str = "") -> None:
             card = cards.plain_card(f"<font color='grey'>#{t['id']}「{t['title']}」原群标记为不建单，已撤销同步</font>")
         try:
             with agents.speaking(t):
-                await feishu.patch_card(r["card_message_id"], card)
-        except feishu.FeishuError as e:
+                await channels.patch_card(r["card_message_id"], card)
+        except channels.ChannelError as e:
             log.warning("更新同步卡片失败：%s", e)
 
 
@@ -105,7 +105,7 @@ async def announce_closed(t: dict) -> None:
         if r.get("card_message_id") and r.get("kind") != "war_room":
             try:
                 with agents.speaking(t):
-                    await feishu.reply_text(r["card_message_id"],
+                    await channels.reply_text(r["card_message_id"],
                                             f"#{t['id']}「{t['title']}」已经在原群结案：{t.get('result') or '已处理'}")
-            except feishu.FeishuError:
+            except channels.ChannelError:
                 pass

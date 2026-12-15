@@ -10,8 +10,8 @@ import asyncio
 import logging
 import time
 
-from . import (agents, approvals, backup, cards, datasources, db, delegations, digest, feishu, handover, patrol, people,
-               report, review, tickets, usage, warroom)
+from . import (agents, approvals, backup, cards, channels, datasources, db, delegations, digest, handover, patrol,
+               people, report, review, tickets, usage, warroom)
 from . import timeutil as tu
 from .config import get_settings
 
@@ -61,10 +61,10 @@ async def _reply(t: dict, text: str, origin: bool = False) -> None:
     try:
         with agents.speaking(t):  # 提醒由这张单的岗位助手说
             if mid:
-                await feishu.reply_text(mid, text)
+                await channels.reply_text(mid, text)
             else:
-                await feishu.send_text(chat_id, text)
-    except feishu.FeishuError as e:
+                await channels.send_text(chat_id, text)
+    except channels.ChannelError as e:
         log.warning("#%s 提醒发送失败：%s", t["id"], e)
 
 
@@ -194,8 +194,8 @@ async def daily_reports() -> None:
             continue
         title = f"{tu.local().strftime('%m月%d日')} 日报 · {chat.get('name') or ''}".strip(" ·")
         try:
-            await feishu.send_card(chat["chat_id"], cards.plain_card(text, title, "indigo"))
-        except feishu.FeishuError as e:
+            await channels.send_card(chat["chat_id"], cards.plain_card(text, title, "indigo"))
+        except channels.ChannelError as e:
             log.warning("群 %s 日报发送失败：%s", chat["chat_id"], e)
 
 
@@ -220,9 +220,9 @@ async def weekly_reports() -> None:
         if not has:
             continue
         try:
-            await feishu.send_card(chat["chat_id"], cards.plain_card(text, f"上周回顾 · {chat.get('name') or ''}".strip(" ·"),
+            await channels.send_card(chat["chat_id"], cards.plain_card(text, f"上周回顾 · {chat.get('name') or ''}".strip(" ·"),
                                                                      "purple"))
-        except feishu.FeishuError as e:
+        except channels.ChannelError as e:
             log.warning("群 %s 周报发送失败：%s", chat["chat_id"], e)
 
 

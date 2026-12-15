@@ -19,7 +19,7 @@ import logging
 import os
 import re
 
-from . import db, feishu
+from . import channels, db, feishu
 from . import timeutil as tu
 from .expertise import norm, same
 
@@ -187,7 +187,7 @@ async def probe_apps() -> None:
     for v in own_apps():
         try:
             info = await feishu.bot_info(app=v)
-        except feishu.FeishuError as e:
+        except channels.ChannelError as e:
             app_down(v.key, f"拿不到机器人信息：{e.code} {e.msg}")
             continue
         if info.get("app_name"):
@@ -285,7 +285,7 @@ def duty_names(a: dict) -> list[str]:
 def speaking(t: dict | None):
     """with agents.speaking(t): 这段里关于这张单发的消息由它的岗位助手说（停用了就是 Collie 说）。"""
     key = (t or {}).get("agent") or ""
-    return feishu.speaking_as(key if (a := get(key)) and a["enabled"] else "")
+    return channels.speaking_as(key if (a := get(key)) and a["enabled"] else "")
 
 
 # ---------- 归属 ----------

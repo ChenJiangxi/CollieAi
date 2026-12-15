@@ -129,8 +129,7 @@ async def due() -> None:
 
 
 async def _notify(err: str) -> None:
-    from . import feishu
-
+    from . import channels
     s = get_settings()
     files = existing()
     last = (f"现在能用的最近一份是 {files[0].name}（{tu.fmt(int(files[0].stat().st_mtime))}）" if files
@@ -143,8 +142,8 @@ async def _notify(err: str) -> None:
         return
     for oid in s.admin_open_ids:
         try:
-            await feishu.send_text_to_user(oid, text)
-        except feishu.FeishuError as e:
+            await channels.send_text_to_user(oid, text)
+        except channels.ChannelError as e:
             log.warning("私信 %s 备份失败提醒失败：%s", oid, e)
 
 

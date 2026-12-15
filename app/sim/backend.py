@@ -1,6 +1,7 @@
 """本地演示模式里的「假飞书」：把 app.feishu 的接口换成读写本地表，网页轮询读取。
 
-其余代码一行不改：它们照常调用 feishu.send_card、feishu.chat_members……
+其余代码一行不改：它们照常调用 channels.send_card、channels.chat_members……，飞书渠道（app/channels/feishu.py）
+每次现取 app.feishu 上的函数，所以这里替换的接口照样生效。
 """
 
 import json

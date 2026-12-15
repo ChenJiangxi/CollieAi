@@ -11,7 +11,7 @@ import json
 import logging
 from collections import defaultdict
 
-from . import approvals, cards, db, delegations, feishu, llm, people, roles, signoff, tickets
+from . import approvals, cards, channels, db, delegations, llm, people, roles, signoff, tickets
 from . import timeutil as tu
 from .config import get_settings
 
@@ -109,8 +109,8 @@ async def personal_due() -> None:
         card = cards.plain_card("\n\n".join(sections) + "\n\n<font color='grey'>处理完在群里的卡片上点「处理完了」，"
                                                           "或者在群里说一声。</font>", f"早上好，{name}", "blue")
         try:
-            await feishu.send_card_to_user(oid, card)
-        except feishu.FeishuError as e:
+            await channels.send_card_to_user(oid, card)
+        except channels.ChannelError as e:
             log.info("给 %s 发早间待办失败（可能不在应用可用范围里）：%s", name, e)
 
 
@@ -181,8 +181,8 @@ async def send_manager_digest(oid: str) -> bool:
     if not card:
         return False
     try:
-        await feishu.send_card_to_user(oid, card)
+        await channels.send_card_to_user(oid, card)
         return True
-    except feishu.FeishuError as e:
+    except channels.ChannelError as e:
         log.info("给 %s 发组织体检失败：%s", oid, e)
         return False

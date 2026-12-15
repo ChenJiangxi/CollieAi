@@ -15,7 +15,7 @@ import asyncio
 import json
 import logging
 
-from . import db, feishu, people
+from . import channels, db, feishu, people
 from . import timeutil as tu
 from .cards import STATUS
 from .config import get_settings
@@ -158,7 +158,7 @@ async def ensure(name: str) -> dict:
         for t in default_tables:  # 新建多维表自带一张空表，删掉
             try:
                 await feishu.bitable_delete_table(token, t["table_id"])
-            except feishu.FeishuError as e:
+            except channels.ChannelError as e:
                 log.info("删默认数据表失败（不影响使用）：%s", e)
         await db.kv_set(KEY, data)
     bg_backfill()
@@ -343,7 +343,7 @@ async def _push(kind: str, row_id: int, extra: dict | None = None) -> None:
             await feishu.bitable_update_record(b["app_token"], b[kind], rid, diff)
         else:
             rid = await feishu.bitable_create_record(b["app_token"], b[kind], diff)
-    except feishu.FeishuError as e:
+    except channels.ChannelError as e:
         if rid and e.code in RECORD_GONE:  # 这一行在多维表里被删了：清掉记录号，下一轮重新建
             await db.execute(f"UPDATE {kind} SET bitable_record_id='', bitable_synced='{{}}' WHERE id=?", (row_id,))
         log.warning("%s %s 同步多维表失败：%s", kind, row_id, e)
@@ -583,7 +583,7 @@ async def loop() -> None:
             n = await pull()
             if n:
                 log.info("从多维表拉回 %s 行改动", n)
-        except feishu.FeishuError as e:
+        except channels.ChannelError as e:
             log.warning("拉回多维表失败：%s", e)
         except Exception:
             log.exception("拉回多维表出错")

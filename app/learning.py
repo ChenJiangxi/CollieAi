@@ -10,7 +10,7 @@
 import json
 import logging
 
-from . import agents, bg, cards, db, entities, feishu, knowledge, llm, people
+from . import agents, bg, cards, channels, db, entities, knowledge, llm, people
 from . import timeutil as tu
 from .expertise import norm, same
 
@@ -166,13 +166,13 @@ async def check_recurrence(t: dict) -> None:
         # 复发提醒由管复发巡检的岗位助手说（设备反复出问题找设备助手，件号找质量助手；这张单的助手管复发就它说）
         speaker = agents.recurrence_speaker(t, kind)
         try:
-            with feishu.speaking_as(speaker):
-                mid = await (feishu.reply_card(t["card_message_id"], card) if t.get("card_message_id")
-                             else feishu.send_card(t["chat_id"], card))
+            with channels.speaking_as(speaker):
+                mid = await (channels.reply_card(t["card_message_id"], card) if t.get("card_message_id")
+                             else channels.send_card(t["chat_id"], card))
                 if targets:
-                    await feishu.reply_text(mid, " ".join(feishu.at(x) for x in targets)
+                    await channels.reply_text(mid, " ".join(channels.at(x) for x in targets)
                                             + f" {label}「{value}」{RECUR_DAYS} 天内第 {len(hits)} 次出问题，请看一下要不要安排根治。")
-        except feishu.FeishuError as e:
+        except channels.ChannelError as e:
             log.warning("发复发提醒失败：%s", e)
             return
         from . import patrol
@@ -298,13 +298,13 @@ async def create_draft(e: dict, draft: dict, exp_ids: list[int], reason: str, su
     targets = await people.escalation_targets(e["chat_id"])
     try:
         with agents.speaking(s):  # 由整理它的岗位助手发草稿、请人批准
-            mid = await feishu.send_card(e["chat_id"], cards.standard_card(s))
+            mid = await channels.send_card(e["chat_id"], cards.standard_card(s))
             await db.execute("UPDATE standards SET card_message_id=? WHERE id=?", (mid, sid))
             if targets:
                 what = f"修订标准做法 S-{supersedes}" if supersedes else "起草了一份标准做法"
-                await feishu.reply_text(mid, " ".join(feishu.at(x) for x in targets)
+                await channels.reply_text(mid, " ".join(channels.at(x) for x in targets)
                                         + f" 同类问题的经验攒够了，{what}，请看一下要不要批准。")
-    except feishu.FeishuError as ex:
+    except channels.ChannelError as ex:
         log.warning("发标准做法卡片失败：%s", ex)
     if agent:  # 助手每天小结里说一句「起草了标准做法 S-3」；第 24 项统计也读它
         from . import patrol
@@ -333,8 +333,8 @@ async def decide_standard(sid: int, actor: str, approve: bool) -> tuple[bool, st
             if old and old.get("card_message_id"):
                 try:
                     with agents.speaking(old):
-                        await feishu.patch_card(old["card_message_id"], cards.standard_card(old))
-                except feishu.FeishuError:
+                        await channels.patch_card(old["card_message_id"], cards.standard_card(old))
+                except channels.ChannelError:
                     pass
     elif not await db.update("UPDATE standards SET status='rejected', approved_by=?, updated_at=? "
                              "WHERE id=? AND status='draft'", (actor, now, sid)):
@@ -348,8 +348,8 @@ async def _patch_standard(sid: int) -> None:
     if s and s.get("card_message_id"):
         try:
             with agents.speaking(s):  # 和发草稿时同一个发言身份，卡片标题的助手名字不会被改掉
-                await feishu.patch_card(s["card_message_id"], cards.standard_card(s))
-        except feishu.FeishuError:
+                await channels.patch_card(s["card_message_id"], cards.standard_card(s))
+        except channels.ChannelError:
             pass
 
 

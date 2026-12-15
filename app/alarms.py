@@ -20,8 +20,8 @@ import json
 import logging
 import re
 
-from . import (agents, db, delegations, entities, expertise, feishu, handover, knowledge, learning, llm, people, roles,
-               tickets, usage)
+from . import (agents, channels, db, delegations, entities, expertise, handover, knowledge, learning, llm, people,
+               roles, tickets, usage)
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -84,8 +84,8 @@ def due_for(chat: dict | None, due_minutes: int | None = None) -> tuple[int, str
 async def _members(chat_id: str) -> set[str] | None:
     """本群现在有谁（现查飞书，查不了用缓存；缓存也没有返回 None，表示不按群成员筛）。"""
     try:
-        return {m.get("member_id") for m in await feishu.chat_members(chat_id) if m.get("member_id")}
-    except feishu.FeishuError as e:
+        return {m.get("member_id") for m in await channels.chat_members(chat_id) if m.get("member_id")}
+    except channels.ChannelError as e:
         log.warning("查群 %s 成员失败，用缓存：%s", chat_id, e)
     rows = await db.fetchall("SELECT open_id FROM members WHERE chat_id=?", (chat_id,))
     return {r["open_id"] for r in rows} or None
@@ -178,10 +178,10 @@ async def _repeat(t: dict, summary: str, reply_to: str) -> None:
     try:
         if reply_to:  # 其他机器人发的：回在那条告警下面
             with agents.speaking(t):
-                await feishu.reply_text(reply_to, text)
+                await channels.reply_text(reply_to, text)
         else:
             await tickets._say(t, text)
-    except feishu.FeishuError as e:
+    except channels.ChannelError as e:
         log.warning("说 #%s 又报警失败：%s", t["id"], e)
 
 
@@ -221,9 +221,9 @@ async def receive(chat_id: str, alarm: dict, *, via: str, reply_to: str = "", as
     if not reply_to:  # 告警接口、风险监控：先在群里说一句告警摘要，卡片回在它下面
         try:
             # 告警摘要由要接这张单的岗位助手说（一般是设备助手），和随后的维修工单卡片一个口径
-            with feishu.speaking_as(agents.route("设备", title, body, equipment, part, process)):
-                reply_to = await feishu.send_text(chat_id, f"⚠️ 设备数据异常：{summary}")
-        except feishu.FeishuError as e:
+            with channels.speaking_as(agents.route("设备", title, body, equipment, part, process)):
+                reply_to = await channels.send_text(chat_id, f"⚠️ 设备数据异常：{summary}")
+        except channels.ChannelError as e:
             log.warning("发告警摘要失败：%s", e)
     t = await tickets.create(chat_id, title=title, detail=body, priority=priority, category="设备",
                              equipment=equipment, part=part, process=process, assignee=handler, due_at=due,
@@ -233,7 +233,7 @@ async def receive(chat_id: str, alarm: dict, *, via: str, reply_to: str = "", as
                                                          "summary": summary, "phrase": phrase})
     if not handler:
         ask = (await roles.holders(chat_id, "班长")) or await people.escalation_targets(chat_id)
-        await tickets._say(t, " ".join(feishu.at(x) for x in ask[:3]) + f" #{t['id']} 设备告警已建单，但本群没设「设备」角色，"
+        await tickets._say(t, " ".join(channels.at(x) for x in ask[:3]) + f" #{t['id']} 设备告警已建单，但本群没设「设备」角色，"
                               f"也没找到处理过{equipment or '这台设备'}的人，请指定处理人（比如「#{t['id']} 交给某某」）。")
     return {"ticket": t["id"], "dispatched": True, "repeat": False, "card_message_id": t.get("card_message_id") or ""}
 

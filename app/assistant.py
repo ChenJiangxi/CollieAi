@@ -4,10 +4,9 @@ import json
 import logging
 import re
 
-from . import (agents, alarms, approvals, bitable, datasources, db, decisions, delegations, digest, docs, entities,
-               consult, expertise, feishu, handover, knowledge, learning, links, llm, mentoring, minutes, onboarding, patrol,
-               people,
-               prompts, report, roles, signoff, tickets, transfer, warroom)
+from . import (agents, alarms, approvals, bitable, channels, consult, datasources, db, decisions, delegations, digest,
+               docs, entities, expertise, feishu, handover, knowledge, learning, links, llm, mentoring, minutes,
+               onboarding, patrol, people, prompts, report, roles, signoff, tickets, transfer, warroom)
 from . import timeutil as tu
 from .cards import STATUS, status_label
 from .config import get_settings
@@ -557,7 +556,7 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
     if name == "onboarding":
         if ctx.chat_type == "p2p":
             return {"error": "要在群里问，我才知道是哪个群"}
-        await feishu.send_card(ctx.chat_id, await onboarding.card_for(ctx.chat_id, await people.name_of(ctx.asker, ctx.chat_id)))
+        await channels.send_card(ctx.chat_id, await onboarding.card_for(ctx.chat_id, await people.name_of(ctx.asker, ctx.chat_id)))
         return {"ok": True, "说明": "入门卡片已经发到群里了，回复里不用重复内容，简单说一句就好"}
 
     if name == "mentor":
@@ -946,7 +945,7 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
         info = await bitable.ensure(f"{get_settings().bot_name} · 工单与经验库")
         try:
             await feishu.grant(info["app_token"], "bitable", ctx.asker, "full_access")
-        except feishu.FeishuError as e:
+        except channels.ChannelError as e:
             return {"ok": True, "链接": info.get("url"), "说明": f"表已建好，但给你开权限失败：{e}"}
         return {"ok": True, "链接": info.get("url"), "权限": "可管理",
                 "说明": "工单表里的状态、负责人、截止时间可以直接改，几分钟内同步回群里；其他列和其他表改了不会同步回来"}
@@ -1075,7 +1074,7 @@ async def handle(message: dict, mentions: dict[str, str], named: str = "") -> No
         from . import privacy
         answer = privacy.mask(answer)
     try:
-        with feishu.speaking_as(agent["key"] if agent else ""):  # 由答这个问题的岗位助手回复
-            await feishu.reply_text(message["message_id"], answer[:3000])
-    except feishu.FeishuError as e:
+        with channels.speaking_as(agent["key"] if agent else ""):  # 由答这个问题的岗位助手回复
+            await channels.reply_text(message["message_id"], answer[:3000])
+    except channels.ChannelError as e:
         log.error("回复消息失败：%s", e)

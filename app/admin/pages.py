@@ -12,7 +12,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from .. import agents, alarms, approvals, consult, db, minutes, people, roles, signoff, tickets, transfer, warroom
+from .. import (agents, alarms, approvals, channels, consult, db, minutes, people, roles, signoff, tickets, transfer,
+                warroom)
 from .. import timeutil as tu
 from ..cards import STATUS, status_label
 from ..config import get_settings
@@ -402,8 +403,8 @@ async def _chat_in_scope(chat_id: str, user: dict) -> dict:
 
 @router.get("/api/chats")
 async def chat_list(user: dict = Depends(current)) -> dict:
-    return {"user": _me(user), "chats": [{"chat_id": c["chat_id"], "name": c["name"], "external": bool(c.get("external"))}
-                                         for c in await _chats(user)]}
+    return {"user": _me(user), "chats": [{"chat_id": c["chat_id"], "name": c["name"], "external": bool(c.get("external")),
+                                          "platform": channels.label_of(c["chat_id"])} for c in await _chats(user)]}
 
 
 @router.get("/api/chats/{chat_id}")
@@ -419,7 +420,7 @@ async def chat_settings(chat_id: str, user: dict = Depends(current)) -> dict:
             known.add(oid)
     external = bool(c.get("external"))
     return {
-        "chat_id": chat_id, "name": c["name"], "external": external,
+        "chat_id": chat_id, "name": c["name"], "external": external, "platform": channels.label_of(chat_id),
         "owner": await people.name_of(c["owner_open_id"]) if c.get("owner_open_id") else "",
         "settings": {**{k: s[k] for k in ("role", "report_time", "agent_brief", "auto_extract", "extract_level",
                                           "knowledge_scope", "shifts", "war_room", "auto_dispatch", "consult")},

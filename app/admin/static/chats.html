@@ -89,10 +89,13 @@ async function init() {
   select(want === GLOBAL && isAdmin ? GLOBAL : (chats.find((c) => c.chat_id === want) || chats[0] || { chat_id: GLOBAL }).chat_id);
 }
 
+// 钉钉、企业微信的群标出平台；飞书群不标（大多数群是飞书的）
+const platTag = (c) => c.platform && c.platform !== "飞书" ? `<span class="tag">${esc(c.platform)}</span>` : "";
+
 function renderGroups() {
   const all = isAdmin ? `<button data-chat="${GLOBAL}" aria-current="${cur && cur.chat_id === GLOBAL}"><span>全厂通用的角色</span></button><div class="sep"></div>` : "";
   $("#groups").innerHTML = all + chats.map((c) => `<button data-chat="${esc(c.chat_id)}" aria-current="${cur && c.chat_id === cur.chat_id}">
-    <span>${esc(c.name)}</span>${c.external ? '<span class="tag ext">外部群</span>' : ""}</button>`).join("");
+    <span>${esc(c.name)}</span>${platTag(c)}${c.external ? '<span class="tag ext">外部群</span>' : ""}</button>`).join("");
   document.querySelectorAll("[data-chat]").forEach((b) => b.onclick = () => select(b.dataset.chat));
 }
 
@@ -213,7 +216,7 @@ function render() {
   const rtMode = s.report_time === "off" ? "off" : s.report_time ? "custom" : "default";
   const abMode = s.agent_brief === "off" ? "off" : s.agent_brief ? "custom" : "default";
   const html = [];
-  html.push(`<h2>${esc(cur.name)}${cur.external ? '<span class="tag ext">外部群</span>' : ""}</h2>
+  html.push(`<h2>${esc(cur.name)}${platTag(cur)}${cur.external ? '<span class="tag ext">外部群</span>' : ""}</h2>
     <div class="owner">群主 ${esc(cur.owner || "未知")}</div>`);
   html.push(`<div class="field"><label for="role">群是做什么的</label><div><textarea id="role" maxlength="300" placeholder="比如：冲压 B 线夜班，设备故障和质量问题在这里协同">${esc(s.role)}</textarea></div></div>`);
   html.push(`<div class="field"><div class="label">角色</div>${rolesBlock()}</div>`);

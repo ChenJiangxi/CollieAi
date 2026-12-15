@@ -20,7 +20,7 @@ started / ended（worker 到点做过没有）。
 import logging
 from datetime import timedelta
 
-from . import db, feishu, people, roles
+from . import channels, db, people, roles
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -101,7 +101,7 @@ async def mentions(ids, chat_id: str, exclude=()) -> str:
     parts = []
     for y in order:
         names = "、".join([await people.name_of(x, chat_id) for x in whom[y]])
-        parts.append(feishu.at(y) + (f"（代 {names}）" if names else ""))
+        parts.append(channels.at(y) + (f"（代 {names}）" if names else ""))
     return " ".join(parts)
 
 
@@ -196,7 +196,7 @@ async def on_assign(t: dict, open_id: str, what: str = "负责人", actor: str =
     pulled, _ = await tickets.bring_in(t, who, what="代理人", actor=actor)
     await tickets.log_event(t["id"], actor, "proxy", {"for": open_id, "delegate": who, "as": what,
                                                       "until": d["end_at"], "delegation": d["id"]})
-    return f"{name}请假到 {_when(d['end_at'], end=True)}，{feishu.at(who)} 代理" + (f"；{pulled}" if pulled else "")
+    return f"{name}请假到 {_when(d['end_at'], end=True)}，{channels.at(who)} 代理" + (f"；{pulled}" if pulled else "")
 
 
 # ---------- 设置、取消 ----------
@@ -333,10 +333,10 @@ async def _announce(d: dict) -> None:
             f"到期自动交回{'；提前回来了跟我说「取消代理」' if d['start_at'] <= tu.now() else ''}。")
     try:
         if d.get("created_in"):
-            await feishu.send_text(d["created_in"], f"{feishu.at(d['delegate'])} {head}{body}{tail}")
+            await channels.send_text(d["created_in"], f"{channels.at(d['delegate'])} {head}{body}{tail}")
         else:
-            await feishu.send_text_to_user(d["delegate"], f"{head}{body}{tail}")
-    except feishu.FeishuError as e:
+            await channels.send_text_to_user(d["delegate"], f"{head}{body}{tail}")
+    except channels.ChannelError as e:
         log.warning("代理 %s 交接通知失败：%s", d["id"], e)
 
 
@@ -389,14 +389,14 @@ async def finish(d: dict, early: bool = False) -> None:
            (f"，在你的单上操作了 {acts} 次" if acts else "") + \
            ("。你名下这期间有变动的单：\n" + "\n".join(lines) if lines else "。这期间你名下的单没有变动。")
     try:
-        await feishu.send_text_to_user(d["open_id"], text)
-    except feishu.FeishuError as e:
+        await channels.send_text_to_user(d["open_id"], text)
+    except channels.ChannelError as e:
         log.info("代理 %s 结束私信本人失败：%s", d["id"], e)
     if early:
         who = await people.name_of(d["open_id"])
         try:
-            await feishu.send_text_to_user(d["delegate"], f"{who}的代理已取消，他的单子交回给他了，提醒和审批不再找你。")
-        except feishu.FeishuError as e:
+            await channels.send_text_to_user(d["delegate"], f"{who}的代理已取消，他的单子交回给他了，提醒和审批不再找你。")
+        except channels.ChannelError as e:
             log.info("代理 %s 取消私信代理人失败：%s", d["id"], e)
 
 

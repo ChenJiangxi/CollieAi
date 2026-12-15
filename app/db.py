@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS chats (
   last_weekly_day INTEGER DEFAULT 0,
   last_handover_at INTEGER DEFAULT 0,
   members_synced_at INTEGER DEFAULT 0,
+  platform TEXT DEFAULT 'feishu',
   created_at INTEGER NOT NULL
 );
 
@@ -55,6 +56,7 @@ CREATE TABLE IF NOT EXISTS messages (
   mentions_bot INTEGER DEFAULT 0,
   processed INTEGER DEFAULT 0,
   agent TEXT DEFAULT '',
+  platform TEXT DEFAULT 'feishu',
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id, id);
@@ -552,6 +554,10 @@ MIGRATIONS = [
     ("standards", "agent", "TEXT DEFAULT ''"),
     # @Collie 的问题由哪个岗位助手答的（agents.key，空是 Collie 或不是问题）：看板岗位助手页数「被问了几次」
     ("messages", "agent", "TEXT DEFAULT ''"),
+    # 多平台（见 app/channels）：群和消息来自哪个平台（feishu / dingtalk / wecom）。非飞书的编号带前缀，
+    # 这一列方便看板筛选和统计；旧数据都是飞书，默认值就对，不用迁
+    ("chats", "platform", "TEXT DEFAULT 'feishu'"),
+    ("messages", "platform", "TEXT DEFAULT 'feishu'"),
 ]
 
 

@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 
-from . import db, feishu, roles
+from . import channels, db, roles
 from . import timeutil as tu
 from .config import get_settings
 
@@ -56,12 +56,13 @@ async def ensure_chat(chat_id: str, force: bool = False) -> dict:
     async with lock:
         chat = await db.fetchone("SELECT * FROM chats WHERE chat_id=?", (chat_id,))
         if chat is None:
-            await db.execute("INSERT OR IGNORE INTO chats(chat_id, created_at) VALUES(?, ?)", (chat_id, tu.now()))
+            await db.execute("INSERT OR IGNORE INTO chats(chat_id, platform, created_at) VALUES(?, ?, ?)",
+                             (chat_id, channels.platform_of(chat_id), tu.now()))
             chat = await db.fetchone("SELECT * FROM chats WHERE chat_id=?", (chat_id,))
         if force or tu.now() - (chat.get("members_synced_at") or 0) > MEMBER_TTL:
             try:
-                info = await feishu.chat_info(chat_id)
-                members = await feishu.chat_members(chat_id)
+                info = await channels.chat_info(chat_id)
+                members = await channels.chat_members(chat_id)
                 now = tu.now()
                 await db.execute("UPDATE chats SET name=?, owner_open_id=?, external=?, members_synced_at=? "
                                  "WHERE chat_id=?", (info.get("name", ""), info.get("owner_id", ""),
@@ -72,7 +73,7 @@ async def ensure_chat(chat_id: str, force: bool = False) -> dict:
                         "ON CONFLICT(chat_id, open_id) DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at",
                         (chat_id, m.get("member_id", ""), m.get("name", ""), now))
                 chat = await db.fetchone("SELECT * FROM chats WHERE chat_id=?", (chat_id,))
-            except feishu.FeishuError as e:
+            except channels.ChannelError as e:
                 log.warning("读群 %s 信息失败：%s", chat_id, e)
         return chat
 
@@ -124,8 +125,8 @@ async def in_chat(chat_id: str, open_id: str) -> bool | None:
     """现查飞书：这个人在不在群里，查不了返回 None。
     不用 members 表判断：消息里 @ 到的人也会记进去，退群的人也不删，拿它判断会漏拉。"""
     try:
-        items = await feishu.chat_members(chat_id)
-    except feishu.FeishuError as e:
+        items = await channels.chat_members(chat_id)
+    except channels.ChannelError as e:
         log.warning("查群 %s 成员失败：%s", chat_id, e)
         return None
     return any(m.get("member_id") == open_id for m in items)
@@ -142,10 +143,12 @@ async def pull_in(chat_id: str, open_id: str) -> tuple[str, str]:
         if here:
             return "in", ""
         try:
-            d = await feishu.add_chat_members(chat_id, [open_id])
-        except feishu.FeishuError as e:
+            d = await channels.add_chat_members(chat_id, [open_id])
+        except channels.ChannelError as e:
             log.warning("拉 %s 进群 %s 失败：%s", open_id, chat_id, e)
-            return "failed", PULL_ERRORS.get(e.code) or f"飞书返回：{e.msg or e.code}"
+            if isinstance(e, channels.Unsupported):
+                return "failed", f"{channels.label_of(chat_id)}群不能由机器人拉人"
+            return "failed", PULL_ERRORS.get(e.code) or f"{channels.label_of(chat_id)}返回：{e.msg or e.code}"
         if open_id in (d.get("pending_approval_id_list") or []):
             return "pending", "群里开了入群审批，等群主或管理员同意"
         if open_id in (d.get("invalid_id_list") or []):

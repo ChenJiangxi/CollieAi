@@ -15,7 +15,7 @@
 import logging
 import re
 
-from . import bg, cards, db, feishu, llm, people, tickets, warroom
+from . import bg, cards, channels, db, feishu, llm, people, tickets, warroom
 from . import timeutil as tu
 from .config import get_settings
 
@@ -109,7 +109,7 @@ async def on_generated(ev: dict) -> None:
         return
     try:
         info = await feishu.minute_info(token)
-    except feishu.FeishuError as e:
+    except channels.ChannelError as e:
         log.warning("妙记 %s 生成了，但读不到妙记信息：%s", token, e)
         return
     title = info.get("title") or ""
@@ -155,17 +155,17 @@ async def process(chat_id: str, token: str, message_id: str = "", requester: str
         info = info or await feishu.minute_info(token)
         title = info.get("title") or ""
         created = int(int(info.get("create_time") or 0) / 1000)
-    except feishu.FeishuError as e:
+    except channels.ChannelError as e:
         errors.append(str(e))
     try:
         art = await feishu.minute_artifacts(token)
         summary = art.get("summary") or ""
         todos = [t for t in (art.get("minute_todos") or []) if not t.get("is_done")]
-    except feishu.FeishuError as e:
+    except channels.ChannelError as e:
         errors.append(str(e))
     try:
         transcript = await feishu.minute_transcript(token)
-    except feishu.FeishuError as e:
+    except channels.ChannelError as e:
         errors.append(str(e))
     if not (summary or todos or transcript):
         log.warning("读妙记 %s 失败：%s", token, "；".join(errors))
@@ -249,12 +249,12 @@ async def process(chat_id: str, token: str, message_id: str = "", requester: str
     try:
         if message_id:
             try:
-                cmid = await feishu.reply_card(message_id, card)
-            except feishu.FeishuError:  # 链接那条消息撤回了等：直接发在群里
-                cmid = await feishu.send_card(chat_id, card)
+                cmid = await channels.reply_card(message_id, card)
+            except channels.ChannelError:  # 链接那条消息撤回了等：直接发在群里
+                cmid = await channels.send_card(chat_id, card)
         else:
-            cmid = await feishu.send_card(chat_id, card)
-    except feishu.FeishuError as e:
+            cmid = await channels.send_card(chat_id, card)
+    except channels.ChannelError as e:
         log.error("发会议待办卡片失败：%s", e)
     if cmid:
         await db.execute("UPDATE meetings SET card_message_id=? WHERE id=?", (cmid, mid))
@@ -325,8 +325,8 @@ async def refresh(mid: int) -> None:
     card = await card_for(mid)
     if card:
         try:
-            await feishu.patch_card(m["card_message_id"], card)
-        except feishu.FeishuError as e:
+            await channels.patch_card(m["card_message_id"], card)
+        except channels.ChannelError as e:
             log.warning("更新会议待办卡片失败：%s", e)
 
 
@@ -411,7 +411,7 @@ async def _announce(m: dict, created: list[tuple[dict, str, str]], linked: list[
     """确认后在汇总卡下面发一句文字（文字里的 @ 一定会通知到人）。"""
     lines = []
     for t, pulled, _at in created:
-        who = feishu.at(t["assignee_open_id"]) if t.get("assignee_open_id") else "负责人未定"
+        who = channels.at(t["assignee_open_id"]) if t.get("assignee_open_id") else "负责人未定"
         lines.append(f"#{t['id']} {t['title']} → {who}，截止 {tu.fmt(t['due_at']) if t.get('due_at') else '未定'}"
                      + (f"（{pulled}）" if pulled else ""))
     for t in linked:
@@ -436,7 +436,7 @@ async def _schedule(m: dict, created: list[tuple[dict, str, str]]) -> str:
     done, err = 0, ""
     try:
         cal = await feishu.calendar_primary()
-    except feishu.FeishuError as e:
+    except channels.ChannelError as e:
         return f"待办没写进日程：{_cal_error(e)}。到期前我会在群里提醒，完成后直接在群里回一声。"
     for t, at in todo:
         src = f"会议 {at}" if at else "会议"
@@ -451,7 +451,7 @@ async def _schedule(m: dict, created: list[tuple[dict, str, str]]) -> str:
                 await db.execute("UPDATE meeting_items SET calendar_event_id=? WHERE meeting_id=? AND ticket_id=?",
                                  (eid, m["id"], t["id"]))
                 done += 1
-        except feishu.FeishuError as e:
+        except channels.ChannelError as e:
             log.warning("#%s 写日程失败：%s", t["id"], e)
             err = _cal_error(e)
     result = f"写进日程 {done} 张" + (f"，{len(todo) - done} 张没写进去：{err}" if done < len(todo) else "")
@@ -463,7 +463,7 @@ async def _schedule(m: dict, created: list[tuple[dict, str, str]]) -> str:
     return f"待办没写进日程：{err}。到期前我会在群里提醒，完成后直接在群里回一声。"
 
 
-def _cal_error(e: feishu.FeishuError) -> str:
+def _cal_error(e: channels.ChannelError) -> str:
     if e.code in CAL_SCOPE:
         return "应用还没开通日历权限（calendar:calendar，或者读主日历和建、改日程的三项细分权限）"
     return f"{e.code} {e.msg or ''}".strip()
@@ -471,6 +471,6 @@ def _cal_error(e: feishu.FeishuError) -> str:
 
 async def _say(chat_id: str, message_id: str, text: str) -> None:
     try:
-        await (feishu.reply_text(message_id, text) if message_id else feishu.send_text(chat_id, text))
-    except feishu.FeishuError as e:
+        await (channels.reply_text(message_id, text) if message_id else channels.send_text(chat_id, text))
+    except channels.ChannelError as e:
         log.warning("会议待办发消息失败：%s", e)

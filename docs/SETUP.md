@@ -336,9 +336,10 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 | --- | --- |
 | `app/main.py` | 入口：启动校验、连库、确认机器人，再起飞书长连接、定时轮询、多维表拉回和 HTTP 服务 |
 | `app/config.py` / `app/db.py` / `app/timeutil.py` | 读配置；SQLite 建表、迁移与读写；时区、时间解析与格式化 |
-| `app/feishu.py` | 飞书开放平台接口（发消息、卡片、群信息、妙记、文档、多维表、私信） |
+| `app/channels/` | 聊天渠道：业务代码发消息、读群、建群都调 `channels.*`，按编号前缀分到各平台（飞书没有前缀，钉钉 `ding:`，企业微信 `wecom:`）。`base.py` 统一接口和出错类型（`ChannelError`，飞书的 `FeishuError` 是它的子类）、其他平台收到的消息整理成飞书事件格式（`inbound_message`）；`card.py` 卡片中间结构（`Card`，飞书卡片 JSON 能原样转进转出，平台不支持的按钮退化成「回复 1」文字）；`markup.py` 文字里的 @ 和颜色（统一用飞书写法，其他平台发之前换）；`voice.py` 岗位助手的发言身份；`feishu.py` 飞书实现（包着 `app/feishu.py`，行为不变） |
+| `app/feishu.py` | 飞书开放平台接口（发消息、卡片、群信息、妙记、文档、多维表、私信）；只有飞书才有的接口（多维表、妙记、日历、云文档）业务代码直接调它 |
 | `app/bg.py` / `app/prompts.py` | 后台任务（记录异常、列出没跑完的任务）；各处调模型用的提示词 |
-| `app/events.py` | 飞书长连接收消息、卡片回调、进群事件与内容转文本 |
+| `app/events.py` | 飞书长连接收消息、卡片回调、进群事件与内容转文本；`on_message`、`on_card_action` 也是其他平台收消息、按钮回调的共同入口 |
 | `app/extractor.py` | 群静默后结合上下文调用模型建单、改单、结单 |
 | `app/tickets.py` | 工单状态机、权限校验、审计留痕与撤销 |
 | `app/knowledge.py` | 结案经验提取（记下整理它的岗位助手）与 SQLite FTS 三字切词检索；`domain()` 某个助手整理的知识 |
@@ -348,7 +349,7 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 | `app/people.py` / `app/roles.py` | 群成员、群设置与权限边界；角色（本群或全厂的负责人、验收人、班长、质量等），旧群设置里的负责人、验收人启动时迁成角色 |
 | `app/worker.py` | 每 30 秒一轮：到期提醒、超时升级、草稿过期收起、日报周报、交接班摘要、早间待办和组织体检私信、旧知识复查、风险监控、每天备份、消息过期清理 |
 | `app/bitable.py` | 飞书多维表同步：工单、经验、标准做法、规矩推上去；工单的状态、负责人、截止时间定时拉回 |
-| `app/cards.py` | 飞书交互卡片构造 |
+| `app/cards.py` | 交互卡片构造（生成飞书卡片 JSON；发到其他平台时由渠道经 `channels/card.py` 的中间结构转换） |
 | `app/webhook.py` | HTTP 服务：健康检查、设备告警接口，并挂上管理者看板的路由 |
 | `app/learning.py` | 采纳反馈、复发提醒、标准做法起草/修订/批准 |
 | `app/decisions.py` | 规矩：识别、理由、客户/项目约定、违反提醒、检索 |
@@ -358,7 +359,7 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 | `app/approvals.py` | 审批：按群设置 `approval_chains` 逐级发审批卡（意见输入框、同意、驳回、撤回），延期超过 `APPROVAL_SNOOZE_HOURS` 转审批，通过后在工单上记一笔或改截止 |
 | `app/delegations.py` | 代理：请假期间把一个人的事交给代理人，派单同时 @ 代理人，提醒、验收、会签、审批改找代理人，到期自动交回并私信本人 |
 | `app/signoff.py` | 会签：按群设置 `signoff_rules` 匹配，处理完后由规则里的角色逐个签字，全部签完结案，有人不同意退回处理中 |
-| `app/agents.py` | 岗位助手：五个内置助手和自定义助手的设置、巡检职责目录（`DUTIES`）、工单归属打分、@Collie 问题该谁答、复发提醒和风险监控由谁说、改类别后归属重算（`reroute`）、知识署名（`knowledge_owner`、`standard_owner`、旧数据补署名）、发言身份（自己的飞书应用或主机器人加名字前缀，发送层在 `feishu.py`「发言身份」） |
+| `app/agents.py` | 岗位助手：五个内置助手和自定义助手的设置、巡检职责目录（`DUTIES`）、工单归属打分、@Collie 问题该谁答、复发提醒和风险监控由谁说、改类别后归属重算（`reroute`）、知识署名（`knowledge_owner`、`standard_owner`、旧数据补署名）、发言身份（自己的飞书应用或主机器人加名字前缀，身份在 `channels/voice.py`，飞书的发送层在 `feishu.py`「发言身份」） |
 | `app/consult.py` | 会商：跨领域的单由主责助手发起，相关助手各给本领域分析，Collie 汇总成会商卡片（做法按钮、自己写结论），结论由负责人定；按群设置 `consult` 自动触发或 @Collie 发起 |
 | `app/patrol.py` | 岗位助手的巡检（关键人、交付风险、安全单催办，以及规矩、复发、风险监控的记录）和每天一句话小结，worker 每轮调用 |
 | `app/alarms.py` | 设备告警自动派单：告警接口、风险监控、其他机器人发的告警，按群设置直接派给本群设备（写处置要求、本班次内完成）或出待确认卡，同一台设备重复告警记进已有的单 |

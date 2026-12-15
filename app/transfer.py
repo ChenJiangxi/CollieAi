@@ -10,7 +10,7 @@ import json
 import logging
 import re
 
-from . import db, feishu, llm, people, prompts
+from . import channels, db, llm, people, prompts
 from . import timeutil as tu
 from .config import get_settings
 
@@ -125,7 +125,7 @@ async def handover(tid: int, event_id: int, old: str, new: str, actor: str, prox
         return
     chat = t["chat_id"]
     old_name = await people.name_of(old, chat)
-    head = (f"{feishu.at(new)} #{tid}「{t['title']}」现在由你负责（原负责人 {old_name}）{proxy}，"
+    head = (f"{channels.at(new)} #{tid}「{t['title']}」现在由你负责（原负责人 {old_name}）{proxy}，"
             f"截止 {tu.fmt(t.get('due_at'))}。")
     if not summary:
         await tickets._say(t, head)

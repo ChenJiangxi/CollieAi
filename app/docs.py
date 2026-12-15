@@ -7,7 +7,7 @@
 import logging
 import re
 
-from . import bg, db, feishu, knowledge, people
+from . import bg, channels, db, feishu, knowledge, people
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -88,19 +88,19 @@ async def _ingest(chat_id: str, message_id: str, kind: str, token: str, url: str
         if not title:
             title = (await feishu.docx_meta(doc_token)).get("title", "")
         content = await feishu.docx_raw(doc_token)
-    except feishu.FeishuError as e:
+    except channels.ChannelError as e:
         log.warning("读文档 %s 失败：%s", token, e)
         try:
-            await feishu.reply_text(message_id, "这篇文档我打不开。需要文档所有者把应用加为协作者（可阅读），或者管理员给应用开通读文档的权限。")
-        except feishu.FeishuError:
+            await channels.reply_text(message_id, "这篇文档我打不开。需要文档所有者把应用加为协作者（可阅读），或者管理员给应用开通读文档的权限。")
+        except channels.ChannelError:
             pass
         return
     if not content.strip():
         return
     d = await save(chat_id, token, kind, url, title or "未命名文档", content, sender)
     try:
-        await feishu.reply_text(message_id, f"已读了《{d['title']}》（{d['chunks']} 段），之后问到相关的事我会引用它。")
-    except feishu.FeishuError:
+        await channels.reply_text(message_id, f"已读了《{d['title']}》（{d['chunks']} 段），之后问到相关的事我会引用它。")
+    except channels.ChannelError:
         pass
 
 

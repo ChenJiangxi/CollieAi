@@ -16,7 +16,7 @@ import json
 import logging
 import re
 
-from . import agents, cards, db, delegations, feishu, people, roles
+from . import agents, cards, channels, db, delegations, feishu, people, roles
 from . import timeutil as tu
 from .config import get_settings
 
@@ -62,8 +62,9 @@ def is_war_room(chat: dict | None) -> bool:
 
 
 async def offer_button(t: dict) -> bool:
-    """工单卡片上要不要放「拉抢修群」按钮：已经拉过的、外部群的、本身就在抢修群里的单不放（点了也拉不成）。"""
-    if t.get("war_room") or t.get("status") != "open":
+    """工单卡片上要不要放「拉抢修群」按钮：已经拉过的、外部群的、本身就在抢修群里的单不放（点了也拉不成）；
+    所在平台不能建群的（钉钉、企业微信群）也不放。"""
+    if t.get("war_room") or t.get("status") != "open" or not channels.supports(t["chat_id"], "create_chat"):
         return False
     chat = await db.fetchone("SELECT external, settings FROM chats WHERE chat_id=?", (t["chat_id"],))
     return not (chat and (chat.get("external") or is_war_room(chat)))
@@ -105,7 +106,9 @@ async def _members(t: dict, actor: str) -> list[str]:
     return out[:MAX_MEMBERS]
 
 
-def _fail_text(e: feishu.FeishuError) -> str:
+def _fail_text(e: channels.ChannelError) -> str:
+    if isinstance(e, channels.Unsupported):
+        return f"{channels.label_of(e.platform)}群里不能由 {get_settings().bot_name} 建抢修群，进展就在本群跟"
     if e.code in (99991672, 230027):
         return "应用还没开通建群权限（im:chat 或 im:chat:create），开通后再试"
     if e.code in (232024, 232043, 232030):
@@ -118,7 +121,7 @@ async def maybe_auto(tid: int) -> None:
     from . import tickets
 
     t = await tickets.get(tid)
-    if not t or t.get("war_room") or t["status"] != "open":
+    if not t or t.get("war_room") or t["status"] != "open" or not channels.supports(t["chat_id"], "create_chat"):
         return
     chat = await people.ensure_chat(t["chat_id"])
     if not chat or chat.get("external") or is_war_room(chat):
@@ -159,17 +162,19 @@ async def open_for(tid: int, actor: str, reason: str = "", tell_origin: bool = T
     name = _name(t)
     bot = get_settings().bot_name
     desc, uuid = f"#{tid} {t['title']}（{bot} 临时组建的抢修群）", f"collie-wr-{tid}-{t['created_at']}"
-    own = feishu.OWN_APPS.get(t.get("agent") or "")  # 跟这张单的助手有自己的机器人：一起拉进群，卡片由它发
+    # 跟这张单的助手有自己的飞书机器人：一起拉进群，卡片由它发（只有飞书群有这回事）
+    own = feishu.OWN_APPS.get(t.get("agent") or "") if channels.platform_of(t["chat_id"]) == "feishu" else None
     try:
         try:
-            info = await feishu.create_chat(name, members, desc, uuid=uuid, bot_ids=[own.app_id] if own else None)
-        except feishu.FeishuError as e:
+            info = await channels.create_chat(t["chat_id"], name, members, desc, uuid=uuid,
+                                              bot_ids=[own.app_id] if own else None)
+        except channels.ChannelError as e:
             if not own:
                 raise
             # 它的机器人拉不进（应用没发布、可用范围不含建群的人……）：不带它再建一次，群里由主机器人替它说
             log.warning("#%s 建抢修群时拉不进%s的机器人（%s），只拉人", tid, own.name, e)
-            info = await feishu.create_chat(name, members, desc, uuid=uuid + "-n")
-    except feishu.FeishuError as e:
+            info = await channels.create_chat(t["chat_id"], name, members, desc, uuid=uuid + "-n")
+    except channels.ChannelError as e:
         await db.release(key)
         log.warning("#%s 建抢修群失败：%s", tid, e)
         return False, _fail_text(e)
@@ -191,28 +196,28 @@ async def open_for(tid: int, actor: str, reason: str = "", tell_origin: bool = T
                                                       "reason": reason})
     t = await tickets.get(tid)
 
-    pulled = " ".join(feishu.at(x) for x in members)
+    pulled = " ".join(channels.at(x) for x in members)
     try:
-        await feishu.send_text(chat_id, f"这个群由 {bot} 临时组建，跟进 #{tid}「{t['title']}」，已拉入 {pulled}，"
+        await channels.send_text(chat_id, f"这个群由 {bot} 临时组建，跟进 #{tid}「{t['title']}」，已拉入 {pulled}，"
                                         f"进度和验收都在本群同步。")
-    except feishu.FeishuError as e:
+    except channels.ChannelError as e:
         log.warning("抢修群 %s 发说明失败：%s", chat_id, e)
     try:
         with agents.speaking(t):
-            mid = await feishu.send_card(chat_id, cards.ticket_card(t, in_war_room=True,
+            mid = await channels.send_card(chat_id, cards.ticket_card(t, in_war_room=True,
                                                                     proxy=await delegations.for_ticket(t)))
         await db.execute("UPDATE ticket_links SET card_message_id=? WHERE ticket_id=? AND chat_id=?", (mid, tid, chat_id))
-    except feishu.FeishuError as e:
+    except channels.ChannelError as e:
         log.warning("抢修群 %s 发工单卡片失败：%s", chat_id, e)
     if tell_origin:
         try:
             text = f"已拉抢修群「{name}」，#{tid} 的进展在那边同步。"
             with agents.speaking(t):
                 if t.get("card_message_id"):
-                    await feishu.reply_text(t["card_message_id"], text)
+                    await channels.reply_text(t["card_message_id"], text)
                 else:
-                    await feishu.send_text(t["chat_id"], text)
-        except feishu.FeishuError as e:
+                    await channels.send_text(t["chat_id"], text)
+        except channels.ChannelError as e:
             log.warning("#%s 在原群说明抢修群失败：%s", tid, e)
     await tickets.refresh(t)  # 原卡片去掉「拉抢修群」按钮，写上进展在抢修群同步
     names = [await people.name_of(x, t["chat_id"]) for x in members]
@@ -230,8 +235,8 @@ async def wrap_up(t: dict, experience_id: int | None = None) -> None:
     owner = await people.name_of(t["assignee_open_id"], t["chat_id"]) if t.get("assignee_open_id") else ""
     try:
         with agents.speaking(t):
-            await feishu.send_card(chat_id, cards.war_room_summary_card(t, owner, experience_id))
-    except feishu.FeishuError as e:
+            await channels.send_card(chat_id, cards.war_room_summary_card(t, owner, experience_id))
+    except channels.ChannelError as e:
         log.warning("抢修群 %s 发处理小结失败：%s", chat_id, e)
     row = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (chat_id,))
     name = (row or {}).get("name") or _name(t)
@@ -241,14 +246,14 @@ async def wrap_up(t: dict, experience_id: int | None = None) -> None:
                 else f"已撤单，抢修群「{name}」保留")
         try:
             with agents.speaking(t):
-                await feishu.reply_text(t["card_message_id"], f"#{t['id']}「{t['title']}」{done}")
-        except feishu.FeishuError as e:
+                await channels.reply_text(t["card_message_id"], f"#{t['id']}「{t['title']}」{done}")
+        except channels.ChannelError as e:
             log.warning("#%s 在原群说结案失败：%s", t["id"], e)
     prefix = CLOSED_PREFIX[t["status"]]
     if any(name.startswith(p) for p in CLOSED_PREFIX.values()):
         return
     try:
-        await feishu.rename_chat(chat_id, prefix + name)
+        await channels.rename_chat(chat_id, prefix + name)
         await db.execute("UPDATE chats SET name=? WHERE chat_id=?", (prefix + name, chat_id))
-    except feishu.FeishuError as e:
+    except channels.ChannelError as e:
         log.warning("抢修群 %s 改群名失败：%s", chat_id, e)

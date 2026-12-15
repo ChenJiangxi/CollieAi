@@ -9,7 +9,7 @@
 import json
 import logging
 
-from . import cards, db, feishu, learning, people
+from . import cards, channels, db, learning, people
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -42,10 +42,10 @@ async def _rules() -> None:
         await db.execute("UPDATE decisions SET reviewed_at=? WHERE id=?", (tu.now(), d["id"]))  # 问过就算，免得天天问
         card = cards.rule_review_card(d, tu.duration(tu.now() - d["created_at"]), (n or {}).get("n", 0))
         try:
-            mid = await feishu.send_card(d["chat_id"], card)
+            mid = await channels.send_card(d["chat_id"], card)
             if d.get("decided_by"):
-                await feishu.reply_text(mid, f"{feishu.at(d['decided_by'])} 这条是你定的，看一下还在不在执行。")
-        except feishu.FeishuError as e:
+                await channels.reply_text(mid, f"{channels.at(d['decided_by'])} 这条是你定的，看一下还在不在执行。")
+        except channels.ChannelError as e:
             log.warning("发规矩复查失败：%s", e)
 
 
@@ -62,10 +62,10 @@ async def _standards() -> None:
         await db.execute("UPDATE standards SET reviewed_at=? WHERE id=?", (tu.now(), s["id"]))
         targets = await people.escalation_targets(s["chat_id"])
         try:
-            mid = await feishu.send_card(s["chat_id"], cards.standard_review_card(s, used, worked))
+            mid = await channels.send_card(s["chat_id"], cards.standard_review_card(s, used, worked))
             if targets:
-                await feishu.reply_text(mid, " ".join(feishu.at(x) for x in targets) + f" 标准做法 S-{s['id']} 最近不太管用，看一下要不要修订。")
-        except feishu.FeishuError as e:
+                await channels.reply_text(mid, " ".join(channels.at(x) for x in targets) + f" 标准做法 S-{s['id']} 最近不太管用，看一下要不要修订。")
+        except channels.ChannelError as e:
             log.warning("发标准做法复查失败：%s", e)
 
 

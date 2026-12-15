@@ -25,7 +25,7 @@ import json
 import logging
 import re
 
-from . import cards, db, delegations, feishu, people, roles
+from . import cards, channels, db, delegations, people, roles
 from . import timeutil as tu
 from .config import get_settings
 
@@ -253,8 +253,8 @@ def card(a: dict, active: bool = True) -> dict:
 async def refresh(a: dict) -> None:
     if a.get("card_message_id"):
         try:
-            await feishu.patch_card(a["card_message_id"], card(a))
-        except feishu.FeishuError as e:
+            await channels.patch_card(a["card_message_id"], card(a))
+        except channels.ChannelError as e:
             log.warning("更新审批卡 %s 失败：%s", code(a["id"]), e)
 
 
@@ -330,14 +330,14 @@ async def advance(aid: int, first: bool = False) -> None:
     old_card = a.get("card_message_id") or ""
     if old_card:  # 上一级的卡改成「已转下一级」
         try:
-            await feishu.patch_card(old_card, card(a, active=False))
-        except feishu.FeishuError as e:
+            await channels.patch_card(old_card, card(a, active=False))
+        except channels.ChannelError as e:
             log.warning("更新审批卡 %s 失败：%s", code(aid), e)
     mid, chat_id = (old_card, a.get("post_chat") or a["chat_id"]) if old_card else await _where(a, t)
     new_card = ""
     try:
-        new_card = await (feishu.reply_card(mid, card(a)) if mid else feishu.send_card(chat_id, card(a)))
-    except feishu.FeishuError as e:
+        new_card = await (channels.reply_card(mid, card(a)) if mid else channels.send_card(chat_id, card(a)))
+    except channels.ChannelError as e:
         log.warning("发审批卡 %s 失败：%s", code(aid), e)
     if new_card:
         await db.execute("UPDATE approvals SET card_message_id=? WHERE id=?", (new_card, aid))
@@ -353,10 +353,10 @@ async def advance(aid: int, first: bool = False) -> None:
         text += f"（{'、'.join(auto)}这一级是发起人本人，已直接通过）"
     try:
         if new_card:
-            await feishu.reply_text(new_card, text)
+            await channels.reply_text(new_card, text)
         else:
-            await feishu.send_text(chat_id, text)
-    except feishu.FeishuError as e:
+            await channels.send_text(chat_id, text)
+    except channels.ChannelError as e:
         log.warning("审批 %s 通知失败：%s", code(aid), e)
 
 
@@ -441,10 +441,10 @@ async def _finish(a: dict, ok: bool) -> None:
                                    (f"：{bad['comment']}" if bad.get("comment") else ""), bad.get("by") or "bot")
     try:
         if a.get("card_message_id"):
-            await feishu.reply_text(a["card_message_id"], text)
+            await channels.reply_text(a["card_message_id"], text)
         else:
-            await feishu.send_text(a.get("post_chat") or chat_id, text)
-    except feishu.FeishuError as e:
+            await channels.send_text(a.get("post_chat") or chat_id, text)
+    except channels.ChannelError as e:
         log.warning("审批 %s 结果通知失败：%s", code(a["id"]), e)
 
 
@@ -483,9 +483,9 @@ async def cancel(aid: int, actor: str, reason: str = "") -> tuple[bool, str]:
         name = await people.name_of(actor, a["chat_id"])
         try:
             if a.get("card_message_id"):
-                await feishu.reply_text(a["card_message_id"], f"{name} 撤回了 {code(aid)}「{a['title']}」" +
+                await channels.reply_text(a["card_message_id"], f"{name} 撤回了 {code(aid)}「{a['title']}」" +
                                         (f"：{reason}" if reason else "") + "。")
-        except feishu.FeishuError as e:
+        except channels.ChannelError as e:
             log.warning("审批 %s 撤回通知失败：%s", code(aid), e)
     return True, f"已撤回 {code(aid)}"
 
@@ -547,10 +547,10 @@ async def remind_due() -> None:
                 f"请在审批卡上点「同意」或「驳回」。")
         try:
             if a.get("card_message_id"):
-                await feishu.reply_text(a["card_message_id"], text)
+                await channels.reply_text(a["card_message_id"], text)
             else:
-                await feishu.send_text(a.get("post_chat") or a["chat_id"], text)
-        except feishu.FeishuError as e:
+                await channels.send_text(a.get("post_chat") or a["chat_id"], text)
+        except channels.ChannelError as e:
             log.warning("审批 %s 提醒失败：%s", code(a["id"]), e)
 
 

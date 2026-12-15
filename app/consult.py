@@ -24,8 +24,8 @@ import json
 import logging
 import re
 
-from . import agents, bg, cards, db, decisions, delegations, entities, feishu, knowledge, learning, llm, people, \
-    prompts, usage, warroom
+from . import (agents, bg, cards, channels, db, decisions, delegations, entities, knowledge, learning, llm, people,
+               prompts, usage, warroom)
 from . import timeutil as tu
 from .config import get_settings
 from .expertise import norm
@@ -226,10 +226,10 @@ def _names(keys: list[str]) -> list[str]:
 async def _post(t: dict, speaker: str, text: str = "", card: dict | None = None) -> str:
     """在工单卡片下面（拉了抢修群就在抢修群）说一句或发一张卡，speaker 是谁说（空串是 Collie）。返回消息号。"""
     mid, chat_id = await warroom.target(t)
-    with feishu.speaking_as(speaker):
+    with channels.speaking_as(speaker):
         if card is not None:
-            return await (feishu.reply_card(mid, card) if mid else feishu.send_card(chat_id, card))
-        return await (feishu.reply_text(mid, text) if mid else feishu.send_text(chat_id, text))
+            return await (channels.reply_card(mid, card) if mid else channels.send_card(chat_id, card))
+        return await (channels.reply_text(mid, text) if mid else channels.send_text(chat_id, text))
 
 
 async def deciders(t: dict) -> list[str]:
@@ -415,7 +415,7 @@ async def _run(cid: int) -> None:
             try:
                 await _post(t, lead, f"{who + ' ' if who else ''}#{t['id']}「{t['title']}」牵涉{fields}，我请"
                                      f"{'、'.join(n for n in names if n != lead_name)}一起会商，意见出来后发在这里，{ask}。")
-            except feishu.FeishuError as e:
+            except channels.ChannelError as e:
                 log.warning("#%s 会商开场白没发出去：%s", t["id"], e)
 
         source = await material(t, c.get("focus") or "")
@@ -440,7 +440,7 @@ async def _run(cid: int) -> None:
         try:
             mid = await _post(t, "", card=await card_for(c, t))
             await db.execute("UPDATE consults SET card_message_id=? WHERE id=?", (mid or "", cid))
-        except feishu.FeishuError as e:  # 卡片没发出去：结论还能 @Collie「#12 就按做法 2」定，看板上也看得到各方意见
+        except channels.ChannelError as e:  # 卡片没发出去：结论还能 @Collie「#12 就按做法 2」定，看板上也看得到各方意见
             log.warning("#%s 会商卡片没发出去：%s", t["id"], e)
         await tickets.log_event(t["id"], "bot", "consult", {
             "consult": cid, "action": "done", "agents": [k for k, o in opinions.items() if not o.get("error")],
@@ -475,7 +475,7 @@ async def card_for(c: dict, t: dict) -> dict:
         cover = await delegations.cover(ids, t["chat_id"])
         parts = []  # 不能写成带 await 的生成器表达式交给 join：那是异步生成器，join 会报错
         for x in ids:
-            parts.append(feishu.card_at(cover.get(x) or x)
+            parts.append(channels.card_at(cover.get(x) or x)
                          + (f"（代 {await people.name_of(x, t['chat_id'])}）" if cover.get(x) else ""))
         who = " ".join(parts)
     return cards.consult_card(c, t, said, _load(c, "summary"), head, who)
@@ -525,9 +525,9 @@ async def decide(cid: int, actor: str, option: int = -1, text: str = "") -> tupl
     t = await tickets.get(t["id"])
     if c.get("card_message_id"):
         try:
-            with feishu.speaking_as(""):
-                await feishu.patch_card(c["card_message_id"], await card_for(c, t))
-        except feishu.FeishuError as e:
+            with channels.speaking_as(""):
+                await channels.patch_card(c["card_message_id"], await card_for(c, t))
+        except channels.ChannelError as e:
             log.warning("更新会商卡片 %s 失败：%s", cid, e)
     ids = [x for x in [t.get("assignee_open_id") or "", *tickets.collaborators_of(t)] if x and x != actor]
     ids = [x for x in ids if not await delegations.acts_for(actor, [x], t["chat_id"])]
@@ -535,7 +535,7 @@ async def decide(cid: int, actor: str, option: int = -1, text: str = "") -> tupl
         try:
             await _post(t, "", f"{await delegations.mentions(ids, t['chat_id'])} #{t['id']} 会商结论定了（{who}）："
                                f"{conclusion}。按这个推进，有变化在群里说。")
-        except feishu.FeishuError as e:
+        except channels.ChannelError as e:
             log.warning("#%s 通知会商结论失败：%s", t["id"], e)
     return True, f"已定：{conclusion}"
 

@@ -18,7 +18,7 @@ from lark_oapi.api.minutes.v1 import P2MinutesMinuteGeneratedV1
 from lark_oapi.event.callback.model.p2_card_action_trigger import (
     CallBackCard, CallBackToast, P2CardActionTrigger, P2CardActionTriggerResponse)
 
-from . import agents, alarms, assistant, cards, db, extractor, feishu, llm, minutes, people, tickets, usage
+from . import agents, alarms, assistant, cards, channels, db, extractor, feishu, llm, minutes, people, tickets, usage
 from . import timeutil as tu
 from .config import get_settings
 
@@ -121,7 +121,7 @@ async def describe_images(message_id: str, msg_type: str, content: str, text: st
     if not keys or not llm.vision_enabled() or await usage.paused():  # 超了每天的模型预算就不看图
         return text
     for key in keys:
-        data, mime = await feishu.download_resource(message_id, key, "image")
+        data, mime = await channels.download_resource(message_id, key, "image")
         desc = await llm.describe_image(data, mime) if data else ""
         if desc:
             text = text.replace("[图片]", f"[图片：{desc}]", 1) if "[图片]" in text else f"{text} [图片：{desc}]"
@@ -131,6 +131,8 @@ async def describe_images(message_id: str, msg_type: str, content: str, text: st
 # ---------- 处理（在主事件循环里跑） ----------
 
 async def on_message(ev: dict) -> None:
+    """收到一条群消息或私聊。飞书事件原样进来；钉钉、企业微信的消息由各自的适配层整理成同样的格式
+    （channels.inbound_message，编号带平台前缀，@ 了机器人时 message.mentions_bot 为真）。"""
     msg = ev.get("message") or {}
     sender = ev.get("sender") or {}
     message_id = msg.get("message_id") or ""
@@ -142,6 +144,7 @@ async def on_message(ev: dict) -> None:
     sender_open_id = ((sender.get("sender_id") or {}).get("open_id")) or ""
     sender_type = sender.get("sender_type") or "user"
     mentions_bot = any(((m.get("id") or {}).get("open_id")) == BOT_OPEN_ID for m in mentions) if BOT_OPEN_ID else False
+    mentions_bot = mentions_bot or bool(msg.get("mentions_bot"))  # 其他平台的适配层自己判断（channels.inbound_message）
     named = agents.mentioned(mentions) if chat_type != "p2p" else ""  # @ 了某个岗位助手自己的机器人：当成问它
     mentions_bot = mentions_bot or bool(named)
     text = message_text(msg.get("message_type") or "text", msg.get("content") or "", mentions)
@@ -152,10 +155,10 @@ async def on_message(ev: dict) -> None:
         return
     rid = await db.insert_ignore(
         "INSERT OR IGNORE INTO messages(message_id, chat_id, chat_type, sender_open_id, sender_type, msg_type, text,"
-        " parent_id, root_id, mentions_bot, processed, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        " parent_id, root_id, mentions_bot, processed, platform, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (message_id, chat_id, chat_type, sender_open_id, sender_type, msg.get("message_type") or "", text,
          msg.get("parent_id") or "", msg.get("root_id") or "", 1 if mentions_bot else 0,
-         1 if (mentions_bot or chat_type == "p2p") else 0, created))
+         1 if (mentions_bot or chat_type == "p2p") else 0, channels.platform_of(chat_id), created))
     if not rid:
         return
 
@@ -222,8 +225,8 @@ async def on_bot_added(ev: dict) -> None:
         return
     await people.ensure_chat(chat_id, force=True)
     try:
-        await feishu.send_card(chat_id, cards.welcome_card(get_settings().bot_name))
-    except feishu.FeishuError as e:
+        await channels.send_card(chat_id, cards.welcome_card(get_settings().bot_name))
+    except channels.ChannelError as e:
         log.warning("发欢迎卡片失败：%s", e)
 
 
@@ -401,8 +404,8 @@ async def _card_action_late_aware(value: dict, operator: str, message_id: str, c
     text, kind, card = await on_card_action(value, operator, chat_id)
     if timed_out.is_set() and kind == "error" and message_id:
         try:
-            await feishu.reply_text(message_id, f"{feishu.at(operator)} {text}")
-        except feishu.FeishuError as e:
+            await channels.reply_text(message_id, f"{channels.at(operator)} {text}")
+        except channels.ChannelError as e:
             log.warning("补发按钮结果失败：%s", e)
     return text, kind, card
 

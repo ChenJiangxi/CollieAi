@@ -22,7 +22,7 @@
 
 import logging
 
-from . import agents, cards, db, delegations, entities, feishu, people, report, tickets, warroom
+from . import agents, cards, channels, db, delegations, entities, people, report, tickets, warroom
 from . import timeutil as tu
 from .config import get_settings
 from .expertise import concentration, norm
@@ -81,9 +81,9 @@ async def _say(agent: str, t: dict, text: str) -> str:
     """关于这张单说一句：回在卡片下面（拉了抢修群的发在抢修群），由管这项巡检的助手说。返回消息号。"""
     mid, chat_id = await warroom.target(t)
     try:
-        with feishu.speaking_as(agent):
-            return await (feishu.reply_text(mid, text) if mid else feishu.send_text(chat_id, text))
-    except feishu.FeishuError as e:
+        with channels.speaking_as(agent):
+            return await (channels.reply_text(mid, text) if mid else channels.send_text(chat_id, text))
+    except channels.ChannelError as e:
         log.warning("#%s 巡检提醒发送失败：%s", t["id"], e)
         return ""
 
@@ -182,10 +182,10 @@ async def _delivery() -> None:
             "提前看了一下交付：这张按以往同类问题的用时，可能赶不上截止——"
         text = head + "\n" + "\n".join(lines) + "\n需要的话早点调整截止时间、找人帮忙，或者在群里说一下卡在哪。"
         try:
-            with feishu.speaking_as(owner):  # 只有一张就回在它的卡片下面
-                await (feishu.reply_text(items[0][2], text) if len(items) == 1 and items[0][2]
-                       else feishu.send_text(chat_id, text))
-        except feishu.FeishuError as e:
+            with channels.speaking_as(owner):  # 只有一张就回在它的卡片下面
+                await (channels.reply_text(items[0][2], text) if len(items) == 1 and items[0][2]
+                       else channels.send_text(chat_id, text))
+        except channels.ChannelError as e:
             log.warning("群 %s 交付风险提醒发送失败：%s", chat_id, e)
 
 
@@ -236,9 +236,9 @@ async def _key_person() -> None:
                       f"之后{name}接这类单时会拉上他一起看。")
             await record(owner, chat_id, "key_person", key, None, f"{r['kind']}「{r['label']}」的单大多靠{name}")
             try:
-                with feishu.speaking_as(owner):
-                    await feishu.send_text(chat_id, text)
-            except feishu.FeishuError as e:
+                with channels.speaking_as(owner):
+                    await channels.send_text(chat_id, text)
+            except channels.ChannelError as e:
                 log.warning("群 %s 关键人提醒发送失败：%s", chat_id, e)
             said += 1
 
@@ -342,9 +342,9 @@ async def briefs_due() -> None:
                 continue
             mid = ""
             try:
-                with feishu.speaking_as(a["key"]):
-                    mid = await feishu.send_text(chat["chat_id"], text)
-            except feishu.FeishuError as e:
+                with channels.speaking_as(a["key"]):
+                    mid = await channels.send_text(chat["chat_id"], text)
+            except channels.ChannelError as e:
                 log.warning("%s 给群 %s 的小结发送失败：%s", a["name"], chat["chat_id"], e)
             await db.execute("UPDATE agent_briefs SET text=?, message_id=? WHERE agent=? AND chat_id=? AND day=?",
                              (text, mid or "", a["key"], chat["chat_id"], today))

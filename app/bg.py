@@ -9,8 +9,8 @@ _tasks: set[asyncio.Task] = set()
 
 
 def spawn(coro, name: str = "") -> asyncio.Task:
-    # 后台任务不继承「现在谁在说话」（feishu.SPEAKER）：要用岗位助手身份发言的地方自己设
-    from .feishu import SPEAKER
+    # 后台任务不继承「现在谁在说话」（channels.voice.SPEAKER）：要用岗位助手身份发言的地方自己设
+    from .channels.voice import SPEAKER
     ctx = contextvars.copy_context()
     ctx.run(SPEAKER.set, "")
     t = asyncio.get_running_loop().create_task(coro, name=name or None, context=ctx)

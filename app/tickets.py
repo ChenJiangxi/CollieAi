@@ -10,8 +10,8 @@ actor 是飞书 open_id，机器人按群聊自动做的记 "bot"，在多维表
 import json
 import logging
 
-from . import (agents, bg, bitable, cards, db, delegations, entities, feishu, knowledge, learning, links, people, roles,
-               signoff, transfer, warroom)
+from . import (agents, bg, bitable, cards, channels, db, delegations, entities, knowledge, learning, links, people,
+               roles, signoff, transfer, warroom)
 from . import timeutil as tu
 from .config import get_settings
 
@@ -34,7 +34,7 @@ collaborators_of = cards.collaborators  # 协办人 open_id 列表（不含现�
 
 def at_collaborators(t: dict) -> str:
     """文本消息里 @ 全部协办人（到期提醒、退回、交给你了这些地方和负责人一起 @）。"""
-    return " ".join(feishu.at(x) for x in collaborators_of(t))
+    return " ".join(channels.at(x) for x in collaborators_of(t))
 
 
 async def active_in_chat(chat_id: str) -> list[dict]:
@@ -65,9 +65,9 @@ async def refresh(t: dict, footer: str = "") -> None:
     if t.get("card_message_id"):
         try:
             with agents.speaking(t):
-                await feishu.patch_card(t["card_message_id"], cards.ticket_card(
+                await channels.patch_card(t["card_message_id"], cards.ticket_card(
                     t, footer, war_room_button=await warroom.offer_button(t), proxy=await delegations.for_ticket(t)))
-        except feishu.FeishuError as e:
+        except channels.ChannelError as e:
             log.warning("更新 #%s 卡片失败：%s", t["id"], e)
     bg.spawn(bitable.sync_ticket(t), f"sync_ticket_{t['id']}")
     bg.spawn(links.refresh(t, footer), f"links_{t['id']}")
@@ -82,10 +82,10 @@ async def _say(t: dict, text: str, origin: bool = False) -> None:
     try:
         with agents.speaking(t):
             if mid:
-                await feishu.reply_text(mid, text)
+                await channels.reply_text(mid, text)
             else:
-                await feishu.send_text(chat_id, text)
-    except feishu.FeishuError as e:
+                await channels.send_text(chat_id, text)
+    except channels.ChannelError as e:
         log.warning("在 #%s 下发消息失败：%s", t["id"], e)
 
 
@@ -138,9 +138,9 @@ async def _dm_stuck(t: dict, open_id: str, what: str, stuck: list[dict]) -> bool
             f"这张单在群{groups}里跟进，我没能拉你进群（{stuck[0]['why']}），"
             f"请找{'群主 ' + owner if owner else '群主'}拉你进去。进群前想了解这张单，可以直接私聊问我。")
     try:
-        await feishu.send_text_to_user(open_id, text)
+        await channels.send_text_to_user(open_id, text)
         return True
-    except feishu.FeishuError as e:
+    except channels.ChannelError as e:
         log.warning("私信 %s 说明 #%s 失败：%s", open_id, t["id"], e)
         return False
 
@@ -216,7 +216,7 @@ async def set_collaborators(tid: int, add: list[str] | None = None, remove: list
     if notify and added and t["status"] != "draft":
         lead = f"负责人 {await people.name_of(owner, t['chat_id'])}，" if owner else "还没定负责人，"
         proxy = await _proxy_clause(t, added, actor, "协办人")  # 加的协办人在请假：同时 @ 代理人
-        await _say(t, " ".join(feishu.at(x) for x in added) + f" #{tid}「{t['title']}」请你一起协办（{lead}"
+        await _say(t, " ".join(channels.at(x) for x in added) + f" #{tid}「{t['title']}」请你一起协办（{lead}"
                       f"截止 {tu.fmt(t.get('due_at'))}）{proxy}。有进展直接在群里说，处理完也可以点「处理完了」。" +
                    (f"{'；'.join(pulls)}。" if pulls else ""))
     out = []
@@ -262,7 +262,7 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
         pulled = await _bring_team(t, actor)
         if assignee:
             proxy = await _proxy_clause(t, [assignee], actor)
-            await _say(t, f"{feishu.at(assignee)} #{tid}「{t['title']}」交给你了{proxy}{_collab_clause(t)}，"
+            await _say(t, f"{channels.at(assignee)} #{tid}「{t['title']}」交给你了{proxy}{_collab_clause(t)}，"
                           f"截止 {tu.fmt(due_at)}。" + (f"{pulled}。" if pulled else ""))
         else:
             await _say(t, f"{at_collaborators(t)} #{tid}「{t['title']}」请你们一起协办，还没定负责人，"
@@ -284,12 +284,12 @@ async def post_card(t: dict, reply_to: str = "") -> bool:
         with agents.speaking(t):
             if reply_to:
                 try:
-                    mid = await feishu.reply_card(reply_to, card)
-                except feishu.FeishuError:
-                    mid = await feishu.send_card(t["chat_id"], card)
+                    mid = await channels.reply_card(reply_to, card)
+                except channels.ChannelError:
+                    mid = await channels.send_card(t["chat_id"], card)
             else:
-                mid = await feishu.send_card(t["chat_id"], card)
-    except feishu.FeishuError as e:
+                mid = await channels.send_card(t["chat_id"], card)
+    except channels.ChannelError as e:
         log.error("发 #%s 卡片失败：%s", t["id"], e)
     if mid:
         await db.execute("UPDATE tickets SET card_message_id=? WHERE id=?", (mid, t["id"]))
@@ -412,10 +412,10 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
         try:
             with agents.speaking(t):
                 if mid:
-                    await feishu.reply_card(mid, notice)
+                    await channels.reply_card(mid, notice)
                 else:
-                    await feishu.send_card(chat_id, notice)
-        except feishu.FeishuError as e:
+                    await channels.send_card(chat_id, notice)
+        except channels.ChannelError as e:
             log.warning("发改动说明失败：%s", e)
         new_owner = changes.get("assignee_open_id") or ""
         proxy = await _proxy_clause(t, [new_owner], actor) if new_owner else ""  # 新负责人请假：同时 @ 代理人
@@ -423,7 +423,7 @@ async def update(tid: int, changes: dict, actor: str = "bot", reason: str = "", 
             # 转交：后台写交接摘要（现象、已做、卡在哪、下一步），写好了连同「现在由你负责」一起 @ 新负责人
             bg.spawn(transfer.handover(tid, eid, old_owner, new_owner, actor, proxy), f"transfer_{tid}_{eid}")
         elif new_owner:
-            await _say(t, f"{feishu.at(new_owner)} #{tid}「{t['title']}」现在由你负责{proxy}，"
+            await _say(t, f"{channels.at(new_owner)} #{tid}「{t['title']}」现在由你负责{proxy}，"
                           f"截止 {tu.fmt(t.get('due_at'))}。")
         if new_agent != old_agent:  # 新助手接手时说一句
             await _agent_takeover(t, old_agent, f"类别改成了「{changes['category']}」")
@@ -536,7 +536,7 @@ async def confirm(tid: int, actor: str, announce: bool = True) -> tuple[bool, st
         pulled = "；".join(x for x in (pulled, proxy.strip("（）")) if x)
     if t.get("assignee_open_id"):
         if announce:
-            await _say(t, f"{feishu.at(t['assignee_open_id'])} #{tid}「{t['title']}」交给你了{proxy}{_collab_clause(t)}，"
+            await _say(t, f"{channels.at(t['assignee_open_id'])} #{tid}「{t['title']}」交给你了{proxy}{_collab_clause(t)}，"
                           f"截止 {tu.fmt(t.get('due_at'))}。{hint}" + (f"{pulled}。" if pulled else ""))
     elif announce:
         collab = f"{at_collaborators(t)} 已在协办；" if collaborators_of(t) else ""

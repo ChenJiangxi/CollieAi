@@ -7,7 +7,7 @@
 import logging
 from datetime import timedelta
 
-from . import cards, db, feishu, llm, people
+from . import cards, channels, db, llm, people
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -126,7 +126,7 @@ async def due() -> None:
         if not has:
             continue
         try:
-            await feishu.send_card(chat["chat_id"], cards.plain_card(text, f"交接班 · {chat.get('name') or ''}".strip(" ·"),
+            await channels.send_card(chat["chat_id"], cards.plain_card(text, f"交接班 · {chat.get('name') or ''}".strip(" ·"),
                                                                      "orange"))
-        except feishu.FeishuError as e:
+        except channels.ChannelError as e:
             log.warning("群 %s 交接班摘要发送失败：%s", chat["chat_id"], e)
