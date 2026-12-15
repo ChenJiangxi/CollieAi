@@ -3,7 +3,7 @@
 
 import json
 
-from .. import db, identity, people, roles
+from .. import db, fulltext, identity, people, roles
 from .. import timeutil as tu
 
 STAMPING = "oc_sim_stamping"
@@ -459,7 +459,7 @@ async def run() -> None:
             " duration_seconds, handler_open_id, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (chat_id, title, symptom, cause, action, equipment, part, process, keywords, spent, handler, now - ago))
         body = " ".join([title, symptom, cause, action, equipment, part, process, keywords])
-        await db.execute("INSERT INTO experiences_fts(rowid, body) VALUES(?, ?)", (eid, body))
+        await fulltext.put("e", eid, body)
 
     for (chat_id, title, equipment, part, process, category, handler, reporter, ago, spent, due_in, result) in HISTORY:
         created = now - ago * 86400
@@ -502,13 +502,12 @@ async def run() -> None:
          json.dumps(["试拧 20 次全部在公差内"], ensure_ascii=False),
          json.dumps(["换下的扳手不要放回工位"], ensure_ascii=False), json.dumps([e_torque["id"]] if e_torque else []),
          now - 10 * 86400, now - 12 * 86400, now - 10 * 86400))
-    await db.execute("INSERT INTO standards_fts(rowid, body) VALUES(?, ?)",
-                     (sid, "电动扭矩扳手扭矩不稳 总装拧紧工位电动扭矩扳手报扭矩不稳 总装 3 号工位 电动扭矩扳手 拧紧 " + " ".join(steps)))
+    await fulltext.put("s", sid, "电动扭矩扳手扭矩不稳 总装拧紧工位电动扭矩扳手报扭矩不稳 总装 3 号工位 电动扭矩扳手 拧紧 " + " ".join(steps))
     # 一条规矩
     did = await db.execute(
         "INSERT INTO decisions(chat_id, content, equipment, decided_by, created_at) VALUES(?,?,?,?,?)",
         (STAMPING, "模具修完必须首件复检合格，才能恢复生产", "冲压 B 线", "ou_sim_zhang", now - 20 * 86400))
-    await db.execute("INSERT INTO decisions_fts(rowid, body) VALUES(?, ?)", (did, "模具修完必须首件复检合格，才能恢复生产 冲压 B 线"))
+    await fulltext.put("d", did, "模具修完必须首件复检合格，才能恢复生产 冲压 B 线")
     await db.execute("UPDATE decisions SET reason=?, reviewed_at=? WHERE id=?",
                      ("以前修完模直接开线，连着出了两批开裂件", now - 20 * 86400, did))
     # 设备、件号的别名：「540T」就是「冲压 B 线 540T」

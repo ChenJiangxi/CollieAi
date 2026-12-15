@@ -13,7 +13,7 @@
 import json
 import re
 
-from . import db
+from . import bg, db, fulltext
 from . import timeutil as tu
 from .expertise import norm
 
@@ -118,14 +118,30 @@ async def merge(kind: str, keep: str, other: str) -> tuple[bool, str]:
     names.discard(a["name"])
     await db.execute("UPDATE entities SET aliases=? WHERE id=?", (json.dumps(sorted(names), ensure_ascii=False), a["id"]))
     field = {"设备": "equipment", "件号": "part"}.get(kind)
+    touched: dict[str, list[int]] = {}  # 全文索引里要重记的：写法改了的经验、标准做法、规矩
     if field:  # 历史记录统一写法
+        marks = ",".join("?" * len(names))
+        for k, table in (("e", "experiences"), ("s", "standards"), ("d", "decisions")):
+            touched[k] = [r["id"] for r in await db.fetchall(f"SELECT id FROM {table} WHERE {field} IN ({marks})",
+                                                             sorted(names))]
         for table in ("tickets", "experiences", "standards", "decisions"):
             for n in names:
                 await db.execute(f"UPDATE {table} SET {field}=? WHERE {field}=?", (a["name"], n))
     else:  # 客户、项目、供应商：约定挂在对象名上，也要统一，不然档案里查不到被并进来的那家的约定
+        # 索引里约定带着对象的别名（问「西南那边」也能找到），别名变了，原来挂在标准名上的也要重记
+        both = [*sorted(names), a["name"]]
+        touched["d"] = [r["id"] for r in await db.fetchall(
+            f"SELECT id FROM decisions WHERE subject_kind=? AND subject IN ({','.join('?' * len(both))})", [kind, *both])]
         for n in names:
             await db.execute("UPDATE decisions SET subject=? WHERE subject_kind=? AND subject=?", (a["name"], kind, n))
+    if any(touched.values()):
+        bg.spawn(_reindex(touched), "fulltext_reindex")
     return True, f"以后「{'」「'.join(sorted(names))}」都算「{a['name']}」"
+
+
+async def _reindex(touched: dict[str, list[int]]) -> None:
+    for kind, ids in touched.items():
+        await fulltext.reindex(kind, ids)
 
 
 async def profile(kind: str, text: str, chat_ids: list[str] | None) -> dict | None:

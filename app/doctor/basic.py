@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from .. import backup, db, feishu, preflight
+from .. import backup, db, feishu, fulltext, preflight
 from ..config import ROOT, get_settings
 from .report import FAIL, OK, Report, SKIP, WARN
 from .feishu_check import console_url
@@ -141,15 +141,7 @@ def check_db(r: Report) -> None:
     if db.is_pg():
         _check_pg(r)
         return
-    ver = sqlite3.sqlite_version
-    try:
-        con = sqlite3.connect(":memory:")
-        con.execute("CREATE VIRTUAL TABLE t USING fts5(body, tokenize='trigram')")
-        con.close()
-        r.add(OK, "SQLite", f"{ver}，支持全文检索")
-    except sqlite3.OperationalError as e:
-        r.add(FAIL, "SQLite", f"{ver} 不支持 trigram 全文检索（要 3.34 以上）：{e}",
-              "升级系统的 SQLite，或者用 Docker 部署（镜像里的版本够新）")
+    r.add(OK, "SQLite", sqlite3.sqlite_version)
 
     path = Path(s.db_path)
     parent = path.parent
@@ -171,6 +163,7 @@ def check_db(r: Report) -> None:
         r.add(OK, "数据文件", f"{path}，{size:.1f} MB；{counts}")
     except sqlite3.Error as e:
         r.add(FAIL, "数据文件", f"{path} 打不开：{e}", "文件可能损坏或不是 Collie 的库；先备份，再核对 DB_PATH")
+    _check_fulltext(r)
     free = shutil.disk_usage(parent).free / 1024 / 1024 / 1024
     if free < 1:
         r.add(WARN, "磁盘", f"{parent} 所在磁盘只剩 {free:.1f} GB", "清理磁盘，或者把 DB_PATH 放到大一点的盘上")
@@ -209,8 +202,26 @@ def _check_pg(r: Report) -> None:
             r.add(OK, "数据表", _counts())
         except db.errors() as e:
             r.add(FAIL, "数据表", f"读不了：{e.__class__.__name__}: {str(e)[:120]}", "核对 DATABASE_URL 里的用户对这个库有没有读写权限")
+        _check_fulltext(r)
         _check_approval_roles(r)
     _check_backup(r)
+
+
+def _check_fulltext(r: Report) -> None:
+    """全文索引是不是这一版的（升级后第一次启动服务时从原文重建）。"""
+    try:
+        con = db.readonly()
+        try:
+            row = con.execute("SELECT value FROM kv WHERE key='fulltext_version'").fetchone()
+        finally:
+            con.close()
+    except db.errors():
+        return
+    if row and row[0] == str(fulltext.VERSION):
+        r.add(OK, "全文索引", "三字索引表，两种库通用")
+    else:
+        r.add(WARN, "全文索引", "还是旧版的或还没建：下次启动服务时自动从原文重建（经验、文档多时要几十秒），重建前找以前类似的经验可能找不到",
+              "启动一次服务（python -m app.main）")
 
 
 def _identity_counts() -> tuple[int, int] | None:

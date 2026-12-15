@@ -6,7 +6,7 @@
 import json
 import logging
 
-from . import agents, cards, channels, db, entities, identity, knowledge, people
+from . import agents, cards, channels, db, entities, fulltext, identity, people
 from . import timeutil as tu
 from .expertise import same
 
@@ -15,6 +15,14 @@ log = logging.getLogger(__name__)
 
 def _body(d: dict) -> str:
     return " ".join(str(d.get(k) or "") for k in ("content", "reason", "subject", "equipment", "part", "process"))
+
+
+async def search_text(d: dict) -> str:
+    """进全文索引的文字：约定对象的别名也放进去，问「西南那边」也能找到。"""
+    if d.get("subject"):
+        e = await entities.resolve(d["subject_kind"], d["subject"])
+        d = {**d, "subject": " ".join([d["subject"], *db.json_list((e or {}).get("aliases"))])}
+    return _body(d)
 
 
 async def get(did: int) -> dict | None:
@@ -65,10 +73,7 @@ async def record(chat_id: str, content: str, decided_by: str = "", equipment: st
     else:
         await db.execute("UPDATE decisions SET reviewed_at=? WHERE id=?", (now, did))
     d = await get(did)
-    if d.get("subject"):  # 别名也放进检索，问「西南那边」也能找到
-        e = await entities.resolve(d["subject_kind"], d["subject"])
-        d = {**d, "subject": " ".join([d["subject"], *json.loads((e or {}).get("aliases") or "[]")])}
-    await db.execute("INSERT INTO decisions_fts(rowid, body) VALUES(?, ?)", (did, _body(d)))
+    await fulltext.put("d", did, await search_text(d))
     old = None
     replaces = parse_id(replaces)
     if replaces:
@@ -134,21 +139,14 @@ async def end(did: int, actor: str, how: str = "revoked", reason: str = "") -> t
 async def search(query: str, chat_ids: list[str] | None, limit: int = 8) -> list[dict]:
     if chat_ids is not None and not chat_ids:
         return []
-    expr, short = knowledge._match_expr(query)
+    grams, short = fulltext.terms(query)
     status = " AND d.status='active'"
     scope, sp = "", []
     if chat_ids is not None:
         scope = f" AND d.chat_id IN ({','.join('?' * len(chat_ids))})"
         sp = list(chat_ids)
-    found: dict[int, dict] = {}
-    if expr:
-        try:
-            for r in await db.fetchall(
-                    "SELECT d.* FROM decisions_fts f JOIN decisions d ON d.id=f.rowid WHERE decisions_fts MATCH ?"
-                    f"{status}{scope} ORDER BY bm25(decisions_fts) LIMIT ?", [expr, *sp, limit]):
-                found[r["id"]] = r
-        except Exception as e:
-            log.info("规矩全文检索失败，改用 LIKE：%s", e)
+    ids = await fulltext.match("d", grams, "JOIN decisions d ON d.id=g.doc_id", status + scope, sp, limit)
+    found: dict[int, dict] = {r["id"]: r for r in await fulltext.fetch("decisions", ids)}
     if len(found) < limit and short:
         like = " OR ".join("(d.content || d.equipment || d.part || d.process) LIKE ?" for _ in short)
         for r in await db.fetchall(f"SELECT d.* FROM decisions d WHERE ({like}){status}{scope} ORDER BY d.id DESC LIMIT ?",

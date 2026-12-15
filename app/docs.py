@@ -7,7 +7,7 @@
 import logging
 import re
 
-from . import bg, channels, db, feishu, knowledge, people
+from . import bg, channels, db, feishu, fulltext, people
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
@@ -52,8 +52,7 @@ async def save(chat_id: str, token: str, kind: str, url: str, title: str, conten
     now = tu.now()
     old = await db.fetchone("SELECT id FROM documents WHERE chat_id=? AND token=?", (chat_id, token))
     if old:
-        for c in await db.fetchall("SELECT id FROM doc_chunks WHERE doc_id=?", (old["id"],)):
-            await db.execute("DELETE FROM doc_chunks_fts WHERE rowid=?", (c["id"],))
+        await fulltext.drop_chunks(old["id"])
         await db.execute("DELETE FROM doc_chunks WHERE doc_id=?", (old["id"],))
         doc_id = old["id"]
         await db.execute("UPDATE documents SET title=?, url=?, updated_at=? WHERE id=?", (title, url, now, doc_id))
@@ -63,7 +62,7 @@ async def save(chat_id: str, token: str, kind: str, url: str, title: str, conten
     parts = chunks(content)
     for i, text in enumerate(parts):
         cid = await db.execute("INSERT INTO doc_chunks(doc_id, idx, text) VALUES(?,?,?)", (doc_id, i, text))
-        await db.execute("INSERT INTO doc_chunks_fts(rowid, body) VALUES(?, ?)", (cid, f"{title} {text}"))
+        await fulltext.put("c", cid, f"{title} {text}")
     await db.execute("UPDATE documents SET chunks=? WHERE id=?", (len(parts), doc_id))
     return {"id": doc_id, "title": title, "chunks": len(parts)}
 
@@ -108,20 +107,19 @@ async def search(query: str, chat_ids: list[str] | None, limit: int = 4) -> list
     """返回 [{title, url, text, chat_id}]，按相关度排。"""
     if chat_ids is not None and not chat_ids:
         return []
-    expr, short = knowledge._match_expr(query)
+    grams, short = fulltext.terms(query)
     scope, sp = "", []
     if chat_ids is not None:
         scope = f" AND d.chat_id IN ({','.join('?' * len(chat_ids))})"
         sp = list(chat_ids)
     rows: list[dict] = []
-    if expr:
-        try:
-            rows = await db.fetchall(
-                "SELECT c.text, d.title, d.url, d.chat_id, d.id AS doc_id FROM doc_chunks_fts f "
-                "JOIN doc_chunks c ON c.id=f.rowid JOIN documents d ON d.id=c.doc_id "
-                f"WHERE doc_chunks_fts MATCH ?{scope} ORDER BY bm25(doc_chunks_fts) LIMIT ?", [expr, *sp, limit])
-        except Exception as e:
-            log.info("文档全文检索失败：%s", e)
+    ids = await fulltext.match("c", grams, "JOIN doc_chunks c ON c.id=g.doc_id JOIN documents d ON d.id=c.doc_id",
+                               scope, sp, limit)
+    if ids:
+        got = {r.pop("chunk_id"): r for r in await db.fetchall(
+            "SELECT c.id AS chunk_id, c.text, d.title, d.url, d.chat_id, d.id AS doc_id FROM doc_chunks c "
+            f"JOIN documents d ON d.id=c.doc_id WHERE c.id IN ({','.join('?' * len(ids))})", ids)}
+        rows = [got[i] for i in ids if i in got]
     if not rows and short:
         like = " OR ".join("c.text LIKE ?" for _ in short)
         rows = await db.fetchall(

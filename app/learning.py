@@ -10,7 +10,7 @@
 import json
 import logging
 
-from . import agents, bg, cards, channels, db, entities, knowledge, llm, people
+from . import agents, bg, cards, channels, db, entities, fulltext, knowledge, llm, people
 from . import timeutil as tu
 from .expertise import norm, same, variants
 
@@ -51,20 +51,14 @@ async def search_standards(query: str, chat_ids: list[str] | None, limit: int = 
                            status: str = "approved") -> list[dict]:
     if chat_ids is not None and not chat_ids:
         return []
-    expr, short = knowledge._match_expr(query)
+    grams, short = fulltext.terms(query)
     scope, sp = "", []
     if chat_ids is not None:
         scope = f" AND s.chat_id IN ({','.join('?' * len(chat_ids))})"
         sp = list(chat_ids)
-    found: dict[int, dict] = {}
-    if expr:
-        try:
-            for r in await db.fetchall(
-                    "SELECT s.* FROM standards_fts f JOIN standards s ON s.id=f.rowid WHERE standards_fts MATCH ?"
-                    f" AND s.status=?{scope} ORDER BY bm25(standards_fts) LIMIT ?", [expr, status, *sp, limit]):
-                found[r["id"]] = r
-        except Exception as e:
-            log.info("标准做法全文检索失败：%s", e)
+    ids = await fulltext.match("s", grams, "JOIN standards s ON s.id=g.doc_id", f" AND s.status=?{scope}", [status, *sp],
+                               limit)
+    found: dict[int, dict] = {r["id"]: r for r in await fulltext.fetch("standards", ids)}
     if len(found) < limit and short:
         like = " OR ".join("(s.title || s.applies || s.equipment || s.part) LIKE ?" for _ in short)
         for r in await db.fetchall(f"SELECT s.* FROM standards s WHERE ({like}) AND s.status=?{scope} LIMIT ?",
@@ -328,11 +322,11 @@ async def decide_standard(sid: int, actor: str, approve: bool) -> tuple[bool, st
         return False, "群主、群负责人或管理员才能批准"
     now = tu.now()
     if approve:
-        # 带条件更新：两个人同时点批准，只有一个能改成功（另一个再插一次全文索引会报主键冲突）
+        # 带条件更新：两个人同时点批准，只有一个能改成功（只有它记全文索引、替换旧版、改卡片）
         if not await db.update("UPDATE standards SET status='approved', approved_by=?, approved_at=?, updated_at=? "
                                "WHERE id=? AND status='draft'", (actor, now, now, sid)):
             return False, "这份草稿已经处理过了"
-        await db.execute("INSERT INTO standards_fts(rowid, body) VALUES(?, ?)", (sid, std_body(s)))
+        await fulltext.put("s", sid, std_body(s))
         if s.get("supersedes") and await db.update(
                 "UPDATE standards SET status='superseded', updated_at=? WHERE id=? AND status='approved'",
                 (now, s["supersedes"])):

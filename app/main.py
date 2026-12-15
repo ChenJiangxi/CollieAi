@@ -18,8 +18,8 @@ import time
 
 import uvicorn
 
-from . import (agents, bg, bitable, channels, db, events, extractor, feishu, identity, llm, logsetup, ops, preflight,
-               roles, worker)
+from . import (agents, bg, bitable, channels, db, events, extractor, feishu, fulltext, identity, llm, logsetup, ops,
+               preflight, roles, worker)
 from .config import get_settings
 from .webhook import app
 
@@ -116,6 +116,7 @@ async def amain() -> None:
                  "用 PostgreSQL 时核对 DATABASE_URL 和库能不能连到，细项用 python -m app.doctor 查")
     logging.info("数据库：%s %s", "PostgreSQL" if db.is_pg() else "SQLite", db.where())
     await roles.migrate()  # 旧群设置里的负责人、验收人迁成角色（只在第一次有事做）
+    await fulltext.upgrade()  # 全文索引：升级到三字索引表后第一次启动从原文重建、删旧的 FTS5 表（只在第一次有事做）
     await agents.init()  # 岗位助手：补内置的、读进内存，旧工单第一次补归属
     await identity.init()  # 统一身份：群成员里没登记的账号登记上，账号和人的对应读进内存
     try:

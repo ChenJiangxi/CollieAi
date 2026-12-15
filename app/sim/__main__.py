@@ -32,7 +32,7 @@ if os.environ.get("SIM_AGENT_BOTS", "1") != "0":
         os.environ.setdefault(f"AGENT_{_key.upper()}_APP_ID", f"sim_app_{_key}")
         os.environ.setdefault(f"AGENT_{_key.upper()}_APP_SECRET", "sim")
 
-from .. import agents, db, events, identity, llm, logsetup, ops, preflight, roles, worker  # noqa: E402  环境变量要先于配置读取
+from .. import agents, db, events, fulltext, identity, llm, logsetup, ops, preflight, roles, worker  # noqa: E402  环境变量要先于配置读取
 from ..config import get_settings  # noqa: E402
 from ..webhook import app  # noqa: E402
 from . import backend, platforms, seed, web  # noqa: E402
@@ -53,6 +53,7 @@ async def amain() -> None:
         (ROOT / "data" / "sim_mes.db").unlink(missing_ok=True)
     await db.connect()
     await roles.migrate()
+    await fulltext.upgrade()  # 清空重来时库是空的，只记下版本；旧的演示库第一次升级时重建
     await backend.init()
     backend.install()
     platforms.install()  # 演示里的钉钉群、企业微信群：正式的渠道代码，平台接口换成演示表

@@ -3,8 +3,8 @@
 
 业务代码一律按 SQLite 的写法写 SQL，到 PostgreSQL 时由 _pg() 统一翻译：? 占位符、INSERT OR IGNORE / OR REPLACE、
 新行 id（自动加 RETURNING id）、LIKE（SQLite 对英文不分大小写，翻成 ILIKE）、关键字列名 similar 加引号、rowid；
-建表时 INTEGER 换 BIGINT、AUTOINCREMENT 换自增列、REAL 换 DOUBLE PRECISION。全文检索表（*_fts，FTS5）只有 SQLite 有，
-PostgreSQL 上读写它们的语句直接跳过（查询返回空，各处退到 LIKE），第 37 项换成两种库都能用的三字索引表。
+建表时 INTEGER 换 BIGINT、AUTOINCREMENT 换自增列、REAL 换 DOUBLE PRECISION、去掉 WITHOUT ROWID。
+全文检索不用 FTS5，是两种库都能用的三字索引表 search_grams（见 fulltext.py）。
 读回来的值也按 SQLite 的样子给：真假是 1/0，SUM、AVG 是 int 或 float（不出 Decimal）；Python 的 True/False 按 1/0 发。
 
 新写 SQL 时两种库都要能跑：
@@ -28,6 +28,7 @@ import asyncio
 import json
 import re
 import sqlite3
+from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -157,9 +158,6 @@ CREATE TABLE IF NOT EXISTS experiences (
 );
 
 CREATE INDEX IF NOT EXISTS experiences_ticket ON experiences(ticket_id);
-CREATE VIRTUAL TABLE IF NOT EXISTS experiences_fts USING fts5(
-  body, tokenize='trigram'
-);
 
 -- 给出的以前做法有没有被用上、用了管不管用（经验被检验）
 CREATE TABLE IF NOT EXISTS experience_uses (
@@ -199,7 +197,6 @@ CREATE TABLE IF NOT EXISTS standards (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
-CREATE VIRTUAL TABLE IF NOT EXISTS standards_fts USING fts5(body, tokenize='trigram');
 
 -- 同一设备或件号反复出问题时提醒过谁、什么时候
 CREATE TABLE IF NOT EXISTS recurrence_alerts (
@@ -227,7 +224,6 @@ CREATE TABLE IF NOT EXISTS decisions (
   ended_by TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS decisions_chat ON decisions(chat_id, status);
-CREATE VIRTUAL TABLE IF NOT EXISTS decisions_fts USING fts5(body, tokenize='trigram');
 
 -- 一张单牵涉到别的群：在那个群也挂一张同步卡片。kind：link 普通同步，war_room 为这张单临时建的抢修群
 CREATE TABLE IF NOT EXISTS ticket_links (
@@ -284,7 +280,16 @@ CREATE TABLE IF NOT EXISTS doc_chunks (
   idx INTEGER NOT NULL,
   text TEXT NOT NULL
 );
-CREATE VIRTUAL TABLE IF NOT EXISTS doc_chunks_fts USING fts5(body, tokenize='trigram');
+
+-- 全文检索的三字索引（见 fulltext.py）：经验、标准做法、规矩、文档段落的文字切成三个字一组，一组一行。
+-- kind：e 经验、s 标准做法、d 规矩、c 文档段落；doc_id 是那张表的 id
+CREATE TABLE IF NOT EXISTS search_grams (
+  kind TEXT NOT NULL,
+  gram TEXT NOT NULL,
+  doc_id INTEGER NOT NULL,
+  PRIMARY KEY (kind, gram, doc_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS search_grams_doc ON search_grams(kind, doc_id);
 
 -- 用大白话查业务数据：每次查了什么、生成的 SQL，留底备查
 CREATE TABLE IF NOT EXISTS data_queries (
@@ -700,6 +705,23 @@ async def connect() -> None:
         _conn = c
 
 
+@asynccontextmanager
+async def bulk():
+    """大批写入（升级时重建全文索引）：SQLite 上包成一个事务，省掉每条语句各提交一次。只在启动时、
+    别的任务还没开始写库时用；出错也提交已写的部分（不回滚，免得连带撤掉别处同时写进来的）。
+    PostgreSQL 上不包：连接池里每条语句各取一个连接，各自提交。"""
+    await connect()
+    if _conn is None:
+        yield
+        return
+    await _conn.execute("BEGIN")
+    try:
+        yield
+    finally:
+        if _conn.in_transaction:  # SQLite 自己回滚了（磁盘满等）就没有事务可提交，别用提交的报错盖掉原来的错
+            await _conn.execute("COMMIT")
+
+
 async def close() -> None:
     global _conn, _pool
     if _conn is not None:
@@ -867,8 +889,6 @@ async def _configure(conn) -> None:
 
 async def _pg_run(sql: str, params, mode: str):
     q, returning = _pg(sql)
-    if not q:  # 全文检索表：PostgreSQL 上没有
-        return [] if mode == "all" else None if mode == "one" else 0
     # PostgreSQL 的文本里不能有 \x00（SQLite 可以）：群消息里偶尔带上，去掉，免得整条消息存不进去
     params = tuple(p.replace("\x00", "") if isinstance(p, str) and "\x00" in p else p for p in params)
     async with _pool.connection() as c:
@@ -933,7 +953,7 @@ def _statements(script: str) -> list[str]:
     return [x for x in out if x]
 
 
-_FTS = re.compile(r"\b\w+_fts\b")
+_WITHOUT_ROWID = re.compile(r"\)\s*WITHOUT\s+ROWID\s*$", re.I)  # SQLite 的无 rowid 表，PostgreSQL 的表本来就没有
 _LIKE = re.compile(r"\bLIKE\b", re.I)
 _ROWID = re.compile(r"\browid\b", re.I)
 _RESERVED = re.compile(r"\b(similar)\b")  # 列名撞了 PostgreSQL 的保留字（tickets.similar）
@@ -945,13 +965,13 @@ _TYPES = [(re.compile(r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b", re.I), "BI
 
 @lru_cache(maxsize=4096)
 def _pg(sql: str, ddl: bool = False) -> tuple[str, bool]:
-    """SQLite 写法 → (PostgreSQL 写法, 有没有 RETURNING id)。返回空串表示这条跳过（全文检索表）。
+    """SQLite 写法 → (PostgreSQL 写法, 有没有 RETURNING id)。
     ddl=True 时还换列类型（INTEGER 时间戳会超过 int4，一律 BIGINT）。"""
+    if ddl:
+        sql = _WITHOUT_ROWID.sub(")", sql.strip().rstrip(";"))
     parts = []
     for kind, s in _split(sql):
         if kind == "code":
-            if _FTS.search(s) or re.search(r"\bVIRTUAL\s+TABLE\b", s, re.I):
-                return "", False
             s = s.replace("%", "%%").replace("?", "%s")  # 参数总是按元组传（可以是空的），psycopg 会把 %% 还原
             s = _ROWID.sub("ctid", _RESERVED.sub(r'"\1"', _LIKE.sub("ILIKE", s)))
             s = _EMPTY_IN.sub("IN (NULL)", s)
@@ -988,7 +1008,8 @@ def _pg(sql: str, ddl: bool = False) -> tuple[str, bool]:
 def _learn(script: str) -> None:
     """从建表脚本里记下哪些表有自增 id、各表主键是什么。"""
     for stmt in _statements(script):
-        m = re.match(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)\s*\((.*)\)\s*$", stmt, re.I | re.S)
+        m = re.match(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)\s*\((.*)\)\s*(?:WITHOUT\s+ROWID\s*)?$",
+                     stmt, re.I | re.S)
         if not m:
             continue
         table, body = m.group(1).lower(), m.group(2)

@@ -1,19 +1,19 @@
 """经验库：结案时把处理过程整理成一条经验；新问题出现时找相似的历史处置。
 
-检索用 SQLite FTS5 的 trigram 分词（按三个字一组匹配，中文不用分词器），再让模型挑真正相关的。
+检索用自建的三字索引（fulltext.py，按三个字一组匹配，中文不用分词器），再让模型挑真正相关的。
 """
 
 import json
 import logging
-import re
 
-from . import bg, bitable, db, llm, prompts
+from . import bg, bitable, db, fulltext, llm, prompts
 from . import timeutil as tu
 
 log = logging.getLogger(__name__)
 
 
-def _body(e: dict) -> str:
+def search_text(e: dict) -> str:
+    """进全文索引的文字。"""
     return " ".join(str(e.get(k) or "") for k in
                     ("title", "symptom", "cause", "action", "equipment", "part", "process", "keywords"))
 
@@ -91,7 +91,7 @@ async def archive(t: dict) -> dict | None:
     eid = await db.execute(f"INSERT INTO experiences({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
                            [e[c] for c in cols])
     e["id"] = eid
-    await db.execute("INSERT INTO experiences_fts(rowid, body) VALUES(?, ?)", (eid, _body(e)))
+    await fulltext.put("e", eid, search_text(e))
     bg.spawn(bitable.sync_experience(e), "sync_experience")
     return e
 
@@ -160,51 +160,18 @@ def domain_prompt(d: dict) -> str:
     return "你这个领域整理过的知识：" + "；".join(bits) + "。本领域的问题先用 search_experience 查这些，查到的标「本领域」。"
 
 
-def _match_expr(text: str) -> tuple[str, list[str]]:
-    """把查询拆成 trigram 能匹配的三字片段（OR 起来），两个字的词留给 LIKE。"""
-    segs = [s for s in re.split(r"[\s，。,.;；:：、/（）()「」\"'!！?？\-]+", text) if s]
-    grams: list[str] = []
-    short: list[str] = []
-    for s in segs:
-        if len(s) < 3:
-            if len(s) == 2:
-                short.append(s)
-            continue
-        if re.fullmatch(r"[A-Za-z0-9_.+-]+", s):  # 英文和编号整体匹配
-            grams.append(s)
-            continue
-        for i in range(len(s) - 2):
-            grams.append(s[i:i + 3])
-    seen: list[str] = []
-    for g in grams:
-        if g not in seen:
-            seen.append(g)
-    seen = seen[:48]
-    expr = " OR ".join('"' + g.replace('"', '""') + '"' for g in seen)
-    return expr, short[:8]
-
-
 async def search(query: str, limit: int = 8, chat_ids: list[str] | None = None) -> list[dict]:
     """chat_ids：只在这些群沉淀的经验里找；None 表示不限（只给全局管理员用）。
     标了「过时」的经验默认不出现（新单参考、问答、起草标准做法都不再用它）。"""
     if chat_ids is not None and not chat_ids:
         return []
-    expr, short = _match_expr(query)
+    grams, short = fulltext.terms(query)
     scope_sql, scope_params = " AND e.outdated_at=0", []
     if chat_ids is not None:
         scope_sql += f" AND e.chat_id IN ({','.join('?' * len(chat_ids))})"
         scope_params = list(chat_ids)
-    found: dict[int, dict] = {}
-    if expr:
-        try:
-            rows = await db.fetchall(
-                "SELECT e.* FROM experiences_fts f JOIN experiences e ON e.id=f.rowid "
-                f"WHERE experiences_fts MATCH ?{scope_sql} ORDER BY bm25(experiences_fts) LIMIT ?",
-                [expr, *scope_params, limit])
-            for r in rows:
-                found[r["id"]] = r
-        except Exception as e:  # 查询串里有 FTS 不认的字符时退到 LIKE
-            log.info("全文检索失败，改用 LIKE：%s", e)
+    ids = await fulltext.match("e", grams, "JOIN experiences e ON e.id=g.doc_id", scope_sql, scope_params, limit)
+    found: dict[int, dict] = {r["id"]: r for r in await fulltext.fetch("experiences", ids)}
     if len(found) < limit and short:
         like = " OR ".join("(e.title || e.symptom || e.action || e.equipment || e.part || e.process || e.keywords) LIKE ?"
                            for _ in short)

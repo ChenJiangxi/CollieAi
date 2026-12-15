@@ -9,7 +9,6 @@
 
 import json
 import os
-import sqlite3
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -107,19 +106,6 @@ def database_problem() -> str:
         import psycopg_pool  # noqa: F401
     except ImportError:
         return "用 PostgreSQL 要装驱动：pip install -r requirements.txt（psycopg、psycopg-pool）"
-    return ""
-
-
-def sqlite_problem() -> str:
-    """SQLite 不支持 trigram 全文检索时返回原因（要 3.34 以上）。"""
-    try:
-        con = sqlite3.connect(":memory:")
-        try:
-            con.execute("CREATE VIRTUAL TABLE t USING fts5(body, tokenize='trigram')")
-        finally:
-            con.close()
-    except sqlite3.OperationalError as e:
-        return f"SQLite {sqlite3.sqlite_version} 不支持 trigram 全文检索（要 3.34 以上）：{e}"
     return ""
 
 
@@ -261,8 +247,6 @@ def check(sim: bool = False) -> tuple[list[str], list[str]]:
         errors.append(p)
     elif s.database_url.startswith(("postgresql://", "postgres://")):
         pass
-    elif p := sqlite_problem():
-        errors.append(p + "。升级系统的 SQLite，或者用 Docker 部署")
     elif p := unwritable(Path(s.db_path).parent):
         errors.append(f"数据库目录 {p}：换个能写的 DB_PATH，或者给运行用户写权限")
     elif Path(s.db_path).exists() and not os.access(s.db_path, os.W_OK):
