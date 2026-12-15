@@ -15,7 +15,7 @@ import asyncio
 import json
 import logging
 
-from . import channels, db, feishu, people
+from . import channels, db, feishu, logsetup, people
 from . import timeutil as tu
 from .cards import STATUS, span
 from .config import get_settings
@@ -557,17 +557,22 @@ async def loop() -> None:
         if minutes <= 0:
             return
         await asyncio.sleep(minutes * 60)
-        if not await info():
-            continue
-        try:
-            n = await pull()
-            if n:
-                log.info("从多维表拉回 %s 行改动", n)
-        except channels.ChannelError as e:
-            log.warning("拉回多维表失败：%s", e)
-        except Exception:
-            log.exception("拉回多维表出错")
-        try:
-            await push_pending()
-        except Exception:
-            log.exception("补推多维表出错")
+        with logsetup.scope(req=logsetup.new_id("b")):  # 每次一个请求号；拉回时改单带上的工单号不留到下一次
+            await _sync_once()
+
+
+async def _sync_once() -> None:
+    if not await info():
+        return
+    try:
+        n = await pull()
+        if n:
+            log.info("从多维表拉回 %s 行改动", n)
+    except channels.ChannelError as e:
+        log.warning("拉回多维表失败：%s", e)
+    except Exception:
+        log.exception("拉回多维表出错")
+    try:
+        await push_pending()
+    except Exception:
+        log.exception("补推多维表出错")

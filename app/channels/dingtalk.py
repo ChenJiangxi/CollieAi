@@ -49,6 +49,7 @@ import uuid
 
 import httpx
 
+from .. import net, ops
 from ..config import get_settings
 from . import card as card_model
 from . import markup
@@ -123,6 +124,7 @@ class DingTalkChannel(ApiChannel):
         self._p2p: dict[str, str] = {}                      # 单聊会话 -> 对方
         self._card_ok = True                                # 卡片模板不能用时，本次运行改发文字
         self._thread: threading.Thread | None = None
+        self._stream_cli = None  # SDK 的 Stream 客户端（看它的 websocket 是不是开着）
         self.stream = {"connected_at": 0.0, "error": ""}
 
     # ---------- 配置和能力 ----------
@@ -161,53 +163,82 @@ class DingTalkChannel(ApiChannel):
         s = get_settings()
         path = "/v1.0/oauth2/accessToken"
         try:
-            r = await self.http().post(f"{API}{path}", json={"appKey": s.dingtalk_client_id,
-                                                             "appSecret": s.dingtalk_client_secret})
+            r = await net.request(self.http(), "POST", f"{API}{path}", retry=True,
+                                  json={"appKey": s.dingtalk_client_id, "appSecret": s.dingtalk_client_secret})
             data = r.json()
         except (httpx.HTTPError, ValueError) as e:
+            ops.failed("dingtalk", f"拿 token 时 {e.__class__.__name__}: {e}")
             raise self._err(-1, f"{e.__class__.__name__}: {e}", path) from e
         if r.status_code >= 400 or not data.get("accessToken"):
+            ops.failed("dingtalk", f"拿 token 出错 HTTP {r.status_code} {data.get('code') or ''}")
             raise self._err(r.status_code, f"{data.get('code') or ''} {data.get('message') or ''}".strip(), path)
         self._token = {"value": data["accessToken"], "expires": time.time() + int(data.get("expireIn") or 7200)}
         return self._token["value"]
 
-    async def api(self, method: str, path: str, body: dict | None = None) -> dict:
-        """新版接口（api.dingtalk.com/v1.0）：token 放请求头；出错是 HTTP 4xx/5xx 加 {code, message}。"""
-        for attempt in range(2):
-            t = await self.token(force=attempt > 0)
+    async def api(self, method: str, path: str, body: dict | None = None, retry: bool | None = None) -> dict:
+        """新版接口（api.dingtalk.com/v1.0）：token 放请求头；出错是 HTTP 4xx/5xx 加 {code, message}。
+        retry：发出去以后没拿到结果时能不能重发（见 net.request）。"""
+        refreshed = limited = 0
+        while True:
+            t = await self.token(force=refreshed == 1)
+            refreshed = 2 if refreshed else 0  # 1：这次要换新 token；2：换过了，限流重试时不再换
             try:
-                r = await self.http().request(method, f"{API}{path}", json=body,
-                                              headers={"x-acs-dingtalk-access-token": t})
+                r = await net.request(self.http(), method, f"{API}{path}", retry=retry, json=body,
+                                      headers={"x-acs-dingtalk-access-token": t})
             except httpx.HTTPError as e:
+                ops.failed("dingtalk", f"{e.__class__.__name__}: {e}")
                 raise self._err(-1, f"{e.__class__.__name__}: {e}", path) from e
             try:
                 data = r.json() if r.content else {}
             except ValueError:
+                if r.status_code >= 500:
+                    ops.failed("dingtalk", f"HTTP {r.status_code}")
                 raise self._err(r.status_code, r.text[:300], path)
-            if r.status_code == 401 and attempt == 0:
+            d = data if isinstance(data, dict) else {}
+            if r.status_code == 401 and not refreshed:
+                refreshed = 1
                 continue
+            # 限流：新版接口报 HTTP 429（net.request 已经重试过）或者 code 里带 QpsLimit（按钉钉文档写的，没实测）
+            if "QpsLimit" in str(d.get("code") or "") and limited < get_settings().http_retries:
+                await asyncio.sleep(net.backoff(limited))
+                limited += 1
+                continue
+            if r.status_code >= 500 or r.status_code == 401:
+                ops.failed("dingtalk", f"HTTP {r.status_code} {d.get('code') or ''}")
+            else:
+                ops.ok("dingtalk")
             if r.status_code >= 400:
-                d = data if isinstance(data, dict) else {}
                 raise self._err(r.status_code, f"{d.get('code') or ''} {d.get('message') or ''}".strip(), path)
-            return data if isinstance(data, dict) else {}
-        raise self._err(-1, "token 刷新后仍失败", path)
+            return d
 
-    async def oapi(self, path: str, body: dict) -> dict:
+    async def oapi(self, path: str, body: dict, retry: bool | None = None) -> dict:
         """旧版接口（oapi.dingtalk.com）：token 放查询参数 access_token；出错是 errcode 不为 0。"""
-        for attempt in range(2):
-            t = await self.token(force=attempt > 0)
+        refreshed = limited = 0
+        while True:
+            t = await self.token(force=refreshed == 1)
+            refreshed = 2 if refreshed else 0  # 1：这次要换新 token；2：换过了，限流重试时不再换
             try:
-                r = await self.http().post(f"{OAPI}{path}", params={"access_token": t}, json=body)
+                r = await net.request(self.http(), "POST", f"{OAPI}{path}", retry=retry, params={"access_token": t},
+                                      json=body)
                 data = r.json()
             except (httpx.HTTPError, ValueError) as e:
+                ops.failed("dingtalk", f"{e.__class__.__name__}: {e}")
                 raise self._err(-1, f"{e.__class__.__name__}: {e}", path) from e
             code = int(data.get("errcode") or 0)
-            if code in TOKEN_EXPIRED and attempt == 0:
+            if code in TOKEN_EXPIRED and not refreshed:
+                refreshed = 1
                 continue
+            if code in net.RATE_LIMITED["dingtalk"] and limited < get_settings().http_retries:
+                await asyncio.sleep(net.backoff(limited))
+                limited += 1
+                continue
+            if code in TOKEN_EXPIRED:
+                ops.failed("dingtalk", f"token 刷新后仍失败 {code}")
+            else:
+                ops.ok("dingtalk")
             if code:
                 raise self._err(code, str(data.get("errmsg") or ""), path)
             return data
-        raise self._err(-1, "token 刷新后仍失败", path)
 
     # ---------- 消息记录（channel_messages） ----------
 
@@ -458,7 +489,8 @@ class DingTalkChannel(ApiChannel):
     async def update_card(self, out_id: str, params: dict) -> None:
         await self.api("PUT", "/v1.0/card/instances", {"outTrackId": out_id, "userIdType": 1,
                                                        "cardData": {"cardParamMap": params},
-                                                       "cardUpdateOptions": {"updateCardDataByKey": True}})
+                                                       "cardUpdateOptions": {"updateCardDataByKey": True}},
+                       retry=True)  # 改成同样的内容，做两遍无妨
 
     async def patch_card(self, message_id: str, card) -> None:
         row = await self._row(message_id)
@@ -494,7 +526,8 @@ class DingTalkChannel(ApiChannel):
                                 max_bytes: int = 8 * 1024 * 1024) -> tuple[bytes, str]:
         try:
             d = await self.api("POST", "/v1.0/robot/messageFiles/download", {"downloadCode": key,
-                                                                             "robotCode": self.robot_code()})
+                                                                             "robotCode": self.robot_code()},
+                               retry=True)  # 只读
             url = d.get("downloadUrl") or ""
             if not url:
                 return b"", ""
@@ -520,7 +553,7 @@ class DingTalkChannel(ApiChannel):
         out: dict[str, dict] = {}
         for uid in [x for x in user_ids if x][:50]:
             try:
-                d = await self.oapi("/topapi/v2/user/get", {"userid": self.local(uid), "language": "zh_CN"})
+                d = await self.oapi("/topapi/v2/user/get", {"userid": self.local(uid), "language": "zh_CN"}, retry=True)
             except ChannelError as e:
                 if e.code in USER_NOT_FOUND:
                     continue
@@ -534,7 +567,8 @@ class DingTalkChannel(ApiChannel):
         from .. import db
         name = self._titles.get(chat_id, "")
         try:
-            d = await self.api("POST", "/v1.0/im/groups/baseInfos/query", {"openConversationId": self.local(chat_id)})
+            d = await self.api("POST", "/v1.0/im/groups/baseInfos/query", {"openConversationId": self.local(chat_id)},
+                               retry=True)
             name = (d.get("result") or {}).get("title") or name
         except ChannelError as e:
             if not name:
@@ -553,7 +587,7 @@ class DingTalkChannel(ApiChannel):
                 body = {"openConversationId": self.local(chat_id), "maxResults": 100}
                 if token:
                     body["nextToken"] = token
-                d = await self.api("POST", "/v1.0/im/sceneGroups/members/batchQuery", body)
+                d = await self.api("POST", "/v1.0/im/sceneGroups/members/batchQuery", body, retry=True)
                 nick = d.get("staffIdNickMap") or {}
                 items.extend({"member_id": self.wrap(u), "name": nick.get(u) or ""} for u in d.get("memberUserIds") or [])
                 token = d.get("nextToken") or ""
@@ -717,7 +751,18 @@ class DingTalkChannel(ApiChannel):
             return self.stream["error"] or "Stream 长连接没在运行"
         if self.stream["error"] and not self.stream["connected_at"]:
             return self.stream["error"]
-        return "已连上" if self.stream["connected_at"] else "正在连"
+        if not self.stream["connected_at"]:
+            return "正在连"
+        return "已连上" if self.connected() else "拿到了连接地址，websocket 还没连上（刚断开在重连，或者网络、代理挡了 wss）"
+
+    def connected(self) -> bool | None:
+        """SDK 拿到连接地址（connected_at）不等于连上了：地址拿到了、websocket 却一直连不上（比如代理挡了 wss）时
+        connected_at 照样每次刷新。所以再看 SDK 记下的 websocket 是不是开着（websockets 15 的 state，按名字比）。"""
+        if not self.configured():
+            return None
+        ws = getattr(self._stream_cli, "websocket", None)
+        is_open = getattr(getattr(ws, "state", None), "name", "") == "OPEN"
+        return bool(self._thread and self._thread.is_alive() and self.stream["connected_at"] and is_open)
 
     def _stream_client(self, loop: asyncio.AbstractEventLoop):
         import dingtalk_stream as ds
@@ -725,8 +770,9 @@ class DingTalkChannel(ApiChannel):
         ch = self
         s = get_settings()
 
-        def submit(coro) -> None:
-            asyncio.run_coroutine_threadsafe(coro, loop).add_done_callback(_log_failure)
+        def submit(coro, name: str, kind: str) -> None:  # 登记成后台任务（退出时等它做完），日志带请求号
+            from .. import bg
+            asyncio.run_coroutine_threadsafe(bg.tracked(coro, name, kind), loop).add_done_callback(_log_failure)
 
         class Client(ds.DingTalkStreamClient):
             def open_connection(self):  # SDK 每次（重）连都先调它拿地址：记下连没连上
@@ -740,15 +786,17 @@ class DingTalkChannel(ApiChannel):
 
         class BotHandler(ds.CallbackHandler):
             async def process(self, message):
-                submit(ch.on_bot_message(message.data or {}))
+                submit(ch.on_bot_message(message.data or {}), "dingtalk_message", "m")
                 return ds.AckMessage.STATUS_OK, "OK"
 
         class CardHandler(ds.CallbackHandler):
             async def process(self, message):
-                submit(ch.on_card_callback(message.data or {}, getattr(message.headers, "message_id", "") or ""))
+                submit(ch.on_card_callback(message.data or {}, getattr(message.headers, "message_id", "") or ""),
+                       "dingtalk_card", "c")
                 return ds.AckMessage.STATUS_OK, {}  # 卡片由 patch_card 用接口更新，回调里不带新卡片
 
         cli = Client(ds.Credential(s.dingtalk_client_id, s.dingtalk_client_secret), logger=log)
+        ch._stream_cli = cli
         cli.register_callback_handler(ds.ChatbotMessage.TOPIC, BotHandler())
         cli.register_callback_handler(ds.Card_Callback_Router_Topic, CardHandler())
         return cli

@@ -86,6 +86,10 @@ class Channel:
         """收消息的连接现在怎么样（/healthz、体检显示用）；空串表示没起或不适用。"""
         return ""
 
+    def connected(self) -> bool | None:
+        """收消息的连接通不通（ops.py 断开久了私信管理员）；None 表示不适用（飞书长连接断了进程就退出，企业微信回调模式）。"""
+        return None
+
     async def close(self) -> None:
         """退出前关掉自己的 HTTP 连接（飞书的由 app.feishu.close 关）。"""
 

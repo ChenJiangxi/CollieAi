@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from .. import net, ops
 from .. import timeutil as tu
 from ..config import get_settings
 from . import card as card_model
@@ -70,11 +71,6 @@ NO_PUSH = "回调模式下机器人只能回复刚收到的消息（每条一次
 _STYLE = {"primary": 1, "default": 2, "danger": 3}
 _ACTION = re.compile(r"^b(\d{1,2})$")
 _IMAGE_MAGIC = ((b"\x89PNG", "image/png"), (b"\xff\xd8", "image/jpeg"), (b"GIF8", "image/gif"), (b"RIFF", "image/webp"))
-
-
-def _log_failure(fut) -> None:
-    if not fut.cancelled() and fut.exception() is not None:
-        log.error("处理企业微信事件出错", exc_info=fut.exception())
 
 
 @dataclass
@@ -191,38 +187,55 @@ class WeComChannel(ApiChannel):
         s = get_settings()
         path = "/cgi-bin/gettoken"
         try:
-            r = await self.http().get(f"{QYAPI}{path}", params={"corpid": s.wecom_corp_id, "corpsecret": s.wecom_app_secret})
+            r = await net.request(self.http(), "GET", f"{QYAPI}{path}",
+                                  params={"corpid": s.wecom_corp_id, "corpsecret": s.wecom_app_secret})
             d = r.json()
         except (httpx.HTTPError, ValueError) as e:
+            ops.failed("wecom", f"拿 token 时 {e.__class__.__name__}: {e}")
             raise self._err(-1, f"{e.__class__.__name__}: {e}", path) from e
         if int(d.get("errcode") or 0) or not d.get("access_token"):
+            ops.failed("wecom", f"拿 token 出错 {d.get('errcode')} {d.get('errmsg') or ''}")
             raise self._err(int(d.get("errcode") or r.status_code), str(d.get("errmsg") or ""), path)
         self._app_token = {"value": d["access_token"], "expires": time.time() + int(d.get("expires_in") or 7200)}
         return self._app_token["value"]
 
-    async def qyapi(self, method: str, path: str, params: dict | None = None, body: dict | None = None) -> dict:
-        """自建应用的接口（qyapi.weixin.qq.com/cgi-bin）：access_token 放查询参数，出错是 errcode 不为 0。"""
-        for attempt in range(2):
-            t = await self.app_token(force=attempt > 0)
+    async def qyapi(self, method: str, path: str, params: dict | None = None, body: dict | None = None,
+                    retry: bool | None = None) -> dict:
+        """自建应用的接口（qyapi.weixin.qq.com/cgi-bin）：access_token 放查询参数，出错是 errcode 不为 0。
+        retry：发出去以后没拿到结果时能不能重发（见 net.request）。"""
+        refreshed = limited = 0
+        while True:
+            t = await self.app_token(force=refreshed == 1)
+            refreshed = 2 if refreshed else 0  # 1：这次要换新 token；2：换过了，限流重试时不再换
             try:
-                r = await self.http().request(method, f"{QYAPI}{path}", params={**(params or {}), "access_token": t},
-                                              json=body)
+                r = await net.request(self.http(), method, f"{QYAPI}{path}", retry=retry,
+                                      params={**(params or {}), "access_token": t}, json=body)
                 d = r.json()
             except (httpx.HTTPError, ValueError) as e:
+                ops.failed("wecom", f"{e.__class__.__name__}: {e}")
                 raise self._err(-1, f"{e.__class__.__name__}: {e}", path) from e
             code = int(d.get("errcode") or 0)
-            if code in TOKEN_EXPIRED and attempt == 0:
+            if code in TOKEN_EXPIRED and not refreshed:
+                refreshed = 1
                 continue
+            if code in net.RATE_LIMITED["wecom"] and limited < get_settings().http_retries:
+                await asyncio.sleep(net.backoff(limited))
+                limited += 1
+                continue
+            if code in TOKEN_EXPIRED:
+                ops.failed("wecom", f"access_token 刷新后仍失败 {code}")
+            else:
+                ops.ok("wecom")
             if code:
                 raise self._err(code, str(d.get("errmsg") or ""), path)
             return d
-        raise self._err(-1, "access_token 刷新后仍失败", path)
 
     async def plain_userid(self, user_id: str) -> str:
         """机器人收到的 userid -> 明文 userid（本来就是明文的原样返回）。"""
         raw = self.local(user_id)
         if raw not in self._plain_ids:
-            d = await self.qyapi("POST", "/cgi-bin/batch/openuserid_to_userid", body={"open_userid_list": [raw]})
+            d = await self.qyapi("POST", "/cgi-bin/batch/openuserid_to_userid", body={"open_userid_list": [raw]},
+                                 retry=True)  # 只读的换算
             plain = next((x.get("userid") for x in d.get("userid_list") or [] if x.get("open_userid") == raw), "")
             self._plain_ids[raw] = plain or raw  # 已经是明文的会出现在 invalid_open_userid_list 里
         return self._plain_ids[raw]
@@ -783,11 +796,17 @@ class WeComChannel(ApiChannel):
         except ChannelError as e:
             log.warning("企业微信按钮结果没发出去：%s", e)
 
-    def _spawn(self, coro) -> None:
-        t = asyncio.ensure_future(coro)
+    def _spawn(self, coro, kind: str = "") -> None:
+        """在后台处理：登记成后台任务（退出时等它做完，出错记日志），kind 是日志请求号的来源（logsetup.scope）。"""
+        from .. import bg, logsetup
+
+        async def run():
+            with logsetup.scope(kind):
+                await coro
+
+        t = bg.spawn(run(), "wecom_event")
         self._tasks.add(t)
         t.add_done_callback(self._tasks.discard)
-        t.add_done_callback(_log_failure)
 
     # ---------- 回调模式的 HTTP 入口（webhook.py 的 /wecom/callback 调） ----------
 
@@ -806,7 +825,7 @@ class WeComChannel(ApiChannel):
             return cr.wrap(json.dumps(reply, ensure_ascii=False), nonce, timestamp) if reply else None
         if d.get("msgtype") == "stream":  # 流式消息的刷新回调：我们不发流式消息
             return None
-        self._spawn(self.callback_message(d))
+        self._spawn(self.callback_message(d), "m")
         return None
 
     # ---------- 长连接 ----------
@@ -837,6 +856,11 @@ class WeComChannel(ApiChannel):
         if self._ws is not None and self.conn["connected_at"]:
             return "已连上"
         return self.conn["error"] or "正在连"
+
+    def connected(self) -> bool | None:
+        if self.mode() != "ws":  # 回调模式没有连接可看
+            return None
+        return bool(self._ws is not None and self.conn["connected_at"])
 
     async def _request(self, cmd: str, body: dict, req_id: str = "", timeout: float = ACK_TIMEOUT) -> dict:
         """发一帧并等回执（回执是同一个 req_id、没有 cmd 的帧）；errcode 不为 0 抛 ChannelError。
@@ -958,11 +982,11 @@ class WeComChannel(ApiChannel):
         rid = (frame.get("headers") or {}).get("req_id") or ""
         body = frame.get("body") or {}
         if cmd == "aibot_msg_callback":
-            self._spawn(self.on_message(body, req_id=rid))
+            self._spawn(self.on_message(body, req_id=rid), "m")
         elif cmd == "aibot_event_callback":
             if (body.get("event") or {}).get("eventtype") == "disconnected_event":
                 return True
-            self._spawn(self.on_event(body, req_id=rid))
+            self._spawn(self.on_event(body, req_id=rid), "e")
         elif rid.startswith("ping"):
             self._missed = 0
         elif rid in self._acks:

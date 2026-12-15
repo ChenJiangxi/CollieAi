@@ -129,7 +129,7 @@ async def due() -> None:
 
 
 async def _notify(err: str) -> None:
-    from . import channels
+    from . import ops
     s = get_settings()
     files = existing()
     last = (f"现在能用的最近一份是 {files[0].name}（{tu.fmt(int(files[0].stat().st_mtime))}）" if files
@@ -137,14 +137,7 @@ async def _notify(err: str) -> None:
     text = (f"数据库今天备份了 {TRIES} 次都没成功：{err}。{last}。"
             f"看一下 {folder()} 所在磁盘的空间和写权限，处理好之后可以运行 python -m app.backup 手动备份一份；"
             f"不处理的话明天 {s.backup_time} 会再试。")
-    if not s.admin_open_ids:
-        log.warning("数据库备份连续失败，没配 ADMIN_OPEN_IDS，没有私信谁")
-        return
-    for oid in s.admin_open_ids:
-        try:
-            await channels.send_text_to_user(oid, text)
-        except channels.ChannelError as e:
-            log.warning("私信 %s 备份失败提醒失败：%s", oid, e)
+    await ops.tell_admins(text)
 
 
 def main() -> None:

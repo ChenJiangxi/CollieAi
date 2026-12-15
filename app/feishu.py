@@ -1,13 +1,16 @@
 """飞书开放平台的 REST 调用（异步、只写用到的接口）。收消息和卡片回调走 SDK 的长连接，见 events.py。"""
 
+import asyncio
 import copy
 import json
 import logging
 import re
 import time
+import uuid
 
 import httpx
 
+from . import net, ops
 from .channels import card as card_model
 from .channels.base import ChannelError
 from .channels.voice import OWN_APPS, VOICES, Voice, current_voice
@@ -34,9 +37,18 @@ class FeishuError(ChannelError):
 def client() -> httpx.AsyncClient:
     global _client
     if _client is None:
-        _client = httpx.AsyncClient(base_url=get_settings().feishu_domain.rstrip("/"),
-                                    timeout=httpx.Timeout(20.0, connect=10.0))
+        _client = net.client(base_url=get_settings().feishu_domain.rstrip("/"))
     return _client
+
+
+def _health(app: "Voice | None", good: bool, why: str = "") -> None:
+    """主机器人的接口通不通，报给 ops（连着出错久了私信管理员）；岗位助手自己的应用不算。"""
+    if app and app.app_id:
+        return
+    if good:
+        ops.ok("feishu")
+    else:
+        ops.failed("feishu", why)
 
 
 async def close() -> None:
@@ -54,37 +66,49 @@ async def token(force: bool = False, app: "Voice | None" = None) -> str:
     if not force and cached.get("value") and cached.get("expires", 0) > time.time() + 120:
         return cached["value"]
     try:
-        r = await client().post("/open-apis/auth/v3/tenant_access_token/internal",
-                                json={"app_id": app_id, "app_secret": secret})
+        r = await net.request(client(), "POST", "/open-apis/auth/v3/tenant_access_token/internal", retry=True,
+                              json={"app_id": app_id, "app_secret": secret})
         data = r.json()
     except (httpx.HTTPError, ValueError) as e:
+        _health(app, False, f"拿 token 时 {e.__class__.__name__}: {e}")
         raise FeishuError(-1, f"{e.__class__.__name__}: {e}", "tenant_access_token") from e
     if data.get("code") != 0:
+        _health(app, False, f"拿 token 出错 {data.get('code')} {data.get('msg', '')}")
         raise FeishuError(data.get("code", -1), data.get("msg", ""), "tenant_access_token")
     _tokens[app_id] = {"value": data["tenant_access_token"], "expires": time.time() + int(data.get("expire", 7200))}
     return _tokens[app_id]["value"]
 
 
 async def call(method: str, path: str, params: dict | None = None, body: dict | None = None,
-               app: "Voice | None" = None) -> dict:
-    for attempt in range(2):
-        t = await token(force=attempt > 0, app=app)
+               app: "Voice | None" = None, retry: bool | None = None) -> dict:
+    """retry：发出去以后没拿到结果时能不能重发（见 net.request；不传时只有 GET 重发）。被限流的一律等一下重发。"""
+    refreshed = limited = 0
+    while True:
+        t = await token(force=refreshed == 1, app=app)
+        refreshed = 2 if refreshed else 0  # 1：这次要换新 token；2：换过了，限流重试时不再换
         try:
-            r = await client().request(method, path, params=params, json=body,
-                                       headers={"Authorization": f"Bearer {t}"})
+            r = await net.request(client(), method, path, retry=retry, params=params, json=body,
+                                  headers={"Authorization": f"Bearer {t}"})
         except httpx.HTTPError as e:  # 连不上、超时：统一成 FeishuError，调用方只需要接这一种
+            _health(app, False, f"{e.__class__.__name__}: {e}")
             raise FeishuError(-1, f"{e.__class__.__name__}: {e}", path) from e
         try:
             data = r.json()
         except ValueError:
+            _health(app, r.status_code < 500, f"HTTP {r.status_code}")
             raise FeishuError(r.status_code, r.text[:300], path)
         code = data.get("code", 0)
-        if code in TOKEN_ERRORS and attempt == 0:
+        if code in TOKEN_ERRORS and not refreshed:
+            refreshed = 1
             continue
+        if code in net.RATE_LIMITED["feishu"] and limited < get_settings().http_retries:
+            await asyncio.sleep(net.backoff(limited))
+            limited += 1
+            continue
+        _health(app, code not in TOKEN_ERRORS, f"token 刷新后仍失败 {code} {data.get('msg', '')}")
         if code != 0:
             raise FeishuError(code, data.get("msg", ""), path)
         return data.get("data") or {}
-    raise FeishuError(-1, "token 刷新后仍失败", path)
 
 
 # ---------- 机器人自己 ----------
@@ -93,7 +117,7 @@ async def bot_info(app: "Voice | None" = None) -> dict:
     """机器人信息（open_id、app_name、activate_status）；app 是岗位助手自己的应用。"""
     t = await token(app=app)
     try:
-        r = await client().get("/open-apis/bot/v3/info", headers={"Authorization": f"Bearer {t}"})
+        r = await net.request(client(), "GET", "/open-apis/bot/v3/info", headers={"Authorization": f"Bearer {t}"})
         data = r.json()
     except (httpx.HTTPError, ValueError) as e:
         raise FeishuError(-1, f"{e.__class__.__name__}: {e}", "bot/v3/info") from e
@@ -306,23 +330,25 @@ async def patch_card(message_id: str, card) -> None:
 
 # ---------- 发消息的底层接口（演示模式替换的是这三个） ----------
 
+# 发消息带 uuid：飞书对同一个 uuid 一小时内只发一条，所以超时、连接中途断了可以放心重发（net.request），不会在群里发两条
 async def post_message(receive_id_type: str, receive_id: str, msg_type: str, content: dict,
                        app: Voice | None = None) -> str:
     d = await call("POST", "/open-apis/im/v1/messages", {"receive_id_type": receive_id_type},
-                   {"receive_id": receive_id, "msg_type": msg_type, "content": json.dumps(content, ensure_ascii=False)},
-                   app=app)
+                   {"receive_id": receive_id, "msg_type": msg_type, "content": json.dumps(content, ensure_ascii=False),
+                    "uuid": uuid.uuid4().hex}, app=app, retry=True)
     return d.get("message_id", "")
 
 
 async def reply_message(message_id: str, msg_type: str, content: dict, app: Voice | None = None) -> str:
     d = await call("POST", f"/open-apis/im/v1/messages/{message_id}/reply", None,
-                   {"msg_type": msg_type, "content": json.dumps(content, ensure_ascii=False)}, app=app)
+                   {"msg_type": msg_type, "content": json.dumps(content, ensure_ascii=False), "uuid": uuid.uuid4().hex},
+                   app=app, retry=True)
     return d.get("message_id", "")
 
 
 async def update_message(message_id: str, content: dict, app: Voice | None = None) -> None:
     await call("PATCH", f"/open-apis/im/v1/messages/{message_id}", None,
-               {"content": json.dumps(content, ensure_ascii=False)}, app=app)
+               {"content": json.dumps(content, ensure_ascii=False)}, app=app, retry=True)  # 改成同样的内容，做两遍无妨
 
 
 async def download_resource(message_id: str, file_key: str, kind: str = "image",
@@ -363,9 +389,9 @@ async def minute_transcript(minute_token: str) -> str:
     """妙记逐字稿（纯文本，带说话人和时间）。成功时接口直接返回文件内容，出错时返回 JSON。"""
     t = await token()
     try:
-        r = await client().get(f"/open-apis/minutes/v1/minutes/{minute_token}/transcript",
-                               params={"need_speaker": "true", "need_timestamp": "true", "file_format": "txt"},
-                               headers={"Authorization": f"Bearer {t}"})
+        r = await net.request(client(), "GET", f"/open-apis/minutes/v1/minutes/{minute_token}/transcript",
+                              params={"need_speaker": "true", "need_timestamp": "true", "file_format": "txt"},
+                              headers={"Authorization": f"Bearer {t}"})
         if r.headers.get("content-type", "").startswith("application/json"):
             data = r.json()
             raise FeishuError(data.get("code", -1), data.get("msg", ""), "minutes transcript")
@@ -528,7 +554,7 @@ async def bitable_create_record(app_token: str, table_id: str, fields: dict) -> 
 async def bitable_update_record(app_token: str, table_id: str, record_id: str, fields: dict) -> None:
     """只改传进去的列；某列传 None 会清空那一格。"""
     await call("PUT", f"/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/{record_id}",
-               {"user_id_type": "open_id"}, {"fields": fields})
+               {"user_id_type": "open_id"}, {"fields": fields}, retry=True)
 
 
 async def bitable_search_records(app_token: str, table_id: str, field_names: list[str],
@@ -539,7 +565,7 @@ async def bitable_search_records(app_token: str, table_id: str, field_names: lis
     if page_token:
         params["page_token"] = page_token
     d = await call("POST", f"/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/search", params,
-                   {"field_names": field_names, "automatic_fields": True})
+                   {"field_names": field_names, "automatic_fields": True}, retry=True)  # 只读
     return d.get("items") or [], bool(d.get("has_more")), d.get("page_token") or ""
 
 

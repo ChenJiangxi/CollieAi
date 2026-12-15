@@ -8,6 +8,7 @@ import logging
 
 import httpx
 
+from .. import net
 from ..config import get_settings
 from . import card as card_model
 from . import markup
@@ -125,7 +126,7 @@ class ApiChannel(Channel):
 
     def http(self) -> httpx.AsyncClient:
         if self._http is None:
-            self._http = httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0))
+            self._http = net.client()
         return self._http
 
     def _err(self, code: int, msg: str, path: str) -> ChannelError:

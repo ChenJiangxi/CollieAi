@@ -99,7 +99,7 @@ class SimDingTalk(DingTalkChannel):
             card["header"] = {"title": {"tag": "plain_text", "content": params["msgTitle"]}, "template": "wathet"}
         return card
 
-    async def api(self, method: str, path: str, body: dict | None = None) -> dict:
+    async def api(self, method: str, path: str, body: dict | None = None, retry: bool | None = None) -> dict:
         body = body or {}
         if path == "/v1.0/robot/groupMessages/send":
             param = json.loads(body.get("msgParam") or "{}")
@@ -155,7 +155,7 @@ class SimDingTalk(DingTalkChannel):
                     "staffIdNickMap": {self.local(r["open_id"]): r["name"] for r in rows}, "hasMore": False}
         raise ChannelError(404, "演示里没有这个钉钉接口", path, self.platform)
 
-    async def oapi(self, path: str, body: dict) -> dict:
+    async def oapi(self, path: str, body: dict, retry: bool | None = None) -> dict:
         if path == "/topapi/v2/user/get":  # 通讯录：演示种子里的手机号（统一身份按它自动归并）
             from .seed import CONTACTS
             uid = self.wrap(body.get("userid") or "")

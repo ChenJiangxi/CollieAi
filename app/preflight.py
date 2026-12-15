@@ -24,6 +24,9 @@ INT_VARS = [
     ("ESCALATE_AFTER_MINUTES", "escalate_after_minutes", 0, None), ("DRAFT_TTL_HOURS", "draft_ttl_hours", 1, None),
     ("MESSAGE_RETENTION_DAYS", "message_retention_days", 0, None),
     ("BITABLE_PULL_MINUTES", "bitable_pull_minutes", 0, None), ("HTTP_PORT", "http_port", 1, 65535),
+    ("LOG_MAX_MB", "log_max_mb", 1, None), ("LOG_BACKUPS", "log_backups", 0, None),
+    ("HTTP_TIMEOUT", "http_timeout", 1, None), ("HTTP_RETRIES", "http_retries", 0, 5),
+    ("SHUTDOWN_GRACE_SECONDS", "shutdown_grace_seconds", 0, None), ("ALERT_AFTER_MINUTES", "alert_after_minutes", 0, None),
 ]
 # （环境变量, Settings 字段, 管什么）；写 off 表示不做
 TIME_VARS = [("DAILY_REPORT_TIME", "daily_report_time", "群日报"), ("WEEKLY_REPORT_TIME", "weekly_report_time", "周一周报"),
@@ -184,7 +187,7 @@ def check(sim: bool = False) -> tuple[list[str], list[str]]:
         if s.sim_mode:
             errors.append("SIM_MODE=1 只给本地演示用：开着时看板不走飞书登录，谁都能选人登录。正式环境把它从 .env 和环境变量里去掉")
         if not s.admin_open_ids:
-            warns.append("ADMIN_OPEN_IDS 没设：没人能开通多维表、在看板里看全部群、收预算和备份失败的提醒。"
+            warns.append("ADMIN_OPEN_IDS 没设：没人能开通多维表、在看板里看全部群、收预算、备份失败和服务出故障的提醒。"
                          f"在群里 @{s.bot_name} 说「我的ID」查 open_id")
         elif any(not x.startswith("ou_") for x in s.admin_open_ids):
             warns.append("ADMIN_OPEN_IDS 里有不是 ou_ 开头的，不像 open_id（每个应用的 open_id 不一样，换了应用要重新查）")
@@ -222,6 +225,15 @@ def check(sim: bool = False) -> tuple[list[str], list[str]]:
         errors.append(f"{name}={v} 认不出：写成 HH:MM（比如 08:30），不要{what}就写 off")
     if s.identity_match not in ("auto", "on", "off"):
         errors.append(f"IDENTITY_MATCH={s.identity_match} 认不出：写 auto（接了两个以上平台才按手机号邮箱归并）、on 或 off")
+    from .logsetup import LEVELS
+    if s.log_level not in LEVELS:
+        errors.append(f"LOG_LEVEL={s.log_level} 认不出：写 {'、'.join(LEVELS)} 之一（平常用 INFO）")
+    if s.log_file:
+        log_path = Path(s.log_file)
+        if p := unwritable(log_path.parent):
+            errors.append(f"日志目录 {p}：LOG_FILE 换个能写的路径，或者不设（只写标准输出）")
+        elif log_path.exists() and not os.access(log_path, os.W_OK):
+            errors.append(f"日志文件 {log_path} 不能写：给运行用户写权限，或者换个 LOG_FILE")
     if s.session_secret and len(s.session_secret) < 16:
         errors.append("SESSION_SECRET 太短（至少 16 位），看板登录的 cookie 容易被伪造：换成 32 位以上的随机串")
 

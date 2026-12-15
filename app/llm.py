@@ -1,6 +1,7 @@
 """OpenAI 兼容的 /chat/completions（DeepSeek、通义、Kimi 等）。不走流式：群里回复一次发完。
 
-配了 LLM_FALLBACK_* 时，主用出错（连不上、超时、限流、5xx）就换备用再发一次。
+同一个服务连不上、限流、5xx 先按 net.request 的规则重试几次（等回应超时不重试，一次就可能等一分多钟）；
+还不行而且配了 LLM_FALLBACK_* 时，换备用再发一次。都失败报给 ops（连着出错久了私信全局管理员）。
 每次调用按用途（purpose，见 usage.PURPOSES）记进 llm_usage，看板上看用量和估算费用。
 
 没配模型（enabled() 为假，只有演示模式允许这样启动）时 chat 直接抛 LLMError(NO_MODEL)，不发请求、不记用量：
@@ -13,7 +14,7 @@ import re
 
 import httpx
 
-from . import usage
+from . import net, ops, usage
 from .config import get_settings
 
 log = logging.getLogger(__name__)
@@ -48,8 +49,8 @@ def _providers() -> list[tuple[str, str, str, str]]:
 def _client(name: str, base: str, key: str) -> httpx.AsyncClient:
     c = _clients.get(name)
     if c is None:
-        c = httpx.AsyncClient(base_url=base.rstrip("/"), headers={"Authorization": f"Bearer {key}"},
-                              timeout=httpx.Timeout(get_settings().llm_timeout, connect=10.0))
+        c = net.client(read=get_settings().llm_timeout, base_url=base.rstrip("/"),
+                       headers={"Authorization": f"Bearer {key}"})
         _clients[name] = c
     return c
 
@@ -79,11 +80,13 @@ async def chat(messages: list[dict], tools: list[dict] | None = None, json_mode:
         if json_mode:
             body["response_format"] = {"type": "json_object"}
         try:
-            r = await _client(name, base, key).post("/chat/completions", json=body)
+            r = await net.request(_client(name, base, key), "POST", "/chat/completions", retry=True, retry_timeout=False,
+                                  json=body)
             if r.status_code != 200:
                 raise LLMError(f"模型接口 HTTP {r.status_code}: {r.text[:300]}", r.status_code)
             data = r.json()
             await usage.record(purpose, name, model, data.get("usage"))
+            ops.ok("llm")
             msg = (data.get("choices") or [{}])[0].get("message") or {}
             return {"content": msg.get("content") or "", "tool_calls": msg.get("tool_calls") or []}
         except (LLMError, httpx.HTTPError, ValueError) as e:
@@ -93,7 +96,10 @@ async def chat(messages: list[dict], tools: list[dict] | None = None, json_mode:
             if status in REQUEST_FAULTS or i == len(providers) - 1:
                 break
             log.warning("模型服务 %s 出错（%s），换备用", name, str(e)[:120])
-    raise LLMError(str(last)[:500], getattr(last, "status", None))
+    status = getattr(last, "status", None)
+    if status not in REQUEST_FAULTS:  # 请求本身有问题（太长、格式不对）不算服务出故障
+        ops.failed("llm", f"{last.__class__.__name__}: {last}" if not isinstance(last, LLMError) else str(last))
+    raise LLMError(str(last)[:500], status)
 
 
 def parse_json(text: str) -> dict:
@@ -136,15 +142,20 @@ async def describe_image(data: bytes, mime: str = "image/jpeg") -> str:
     body = {"model": s.vision_model, "temperature": 0.1, "messages": [{"role": "user", "content": [
         {"type": "image_url", "image_url": {"url": url}}, {"type": "text", "text": VISION_PROMPT}]}]}
     try:
-        r = await _client("vision", s.vision_base_url, s.vision_api_key).post("/chat/completions", json=body)
+        r = await net.request(_client("vision", s.vision_base_url, s.vision_api_key), "POST", "/chat/completions",
+                              retry=True, retry_timeout=False, json=body)
         if r.status_code != 200:
             log.warning("看图模型 HTTP %s：%s", r.status_code, r.text[:200])
             await usage.record("vision", "vision", s.vision_model, None, ok=False)
+            if r.status_code not in REQUEST_FAULTS:
+                ops.failed("vision", f"HTTP {r.status_code}: {r.text[:120]}")
             return ""
         res = r.json()
         await usage.record("vision", "vision", s.vision_model, res.get("usage"))
+        ops.ok("vision")
         msg = (res.get("choices") or [{}])[0].get("message") or {}
         return (msg.get("content") or "").strip().replace("\n", " ")[:300]
     except (httpx.HTTPError, ValueError) as e:
         log.warning("看图失败：%s", e)
+        ops.failed("vision", f"{e.__class__.__name__}: {e}")
         return ""

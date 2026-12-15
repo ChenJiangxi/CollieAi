@@ -30,14 +30,14 @@ if os.environ.get("SIM_AGENT_BOTS", "1") != "0":
         os.environ.setdefault(f"AGENT_{_key.upper()}_APP_ID", f"sim_app_{_key}")
         os.environ.setdefault(f"AGENT_{_key.upper()}_APP_SECRET", "sim")
 
-from .. import agents, db, events, identity, llm, logsetup, preflight, roles, worker  # noqa: E402  环境变量要先于配置读取
+from .. import agents, db, events, identity, llm, logsetup, ops, preflight, roles, worker  # noqa: E402  环境变量要先于配置读取
 from ..config import get_settings  # noqa: E402
 from ..webhook import app  # noqa: E402
 from . import backend, platforms, seed, web  # noqa: E402
 
 
 async def amain() -> None:
-    import uvicorn
+    from ..main import server_for, shutdown
 
     s = get_settings()
     errors, warns = preflight.check(sim=True)
@@ -63,12 +63,13 @@ async def amain() -> None:
     await agents.probe_apps()  # 记下各助手机器人的名字：群里 @质量助手 时认得出
     app.include_router(web.router)
     worker_task = asyncio.create_task(worker.loop(), name="worker")
+    ops_task = asyncio.create_task(ops.loop(), name="ops")  # 演示里不看平台连接，只看定时轮询卡没卡住
     logging.info("演示页面：http://%s:%s/sim", s.http_host, s.http_port)
-    server = uvicorn.Server(uvicorn.Config(app, host=s.http_host, port=s.http_port, log_level="warning"))
+    server = server_for(s.http_host, s.http_port)
     try:
         await server.serve()
     finally:
-        worker_task.cancel()
+        await shutdown(worker_task, [ops_task])  # 和正式服务一样收尾
         await llm.close()
         await db.close()
 

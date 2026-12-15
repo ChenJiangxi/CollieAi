@@ -40,3 +40,11 @@ services:
       - ./data:/app/data
     ports:
       - "127.0.0.1:8790:8790"
+    # docker stop 先发 SIGTERM：服务等手上的事做完（SHUTDOWN_GRACE_SECONDS，默认 20 秒，再加 3 秒收尾）再退出，这里要比它长
+    stop_grace_period: 30s
+    # 日志轮转：每份 20MB，留 5 份（Docker 默认不轮转，日志会一直涨）
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"

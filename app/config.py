@@ -122,6 +122,20 @@ class Settings:
     http_host: str = field(default_factory=lambda: _env("HTTP_HOST", default="127.0.0.1"))
     http_port: int = field(default_factory=lambda: _int("HTTP_PORT", 8790))
 
+    # 运维（见 docs/SETUP.md「运维」）：日志级别；LOG_FILE 设了就同时写进这个文件，按大小轮转（每份 LOG_MAX_MB，
+    # 旧的留 LOG_BACKUPS 份）。不设只写标准输出（Docker 部署由 docker-compose.yml 的 logging 轮转）
+    log_level: str = field(default_factory=lambda: _env("LOG_LEVEL", default="INFO").upper())
+    log_file: str = field(default_factory=lambda: _env("LOG_FILE"))
+    log_max_mb: int = field(default_factory=lambda: _int("LOG_MAX_MB", 20))
+    log_backups: int = field(default_factory=lambda: _int("LOG_BACKUPS", 5))
+    # 调飞书、钉钉、企业微信接口：等回应最多多少秒、出错最多重试几次（app/net.py；模型服务的超时看 LLM_TIMEOUT）
+    http_timeout: int = field(default_factory=lambda: _int("HTTP_TIMEOUT", 20))
+    http_retries: int = field(default_factory=lambda: _int("HTTP_RETRIES", 2))
+    # 退出（docker stop、Ctrl-C）时最多等几秒，让正在处理的消息、按钮和这一轮提醒做完
+    shutdown_grace_seconds: int = field(default_factory=lambda: _int("SHUTDOWN_GRACE_SECONDS", 20))
+    # 模型服务、平台接口连着出错，或者收消息的连接断开，持续多少分钟就私信全局管理员（app/ops.py）；0 不私信
+    alert_after_minutes: int = field(default_factory=lambda: _int("ALERT_AFTER_MINUTES", 10))
+
 
 @lru_cache
 def get_settings() -> Settings:

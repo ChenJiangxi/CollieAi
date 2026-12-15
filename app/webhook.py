@@ -24,6 +24,7 @@ import asyncio
 import hmac
 import json
 import logging
+import re
 import time
 from urllib.parse import urlsplit
 
@@ -31,7 +32,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from . import alarms, db, events, worker
+from . import alarms, db, events, logsetup, ops, worker
 from . import timeutil as tu
 from .config import get_settings
 
@@ -78,6 +79,25 @@ async def _csrf(request: Request, call_next):
     return await call_next(request)
 
 
+_TICKET_PATH = re.compile(r"/tickets?/(\d+)(?:/|$)")
+
+
+@app.middleware("http")  # 后加的在外层：拒绝跨站请求的日志也带请求号
+async def _request_id(request: Request, call_next):
+    """每个请求一个请求号（反向代理带了 X-Request-ID 就用它），这次请求引出的日志都带上，也写回响应头；
+    路径里有工单号（/admin/api/tickets/17）的记上工单号。没接住的异常在这里记日志，回 500 时告诉对方请求号，方便对日志。"""
+    rid = logsetup.clean_id(request.headers.get("x-request-id", "")) or logsetup.new_id("h")
+    m = _TICKET_PATH.search(request.url.path)
+    with logsetup.scope(req=rid, ticket=int(m.group(1)) if m else None):
+        try:
+            response = await call_next(request)
+        except Exception:
+            logging.getLogger(__name__).exception("%s %s 出错", request.method, request.url.path)
+            response = JSONResponse({"detail": f"服务出错了，请把请求号 {rid} 告诉管理员"}, status_code=500)
+    response.headers["X-Request-ID"] = rid
+    return response
+
+
 class Alarm(BaseModel):
     chat_id: str
     title: str
@@ -112,6 +132,8 @@ async def healthz() -> dict:
         raise HTTPException(503, "；".join(problems))
     out = {"ok": True, "feishu_ws": events.ws_alive(), "worker_idle_seconds": int(idle) if idle is not None else None,
            "time": tu.fmt_model(tu.now())}
+    if failing := ops.failing():  # 模型服务、平台接口连着出错的（只报，不算不健康；久了会私信管理员）
+        out["failing"] = failing
     from . import channels
     for ch in channels.enabled():  # 钉钉 Stream、企业微信长连接等：只报状态，不算不健康（断了自己重连，不该连飞书一起重启）
         if ch.status():

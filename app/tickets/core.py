@@ -3,8 +3,8 @@
 import json
 import logging
 
-from .. import (agents, bg, bitable, cards, channels, db, delegations, identity, knowledge, learning, links, people,
-                warroom)
+from .. import (agents, bg, bitable, cards, channels, db, delegations, identity, knowledge, learning, links, logsetup,
+                people, warroom)
 from .. import timeutil as tu
 from ..config import get_settings
 
@@ -58,6 +58,7 @@ async def actor_name(actor: str, chat_id: str = "") -> str:
 
 
 async def log_event(tid: int, actor: str, kind: str, detail: dict | None = None) -> int:
+    logsetup.ticket(tid)  # 这件事接下来的日志带上工单号（建单、改单、结案都会走到这里）
     return await db.execute("INSERT INTO ticket_events(ticket_id, actor, kind, detail, created_at) VALUES(?,?,?,?,?)",
                             (tid, actor or "bot", kind, json.dumps(detail or {}, ensure_ascii=False), tu.now()))
 

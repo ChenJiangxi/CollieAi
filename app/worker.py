@@ -10,8 +10,8 @@ import asyncio
 import logging
 import time
 
-from . import (approvals, backup, bg, cards, channels, datasources, db, delegations, digest, handover, patrol, people,
-               report, review, tickets, usage)
+from . import (approvals, backup, bg, cards, channels, datasources, db, delegations, digest, handover, logsetup, patrol,
+               people, report, review, tickets, usage)
 from . import timeutil as tu
 from .config import get_settings
 
@@ -37,8 +37,25 @@ async def loop() -> None:
 _tick_lock = asyncio.Lock()
 
 
+async def stop(task: asyncio.Task, grace: float) -> None:
+    """退出时：这一轮正在跑就等它跑完（最多 grace 秒，免得提醒发到一半、状态记了一半），再停掉轮询。"""
+    try:
+        await asyncio.wait_for(_tick_lock.acquire(), grace)
+    except asyncio.TimeoutError:
+        log.warning("退出时这一轮定时轮询 %s 秒还没跑完，直接停掉", grace)
+    else:
+        task.cancel()  # 拿着锁取消：它要么在等下一轮，要么在等锁，不会再开始新的一轮
+        _tick_lock.release()
+    task.cancel()
+    try:
+        await task
+    except (asyncio.CancelledError, Exception):  # noqa: BLE001  退出时不管它怎么结束的
+        pass
+
+
 async def tick() -> None:
     async with _tick_lock:  # 定时轮询和演示模式的「快进」可能同时触发，排队跑，免得重复提醒
+        rid = logsetup.new_id("w")  # 每一轮一个请求号
         # 每一步单独接住异常：某个群的坏设置让一步一直出错，别的步骤（日报、私信、巡检、清理）照常跑
         for step in (backup.due,  # 放最前面
                      delegations.due,  # 代理到点开始、到期结束，放在提醒前面：提醒按最新的代理找人
@@ -47,10 +64,12 @@ async def tick() -> None:
                      digest.managers_due, review.due, datasources.run_watches,
                      patrol.due,  # 岗位助手的巡检和每天小结，放在风险监控后面：当天监控查出的事能写进小结
                      cleanup):
-            try:
-                await step()
-            except Exception:
-                log.exception("定时轮询的 %s.%s 出错", step.__module__.rsplit(".", 1)[-1], step.__name__)
+            # 每一步重新进一次：前一步里记事件带上的工单号（log_event）不会串到后面几步的日志里
+            with logsetup.scope(req=rid):
+                try:
+                    await step()
+                except Exception:
+                    log.exception("定时轮询的 %s.%s 出错", step.__module__.rsplit(".", 1)[-1], step.__name__)
 
 
 def _escalate_after(priority: str | None) -> int:
@@ -70,14 +89,16 @@ async def reminders() -> None:
                              "AND ((remind_state<2 AND due_at<=?) OR due_at<=?)", (now + before, now - soonest))
     for r in rows:
         try:
-            await _remind_one(r["id"])
+            with logsetup.scope(ticket=r["id"]):
+                await _remind_one(r["id"])
         except Exception:
             log.exception("#%s 提醒出错", r["id"])
     rows = await db.fetchall("SELECT id FROM tickets WHERE status='resolved' AND remind_state<4 AND resolved_at<?",
                              (tu.now() - ACCEPT_REMIND_AFTER,))
     for r in rows:
         try:
-            await _remind_accept(r["id"])
+            with logsetup.scope(ticket=r["id"]):
+                await _remind_accept(r["id"])
         except Exception:
             log.exception("#%s 验收提醒出错", r["id"])
     # 会议待办还没确认时只在汇总卡上，不补发单张卡片；两分钟内刚建、刚确认的单可能正在发卡片，不补，免得发出两张
@@ -88,7 +109,8 @@ async def reminders() -> None:
     for r in rows:
         t = await tickets.get(r["id"])
         if t and not t["card_message_id"]:
-            await tickets.post_card(t)  # 当时没发出去的卡片，补发；连续 5 次失败就不再试
+            with logsetup.scope(ticket=t["id"]):
+                await tickets.post_card(t)  # 当时没发出去的卡片，补发；连续 5 次失败就不再试
 
 
 async def _remind_one(tid: int) -> None:
@@ -239,8 +261,9 @@ async def recover_archives() -> None:
                              (now - 3 * 86400, now - 300))
     for r in rows:
         if await db.claim(f"archive_retry:{r['id']}"):
-            log.info("#%s 结案后没整理进经验库（可能中途重启过），补整理", r["id"])
-            bg.spawn(tickets._archive(r["id"]), f"archive_{r['id']}")
+            with logsetup.scope(ticket=r["id"]):
+                log.info("#%s 结案后没整理进经验库（可能中途重启过），补整理", r["id"])
+                bg.spawn(tickets._archive(r["id"]), f"archive_{r['id']}")
 
 
 EXPIRED_REASON = "没人确认，自动收起"
@@ -252,6 +275,7 @@ async def expire_drafts() -> None:
     rows = await db.fetchall("SELECT id FROM tickets WHERE status='draft' AND created_at<?", (tu.now() - ttl,))
     for r in rows:
         try:
-            await tickets.drop(r["id"], "bot", EXPIRED_REASON)
+            with logsetup.scope(ticket=r["id"]):
+                await tickets.drop(r["id"], "bot", EXPIRED_REASON)
         except Exception:
             log.exception("#%s 收起过期草稿出错", r["id"])

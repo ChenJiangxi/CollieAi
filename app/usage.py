@@ -121,20 +121,13 @@ def fmt_tokens(n: int) -> str:
 
 
 async def _notify(day: str, used: int, budget: int) -> None:
-    from . import channels
+    from . import ops
     s = get_settings()
     text = (f"今天（{day[5:]}）模型已经用了 {fmt_tokens(used)} token，到了每天的预算 {fmt_tokens(budget)}。"
             f"群聊自动识别、看图和监控摘要先停到明天 0 点，这段时间群里的消息不会再补识别；"
             f"@{s.bot_name} 问答、确认建单、结案整理经验照常。"
             f"要放宽就改 LLM_DAILY_TOKEN_BUDGET 后重启服务。每天的用量在看板总览最下面的「模型用量」。")
-    if not s.admin_open_ids:
-        log.warning("模型用量超出每天预算（%s / %s），没配 ADMIN_OPEN_IDS，没有私信谁", used, budget)
-        return
-    for oid in s.admin_open_ids:
-        try:
-            await channels.send_text_to_user(oid, text)
-        except channels.ChannelError as e:
-            log.warning("私信 %s 预算提醒失败：%s", oid, e)
+    await ops.tell_admins(text)
 
 
 async def cleanup() -> None:

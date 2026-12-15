@@ -18,7 +18,8 @@ from lark_oapi.api.minutes.v1 import P2MinutesMinuteGeneratedV1
 from lark_oapi.event.callback.model.p2_card_action_trigger import (
     CallBackCard, CallBackToast, P2CardActionTrigger, P2CardActionTriggerResponse)
 
-from . import agents, alarms, assistant, cards, channels, db, extractor, feishu, llm, minutes, people, tickets, usage
+from . import (agents, alarms, assistant, bg, cards, channels, db, extractor, feishu, llm, logsetup, minutes, people,
+               tickets, usage)
 from . import timeutil as tu
 from .config import get_settings
 
@@ -132,7 +133,13 @@ async def describe_images(message_id: str, msg_type: str, content: str, text: st
 
 async def on_message(ev: dict) -> None:
     """收到一条群消息或私聊。飞书事件原样进来；钉钉、企业微信的消息由各自的适配层整理成同样的格式
-    （channels.inbound_message，编号带平台前缀，@ 了机器人时 message.mentions_bot 为真）。"""
+    （channels.inbound_message，编号带平台前缀，@ 了机器人时 message.mentions_bot 为真）。
+    日志请求号：适配层已经开了号就沿用，没有就开一个 m-…"""
+    with logsetup.scope("m"):
+        await _on_message(ev)
+
+
+async def _on_message(ev: dict) -> None:
     msg = ev.get("message") or {}
     sender = ev.get("sender") or {}
     message_id = msg.get("message_id") or ""
@@ -242,7 +249,16 @@ async def on_bot_added(ev: dict) -> None:
 
 
 async def on_card_action(value: dict, operator: str, chat_id: str = "") -> tuple[str, str, dict | None]:
-    """返回（提示文字, 提示类型 success/info/error, 新卡片或 None）。"""
+    """返回（提示文字, 提示类型 success/info/error, 新卡片或 None）。日志带请求号 c-… 和按钮上的工单号。"""
+    try:
+        tid = int(value.get("t") or 0)
+    except (TypeError, ValueError):
+        tid = 0
+    with logsetup.scope("c", ticket=tid):
+        return await _on_card_action(value, operator, chat_id)
+
+
+async def _on_card_action(value: dict, operator: str, chat_id: str = "") -> tuple[str, str, dict | None]:
     from . import decisions, learning, links
 
     action = value.get("a")
@@ -375,26 +391,27 @@ def _log_failure(fut) -> None:
         log.error("处理飞书事件出错", exc_info=e)
 
 
-def _submit(coro):
+def _submit(coro, name: str = "", kind: str = "e"):
+    """长连接线程收到的事件交给主循环；登记成后台任务（退出时等它做完），日志请求号的来源是 kind。"""
     assert MAIN_LOOP is not None
-    fut = asyncio.run_coroutine_threadsafe(coro, MAIN_LOOP)
+    fut = asyncio.run_coroutine_threadsafe(bg.tracked(coro, name, kind), MAIN_LOOP)
     fut.add_done_callback(_log_failure)  # 不然协程里的异常不会留下任何日志
     return fut
 
 
 def _h_message(data: P2ImMessageReceiveV1) -> None:
     ev = _to_dict(data).get("event") or {}
-    _submit(on_message(ev))
+    _submit(on_message(ev), "feishu_message", "m")
 
 
 def _h_bot_added(data: P2ImChatMemberBotAddedV1) -> None:
     ev = _to_dict(data).get("event") or {}
-    _submit(on_bot_added(ev))
+    _submit(on_bot_added(ev), "feishu_bot_added")
 
 
 def _h_minute(data: P2MinutesMinuteGeneratedV1) -> None:
     ev = _to_dict(data).get("event") or {}
-    _submit(minutes.on_generated(ev))
+    _submit(minutes.on_generated(ev), "feishu_minute")
 
 
 def _h_user_added(data: P2ImChatMemberUserAddedV1) -> None:
@@ -402,7 +419,7 @@ def _h_user_added(data: P2ImChatMemberUserAddedV1) -> None:
     users = [{"open_id": (u.get("user_id") or {}).get("open_id", ""), "name": u.get("name", "")}
              for u in ev.get("users") or []]
     from . import onboarding
-    _submit(onboarding.welcome(ev.get("chat_id") or "", users))
+    _submit(onboarding.welcome(ev.get("chat_id") or "", users), "feishu_user_added")
 
 
 async def _card_action_late_aware(value: dict, operator: str, message_id: str, chat_id: str,
@@ -441,7 +458,7 @@ def _h_card(data: P2CardActionTrigger, app: feishu.Voice | None = None) -> P2Car
     chat_id = (ev.get("context") or {}).get("open_chat_id") or ""
     timed_out = threading.Event()
     ids = {"user_id": op.get("user_id") or "", "union_id": op.get("union_id") or ""} if app else None
-    fut = _submit(_card_action_late_aware(value, operator, message_id, chat_id, timed_out, ids))
+    fut = _submit(_card_action_late_aware(value, operator, message_id, chat_id, timed_out, ids), "feishu_card", "c")
     resp = P2CardActionTriggerResponse()
     try:
         text, kind, card = fut.result(timeout=CARD_WAIT)

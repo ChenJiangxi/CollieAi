@@ -16,7 +16,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from .. import db, identity, people, roles
+from .. import db, identity, net, people, roles
 from ..config import get_settings
 
 router = APIRouter(prefix="/admin")
@@ -122,16 +122,18 @@ async def callback(request: Request, code: str = "", state: str = ""):
     if not code or not state or not hmac.compare_digest(state, request.cookies.get(STATE_COOKIE) or ""):
         raise HTTPException(400, "登录状态不对，请重新登录")
     redirect_uri = s.public_base_url.rstrip("/") + "/admin/callback"
-    async with httpx.AsyncClient(base_url=s.feishu_domain, timeout=15) as c:
+    async with net.client(base_url=s.feishu_domain) as c:
         try:
-            r = await c.post("/open-apis/authen/v2/oauth/token", json={
+            # 登录码只能用一次：换 token 只在没发出去、被限流时重试；读用户信息是 GET，照常重试
+            r = await net.request(c, "POST", "/open-apis/authen/v2/oauth/token", json={
                 "grant_type": "authorization_code", "client_id": s.feishu_app_id, "client_secret": s.feishu_app_secret,
                 "code": code, "redirect_uri": redirect_uri})
             tok = r.json()
             access = tok.get("access_token") or (tok.get("data") or {}).get("access_token")
             if not access:
                 raise HTTPException(400, f"飞书登录失败：{tok.get('error_description') or tok.get('msg') or tok}")
-            u = (await c.get("/open-apis/authen/v1/user_info", headers={"Authorization": f"Bearer {access}"})).json()
+            u = (await net.request(c, "GET", "/open-apis/authen/v1/user_info",
+                                   headers={"Authorization": f"Bearer {access}"})).json()
         except (httpx.HTTPError, ValueError) as e:
             raise HTTPException(502, f"连不上飞书：{e}") from e
     info = u.get("data") or {}

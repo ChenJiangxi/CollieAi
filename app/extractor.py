@@ -6,7 +6,8 @@ import logging
 import re
 import time
 
-from . import approvals, bg, channels, db, decisions, links, llm, people, prompts, roles, signoff, tickets, usage
+from . import (approvals, bg, channels, db, decisions, links, llm, logsetup, people, prompts, roles, signoff, tickets,
+               usage)
 from . import timeutil as tu
 from .cards import STATUS
 from .config import get_settings
@@ -17,6 +18,8 @@ log = logging.getLogger(__name__)
 _pending: dict[str, dict] = {}
 _locks: dict[str, asyncio.Lock] = {}
 _failures: dict[str, int] = {}  # 群 -> 识别时模型连着出错几次（定重试间隔）
+_claimed: dict[str, list[int]] = {}  # 群 -> 这一批已经标了 processed=1、还没开始按识别结果办事的消息（退出时放回去）
+_closing = False  # 进程在退出：新消息不再排识别，留着没识别的状态，下次启动 resume 补
 
 # 只有应答的话（「好的收到」「收到，谢谢」也算）、只有表情：整批都是这些就不调模型识别。
 # 先把应答词删掉、再看剩下的是不是只有标点（不用带嵌套重复的正则：群里的话谁都能发，长串「嗯」会让它回溯到卡死）
@@ -41,6 +44,8 @@ MAX_MEMBERS = 80
 
 def schedule(chat_id: str) -> None:
     """有新消息：重新计时。安静 EXTRACT_QUIET_SECONDS 秒后跑；第一条新消息起最多等 EXTRACT_MAX_WAIT_SECONDS 秒。"""
+    if _closing:
+        return
     s = get_settings()
     now = time.monotonic()
     st = _pending.get(chat_id)
@@ -59,10 +64,33 @@ async def _run_after(chat_id: str, delay: float, st: dict) -> None:
         _pending.pop(chat_id, None)  # 从这里开始不会再被取消，之后的新消息另起一轮
     lock = _locks.setdefault(chat_id, asyncio.Lock())
     async with lock:
-        try:
-            await run(chat_id)
-        except llm.LLMError as e:
-            log.error("群 %s 识别工单时模型出错：%s", chat_id, e)
+        # 一批消息一个请求号（x-…），不沿用排它的那条消息的号；这批识别出的建单、改单都带这个号
+        with logsetup.scope(req=logsetup.new_id("x")):
+            try:
+                await run(chat_id)
+            except asyncio.CancelledError:  # 进程退出时被中断：还没按识别结果办事的这批消息放回去，下次启动补识别
+                ids = _claimed.pop(chat_id, None)
+                if ids:
+                    await db.execute(f"UPDATE messages SET processed=0 WHERE id IN ({','.join('?' * len(ids))})", ids)
+                raise
+            except llm.LLMError as e:
+                log.error("群 %s 识别工单时模型出错：%s", chat_id, e)
+            finally:
+                _claimed.pop(chat_id, None)
+
+
+def stop_waiting() -> int:
+    """退出时：不再排新的识别；还在等群里安静下来的直接取消（消息还是没识别的状态，下次启动 resume 补上），
+    返回取消了几个群。"""
+    global _closing
+    _closing = True
+    n = 0
+    for st in list(_pending.values()):
+        if st.get("task") is not None and not st["task"].done():
+            st["task"].cancel()
+            n += 1
+    _pending.clear()
+    return n
 
 
 async def resume() -> None:
@@ -100,6 +128,7 @@ async def run(chat_id: str) -> None:
     if not new:
         return
     await db.execute(f"UPDATE messages SET processed=1 WHERE id IN ({','.join('?' * len(new))})", [m["id"] for m in new])
+    _claimed[chat_id] = [m["id"] for m in new]
     if not settings.get("auto_extract", True):
         return
     if not llm.enabled():  # 没配模型（演示模式才允许）：不识别，启动时已提醒过
@@ -231,6 +260,8 @@ async def run(chat_id: str) -> None:
             bg.spawn(_retry_later(chat_id, min(60 * 2 ** (n - 1), 1800)), f"extract_retry_{chat_id}")
         raise
     _failures.pop(chat_id, None)
+    # 从这里开始按识别结果办事：被中断也不再放回去重新识别（办了一半的再识别一遍会重复建单）
+    _claimed.pop(chat_id, None)
     actions = data.get("actions") or []
     if not isinstance(actions, list):
         return
@@ -241,7 +272,8 @@ async def run(chat_id: str) -> None:
         if not isinstance(a, dict):
             continue
         try:
-            await _apply(cx, a)
+            with logsetup.scope(ticket=_tid(a)):
+                await _apply(cx, a)
         except Exception:
             log.exception("执行识别结果出错：%s", json.dumps(a, ensure_ascii=False)[:300])
 
