@@ -40,7 +40,6 @@ oauth2_1_0 的请求和返回模型），钉钉开放平台的文档页抓不下
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import re
@@ -53,6 +52,7 @@ import httpx
 from ..config import get_settings
 from . import card as card_model
 from . import markup
+from .common import card_text as _card_text, digest as _digest, names as _names
 from .base import Channel, ChannelError, inbound_message
 from .voice import current_voice, label_text, label_title
 
@@ -72,38 +72,6 @@ _COLORS = {"grey": "#8F959E", "gray": "#8F959E", "red": "#F54A45", "green": "#34
            "yellow": "#FFC60A", "blue": "#3370FF", "wathet": "#3370FF", "turquoise": "#2DBEAB", "purple": "#7F3BF5"}
 _BUTTON_COLORS = {"primary": "blue", "danger": "red"}
 _ACTION = re.compile(r"^b(\d{1,2})$")
-
-
-def _digest(obj) -> str:
-    return hashlib.sha1(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
-
-
-async def _names(ids) -> dict[str, str]:
-    """编号 -> 名字（群成员表，没有再查统一身份表）。"""
-    from .. import db
-    ids = [x for x in dict.fromkeys(ids) if x and x != "all"]
-    if not ids:
-        return {}
-    q = ",".join("?" * len(ids))
-    out = {r["open_id"]: r["name"] for r in await db.fetchall(
-        f"SELECT open_id, name FROM members WHERE open_id IN ({q}) AND name!=''", ids)}
-    rest = [x for x in ids if x not in out]
-    if rest:
-        q = ",".join("?" * len(rest))
-        for r in await db.fetchall(f"SELECT user_id, name FROM identities WHERE user_id IN ({q}) AND name!=''", rest):
-            out[r["user_id"]] = r["name"]
-    return out
-
-
-def _card_text(c: card_model.Card) -> str:
-    """卡片上所有的字（找 @ 了谁用）。"""
-    out = [c.title]
-    for b in c.blocks:
-        if isinstance(b, (card_model.Markdown, card_model.Note)):
-            out.append(b.text)
-        elif isinstance(b, card_model.Fields):
-            out.extend(f"{k} {v}" for k, v in b.items)
-    return "\n".join(out)
 
 
 def _log_failure(fut) -> None:

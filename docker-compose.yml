@@ -29,6 +29,12 @@ services:
       # 钉钉（可选）：企业内部应用的 Client ID、Client Secret，见 docs/SETUP.md「钉钉」
       DINGTALK_CLIENT_ID: ${DINGTALK_CLIENT_ID:-}
       DINGTALK_CLIENT_SECRET: ${DINGTALK_CLIENT_SECRET:-}
+      # 企业微信（可选）：智能机器人长连接的 Secret，或回调模式的 Token、EncodingAESKey；自建应用的 Secret（查人名），
+      # 见 docs/SETUP.md「企业微信」。BotID、企业 ID 不是密钥，写在 .env 里
+      WECOM_BOT_SECRET: ${WECOM_BOT_SECRET:-}
+      WECOM_TOKEN: ${WECOM_TOKEN:-}
+      WECOM_ENCODING_AES_KEY: ${WECOM_ENCODING_AES_KEY:-}
+      WECOM_APP_SECRET: ${WECOM_APP_SECRET:-}
       # 业务数据源 dsn_env 指定的连接串变量也要加在这里，比如 ERP_DSN: ${ERP_DSN:-}
     volumes:
       - ./data:/app/data

@@ -125,6 +125,8 @@ TOOLS = [
         ["person", "role"]),
     _fn("update_chat_settings", "改本群设置（需要群主、群负责人或管理员）。负责人、验收人这些用 set_role 设", {
         "role": {"type": "string", "description": "这个群是做什么的，比如「冲压车间夜班协同群」"},
+        "chat_name": {"type": "string", "description": "群名，只对企业微信群有效（企业微信的机器人读不到群名），"
+                                                       "比如「本群叫冲压二班」→ 冲压二班；还没起过名字的群谁都能起"},
         "report_time": {"type": "string", "description": "日报时间 HH:MM，off 表示不发"},
         "agent_brief": {"type": "string", "description": "岗位助手每天一句话小结的时间 HH:MM；off 表示本群不发；空串恢复默认"},
         "auto_extract": {"type": "boolean", "description": "是否从群聊里自动识别工单"},
@@ -720,6 +722,19 @@ async def run_tool(ctx: Ctx, name: str, args: dict) -> dict:
     if name == "update_chat_settings":
         if ctx.chat_type == "p2p":
             return {"error": "群设置要在那个群里 @我 改"}
+        if "chat_name" in args:  # 企业微信群读不到群名，在群里起一个（看板、私信、跨群查询里显示）
+            new = str(args.pop("chat_name") or "").strip()[:40]
+            if channels.platform_of(ctx.chat_id) != "wecom":
+                return {"error": "飞书、钉钉的群名在群设置里改，我会自动读到"}
+            if not new:
+                return {"error": "群名不能是空的"}
+            row = await db.fetchone("SELECT name FROM chats WHERE chat_id=?", (ctx.chat_id,))
+            unnamed = not (row or {}).get("name") or str(row["name"]).startswith("企业微信群 ")
+            if not unnamed and not await people.is_manager(ctx.chat_id, ctx.asker):
+                return {"error": "这个群已经有名字了，改名要群负责人或管理员"}
+            await db.execute("UPDATE chats SET name=? WHERE chat_id=?", (new, ctx.chat_id))
+            if not args:
+                return {"ok": True, "群名": new}
         if not await people.is_manager(ctx.chat_id, ctx.asker):
             return {"error": "只有群主、群负责人或管理员能改群设置"}
         changes: dict = {}

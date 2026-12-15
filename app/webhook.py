@@ -1,7 +1,8 @@
 """HTTP 入口：健康检查，以及给设备、MES、巡检系统推告警用的接口（按群设置 auto_dispatch 直接派单或出待确认卡，见 alarms.py）。
 
 GET /healthz：飞书长连接在跑、数据库能读、提醒轮询最近 20 分钟内跑完过一轮，才回 200，否则 503 并写明哪项不对。
-  接了钉钉的，返回里多一项 dingtalk（Stream 长连接的状态：已连上、正在连或出错原因），它不影响 200 / 503。
+  接了钉钉、企业微信的，返回里多一项 dingtalk / wecom（长连接的状态：已连上、正在连或出错原因；企业微信回调模式是
+  最近一次收到回调的时间），它们不影响 200 / 503。
   Docker 的 HEALTHCHECK 用 python -m app.healthcheck 调它。
 
 POST /api/alarm
@@ -12,13 +13,21 @@ POST /api/alarm
   summary 是群里那句「⚠️ 设备数据异常：……」的内容，不填就用设备、标题和描述拼；
   assignee_open_id、due_minutes 不填时，处理人按「设备」角色和谁懂这台设备选，要求完成取本班次结束或 4 小时后。
   返回 {"ticket": 单号, "card_message_id": ..., "dispatched": 是否直接派单, "repeat": 是否记进了这台设备还没结的告警单}
+
+GET/POST /wecom/callback：企业微信智能机器人选「设置接收消息回调地址」时的回调地址（PUBLIC_BASE_URL/wecom/callback，
+  要公网 HTTPS）。GET 是保存地址时的校验（验签、解出 echostr 原样回去），POST 是加密推来的消息和事件；
+  加解密见 app/channels/wecom_crypto.py，处理见 app/channels/wecom.py。没配 WECOM_TOKEN、WECOM_ENCODING_AES_KEY
+  或用的是长连接时回 404。
 """
 
 import asyncio
 import hmac
+import json
+import logging
 import time
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from . import alarms, db, events, worker
@@ -72,7 +81,7 @@ async def healthz() -> dict:
     out = {"ok": True, "feishu_ws": events.ws_alive(), "worker_idle_seconds": int(idle) if idle is not None else None,
            "time": tu.fmt_model(tu.now())}
     from . import channels
-    for ch in channels.enabled():  # 钉钉 Stream 等：只报状态，不算不健康（断了自己重连，不该连飞书一起重启）
+    for ch in channels.enabled():  # 钉钉 Stream、企业微信长连接等：只报状态，不算不健康（断了自己重连，不该连飞书一起重启）
         if ch.status():
             out[ch.platform] = ch.status()
     return out
@@ -89,3 +98,40 @@ async def alarm(body: Alarm, x_alarm_token: str = Header(default="")) -> dict:
         body.chat_id, {"title": body.title[:40], "detail": body.detail, "summary": body.summary, "priority": body.priority,
                        "equipment": body.equipment, "part": body.part, "process": body.process},
         via="api", assignee=body.assignee_open_id, due_minutes=body.due_minutes)
+
+
+def _wecom_callback_channel():
+    """回调模式的企业微信渠道；没配或用的是长连接时 404。"""
+    from . import channels
+    ch = channels.get("wecom")
+    if ch.mode() != "callback":
+        raise HTTPException(404, "没有配置企业微信回调（WECOM_TOKEN、WECOM_ENCODING_AES_KEY），或用的是长连接")
+    return ch
+
+
+@app.get("/wecom/callback", response_class=PlainTextResponse)
+async def wecom_verify(msg_signature: str = "", timestamp: str = "", nonce: str = "", echostr: str = "") -> str:
+    from .channels.wecom_crypto import CryptoError
+    ch = _wecom_callback_channel()
+    try:
+        return ch.verify_url(msg_signature, timestamp, nonce, echostr)  # 要在 1 秒内原样回明文
+    except CryptoError as e:
+        logging.getLogger(__name__).warning("企业微信回调地址校验失败：%s", e)
+        raise HTTPException(403, "校验失败") from e
+
+
+@app.post("/wecom/callback")
+async def wecom_callback(request: Request, msg_signature: str = "", timestamp: str = "", nonce: str = ""):
+    from .channels.wecom_crypto import CryptoError
+    ch = _wecom_callback_channel()
+    try:
+        payload = json.loads(await request.body() or b"{}")
+        reply = await ch.callback(msg_signature, timestamp, nonce, payload if isinstance(payload, dict) else {})
+    except CryptoError as e:
+        logging.getLogger(__name__).warning("企业微信回调验签或解密失败：%s", e)
+        raise HTTPException(403, "验签或解密失败") from e
+    except ValueError as e:
+        raise HTTPException(400, "不是 JSON") from e
+    if reply:  # 欢迎语、点按钮后换的新卡片：加密后放在响应里
+        return JSONResponse(reply)
+    return PlainTextResponse("")  # 空包：消息在后台处理，回复用 response_url 发

@@ -99,6 +99,21 @@ class Settings:
     dingtalk_robot_code: str = field(default_factory=lambda: _env("DINGTALK_ROBOT_CODE"))
     dingtalk_card_template: str = field(default_factory=lambda: _env("DINGTALK_CARD_TEMPLATE_ID"))
 
+    # 企业微信（可选）：企业微信的「智能机器人」（API 模式），接收方式二选一（企业微信后台也只能选一种）：
+    # 长连接（推荐）：BotID 和长连接专用 Secret，不需要公网地址，能主动发提醒、日报；
+    # 回调：Token 和 EncodingAESKey，回调地址是 PUBLIC_BASE_URL/wecom/callback，要公网 HTTPS，只能回复刚收到的消息、
+    #       不能主动发提醒。两种都配了按长连接算。见 app/channels/wecom.py、docs/SETUP.md「企业微信」
+    wecom_bot_id: str = field(default_factory=lambda: _env("WECOM_BOT_ID"))
+    wecom_bot_secret: str = field(default_factory=lambda: _env("WECOM_BOT_SECRET"))
+    wecom_token: str = field(default_factory=lambda: _env("WECOM_TOKEN"))
+    wecom_aes_key: str = field(default_factory=lambda: _env("WECOM_ENCODING_AES_KEY"))
+    # 长连接地址：私有部署的企业微信在管理端查自己的地址，其他不用填
+    wecom_ws_url: str = field(default_factory=lambda: _env("WECOM_WS_URL", default="wss://openws.work.weixin.qq.com"))
+    # 自建应用（可选）：智能机器人收到的消息不带名字，配了自建应用的企业 ID 和 Secret 才能查到群里的人叫什么
+    # （密文 userid 也靠它换成明文再查）；应用的可见范围要包含这些人
+    wecom_corp_id: str = field(default_factory=lambda: _env("WECOM_CORP_ID"))
+    wecom_app_secret: str = field(default_factory=lambda: _env("WECOM_APP_SECRET"))
+
     alarm_token: str = field(default_factory=lambda: _env("ALARM_TOKEN"))
     # 管理者看板：对外访问地址（飞书登录回调用，比如 https://collie.example.com），会话签名密钥（不填就由 App Secret 派生）
     public_base_url: str = field(default_factory=lambda: _env("PUBLIC_BASE_URL"))

@@ -127,6 +127,46 @@ def datasources_problem() -> tuple[str, str]:
     return "", ""
 
 
+def wecom_problems() -> tuple[list[str], list[str]]:
+    """企业微信的配置：长连接两个凭据、回调两个凭据、自建应用两个凭据各要配齐；回调模式要公网 HTTPS 地址。体检也用。"""
+    s = get_settings()
+    errors: list[str] = []
+    warns: list[str] = []
+    if bool(s.wecom_bot_id) != bool(s.wecom_bot_secret):
+        errors.append("企业微信长连接只配了 WECOM_BOT_ID、WECOM_BOT_SECRET 中的一个：两个都配（智能机器人开 API 模式、"
+                      "选「长连接」后拿到的 BotID 和 Secret），不用就两个都不设")
+    if bool(s.wecom_token) != bool(s.wecom_aes_key):
+        errors.append("企业微信回调只配了 WECOM_TOKEN、WECOM_ENCODING_AES_KEY 中的一个：两个都配，或者改用长连接")
+    elif s.wecom_aes_key and len(s.wecom_aes_key.strip()) != 43:
+        errors.append(f"WECOM_ENCODING_AES_KEY 应该是 43 位（企业微信后台随机生成的那串），现在是 {len(s.wecom_aes_key.strip())} 位")
+    if bool(s.wecom_corp_id) != bool(s.wecom_app_secret):
+        errors.append("企业微信自建应用只配了 WECOM_CORP_ID、WECOM_APP_SECRET 中的一个：两个都配（用来查群里的人叫什么），"
+                      "不用就两个都不设")
+    ws = bool(s.wecom_bot_id and s.wecom_bot_secret)
+    callback = bool(s.wecom_token and s.wecom_aes_key)
+    if ws and callback:
+        warns.append("企业微信长连接和回调都配了：按长连接算，回调地址不生效（企业微信后台也只能选一种）")
+    elif callback:
+        warns.append("企业微信用的是回调模式：只能回复刚收到的消息，到期提醒、日报、早间私信发不到企业微信，建议改用长连接")
+        if not s.public_base_url.startswith("https://"):
+            warns.append("企业微信回调模式要公网 HTTPS 地址：设 PUBLIC_BASE_URL（https:// 开头），"
+                         "企业微信后台的回调地址填 PUBLIC_BASE_URL/wecom/callback")
+    if ws:
+        try:
+            import websockets  # noqa: F401
+        except ImportError:
+            errors.append("配了企业微信长连接但没装 websockets：pip install -r requirements.txt（Docker 部署重新构建镜像）")
+    if callback:
+        try:
+            from Crypto.Cipher import AES  # noqa: F401
+        except ImportError:
+            errors.append("配了企业微信回调但没装 pycryptodome：pip install -r requirements.txt")
+    if (ws or callback) and not (s.wecom_corp_id and s.wecom_app_secret):
+        warns.append("企业微信没配自建应用（WECOM_CORP_ID、WECOM_APP_SECRET）：智能机器人收到的消息不带名字，"
+                     "企业微信上的人会显示成「同事」，按名字派单、查人也找不到他们")
+    return errors, warns
+
+
 def check(sim: bool = False) -> tuple[list[str], list[str]]:
     """（错误, 提醒），每条写清哪项、怎么了、怎么改。sim=True 是本地演示：不查飞书相关的项。"""
     s = get_settings()
@@ -160,6 +200,9 @@ def check(sim: bool = False) -> tuple[list[str], list[str]]:
                 import dingtalk_stream  # noqa: F401
             except ImportError:
                 errors.append("配了钉钉但没装 dingtalk-stream：pip install -r requirements.txt（Docker 部署重新构建镜像）")
+        errors_, warns_ = wecom_problems()
+        errors += errors_
+        warns += warns_
 
     if not s.llm_api_key:
         errors.append("模型密钥没设：设 LLM_API_KEY（用 DeepSeek 时也可以设 DEEPSEEK_API_KEY），用环境变量注入")

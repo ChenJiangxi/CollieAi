@@ -2,6 +2,7 @@
 
 主线程跑一个事件循环：提醒轮询、HTTP 接口、所有业务处理；飞书长连接在单独线程里收事件，转交过来。
 配了钉钉的，钉钉 Stream 长连接在另一个线程里收消息和卡片回调，同样转交过来（app/channels/dingtalk.py）。
+配了企业微信的：长连接模式在主事件循环里起一个任务连企业微信；回调模式由 HTTP 服务的 /wecom/callback 收（app/channels/wecom.py）。
 """
 
 import asyncio
@@ -55,10 +56,10 @@ async def amain() -> None:
         server.should_exit = True
 
     events.start_ws(asyncio.get_running_loop(), bot.get("open_id", ""), on_ws_dead)
-    for ch in channels.enabled():  # 其他平台收消息的连接（钉钉 Stream）；连不上只记日志、自己重连，不挡飞书
+    for ch in channels.enabled():  # 其他平台收消息的连接（钉钉 Stream、企业微信长连接）；连不上只记日志、自己重连，不挡飞书
         if ch.platform != "feishu":
             ch.start(asyncio.get_running_loop())
-            logging.info("%s：收消息的连接已启动", ch.label)
+            logging.info("%s：%s", ch.label, ch.status() or "收消息的连接已启动")
     worker_task = asyncio.create_task(worker.loop(), name="worker")
     bitable_task = asyncio.create_task(bitable.loop(), name="bitable")  # 拉回多维表的改动，网络慢时不挡提醒
     try:

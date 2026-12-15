@@ -526,7 +526,7 @@ CREATE INDEX IF NOT EXISTS identities_email ON identities(email_hash);
 
 -- 钉钉、企业微信的消息（飞书不用）：这两个平台的接口不认「回复某条消息」「改某条消息」，所以发出和收到的消息
 -- 都记一笔：消息号 -> 群或私聊对象，回复就发到同一个地方，改卡片按卡片号更新，「回复 1」按这里记的按钮回调。
--- kind：in 收到的、text 发出的文字（含卡片退化成的文字）、card 发出的卡片；buttons 是按编号排的按钮回调数据
+-- kind：in 收到的、text 发出的文字（含卡片退化成的文字）、card 发出的卡片、event 企业微信点按钮的回调（去重用）；buttons 是按编号排的按钮回调数据
 -- [{"v": 按钮的 value, "t": 按钮文字, "f": [输入框名]}]；digest 是上次发出的内容摘要，内容没变就不再更新。
 CREATE TABLE IF NOT EXISTS channel_messages (
   message_id TEXT PRIMARY KEY,
