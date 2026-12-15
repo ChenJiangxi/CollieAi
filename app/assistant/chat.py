@@ -133,7 +133,7 @@ async def handle(message: dict, mentions: dict[str, str], named: str = "") -> No
     # 之前 @ 我的消息不放进来：我自己的回复不在记录里，放进来模型会以为那些问题还没回答
     history = await db.fetchall(
         "SELECT * FROM (SELECT * FROM messages WHERE chat_id=? AND id<? AND created_at>? AND mentions_bot=0 "
-        "ORDER BY id DESC LIMIT 12) ORDER BY id", (chat_id, message["id"], tu.now() - 6 * 3600))
+        "ORDER BY id DESC LIMIT 12) m ORDER BY id", (chat_id, message["id"], tu.now() - 6 * 3600))
     ctx_lines = []
     for m in history:
         who = await people.name_of(m["sender_open_id"], chat_id) if m["sender_type"] == "user" else "机器人"

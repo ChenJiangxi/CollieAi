@@ -144,7 +144,7 @@ async def summary(days: int) -> dict:
     rows = await db.fetchall(
         "SELECT day, purpose, COUNT(*) AS calls, SUM(1-ok) AS failed, SUM(prompt_tokens) AS prompt, "
         "SUM(cached_tokens) AS cached, SUM(completion_tokens) AS completion, SUM(total_tokens) AS total, "
-        "SUM(COALESCE(cost, 0)) AS cost, SUM(cost IS NULL) AS unpriced FROM llm_usage WHERE day>=? "
+        "SUM(COALESCE(cost, 0)) AS cost, SUM(CASE WHEN cost IS NULL THEN 1 ELSE 0 END) AS unpriced FROM llm_usage WHERE day>=? "
         "GROUP BY day, purpose", (day_of(tu.now() - (days - 1) * 86400),))
     keys = ("calls", "failed", "prompt", "cached", "completion", "total", "cost", "unpriced")
 

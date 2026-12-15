@@ -1,11 +1,8 @@
 """体检 · 岗位助手自己的飞书应用：凭据、机器人、长连接、权限，以及主机器人换 user_id 的权限。"""
 
-import sqlite3
-from pathlib import Path
-
 import httpx
 
-from .. import feishu
+from .. import db, feishu
 from ..config import get_settings
 from .report import FAIL, OK, Report, SKIP, WARN
 from .feishu_check import ACTIVATE, NO_SCOPE
@@ -14,18 +11,16 @@ from .feishu_check import ACTIVATE, NO_SCOPE
 def agent_rows() -> list[dict]:
     """库里的岗位助手设置（只读）；还没有库或旧库没有这张表时，用内置的默认设置。"""
     from .. import agents
-    path = Path(get_settings().db_path)
-    if path.exists():
-        try:
-            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
-            con.row_factory = sqlite3.Row
+    try:
+        con = db.readonly(dicts=True)
+        if con is not None:
             try:
                 return [dict(x) for x in con.execute(
                     "SELECT key, name, enabled, app_id_env, app_secret_env FROM agents ORDER BY sort, key").fetchall()]
             finally:
                 con.close()
-        except sqlite3.Error:
-            pass
+    except db.errors():
+        pass
     out = []
     for b in agents.BUILTIN:
         id_env, secret_env = agents._env_names(b["key"])

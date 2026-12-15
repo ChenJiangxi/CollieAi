@@ -126,5 +126,5 @@ async def search(query: str, chat_ids: list[str] | None, limit: int = 4) -> list
         like = " OR ".join("c.text LIKE ?" for _ in short)
         rows = await db.fetchall(
             "SELECT c.text, d.title, d.url, d.chat_id, d.id AS doc_id FROM doc_chunks c JOIN documents d ON d.id=c.doc_id "
-            f"WHERE ({like}){scope} LIMIT ?", [f"%{x}%" for x in short] + sp + [limit])
+            f"WHERE ({like}){scope} ORDER BY c.id LIMIT ?", [f"%{x}%" for x in short] + sp + [limit])
     return rows

@@ -34,11 +34,11 @@ async def _messages(t: dict) -> list[dict]:
     from .knowledge import _related_messages
     rows = {m["message_id"]: m for m in await _related_messages(t, 40)}
     if t.get("war_room"):  # 抢修群里说的都是这张单的事
-        for m in await db.fetchall("SELECT * FROM (SELECT * FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT 30) "
+        for m in await db.fetchall("SELECT * FROM (SELECT * FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT 30) m "
                                    "ORDER BY id", (t["war_room"],)):
             rows.setdefault(m["message_id"], m)
     for m in await db.fetchall("SELECT * FROM (SELECT * FROM messages WHERE chat_id=? AND created_at>=? AND text LIKE ? "
-                               "ORDER BY id DESC LIMIT 10) ORDER BY id", (t["chat_id"], t["created_at"], f"%#{t['id']}%")):
+                               "ORDER BY id DESC LIMIT 10) m ORDER BY id", (t["chat_id"], t["created_at"], f"%#{t['id']}%")):
         rows.setdefault(m["message_id"], m)
     return sorted(rows.values(), key=lambda m: (m["created_at"], m["id"]))[-60:]
 

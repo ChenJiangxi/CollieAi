@@ -19,6 +19,14 @@ def _env(*names: str, default: str = "") -> str:
     return default
 
 
+def _db_path() -> str:
+    """SQLite 库文件：DATABASE_URL=sqlite:///相对路径 或 sqlite:////绝对路径，没设就看 DB_PATH。"""
+    url = _env("DATABASE_URL")
+    if url.startswith("sqlite:///") and len(url) > len("sqlite:///"):
+        return url[len("sqlite:///"):]
+    return _env("DB_PATH", default=str(ROOT / "data" / "collie.db"))
+
+
 def _int(name: str, default: int) -> int:
     try:
         return int(_env(name, default=str(default)))
@@ -54,7 +62,10 @@ class Settings:
     vision_price: str = field(default_factory=lambda: _env("VISION_PRICE"))
 
     tz_name: str = field(default_factory=lambda: _env("TZ_NAME", default="Asia/Shanghai"))
-    db_path: str = field(default_factory=lambda: _env("DB_PATH", default=str(ROOT / "data" / "collie.db")))
+    # 数据库：DATABASE_URL 不设或 sqlite:///… 用 SQLite（只能跑一个进程）；postgresql://用户:密码@主机:端口/库名 用 PostgreSQL
+    database_url: str = field(default_factory=lambda: _env("DATABASE_URL"))
+    db_path: str = field(default_factory=_db_path)
+    db_pool_size: int = field(default_factory=lambda: _int("DB_POOL_SIZE", 10))  # PostgreSQL 每个进程最多开几个连接
 
     # 群里有新消息后，安静多少秒再整理一次；一直有人说话时最多等多久
     extract_quiet_seconds: int = field(default_factory=lambda: _int("EXTRACT_QUIET_SECONDS", 20))

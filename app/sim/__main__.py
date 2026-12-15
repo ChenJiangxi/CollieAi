@@ -14,6 +14,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+# 演示只用自己的 SQLite 库：.env 或环境里配的正式库地址（DATABASE_URL）不能拿来写演示数据。设成空串，.env 也不会再填它
+os.environ["DATABASE_URL"] = ""
 os.environ.setdefault("DB_PATH", str(ROOT / "data" / "sim.db"))
 os.environ.setdefault("HTTP_PORT", "8791")
 os.environ.setdefault("EXTRACT_QUIET_SECONDS", "4")  # 演示时不用等 20 秒

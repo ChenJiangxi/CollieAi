@@ -43,8 +43,7 @@ _roster = 0  # 群和成员变了（Collie 建了抢修群、改了群名、拉�
 
 async def init() -> None:
     global _version
-    c = await db.connect()
-    await c.executescript(SCHEMA)
+    await db.executescript(SCHEMA)
     row = await db.fetchone("SELECT MAX(version) AS v FROM sim_messages")
     _version = (row or {}).get("v") or 0
 

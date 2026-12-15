@@ -126,7 +126,8 @@ async def name_of(open_id: str, chat_id: str = "") -> str:
     if chat_id:
         row = await db.fetchone("SELECT name FROM members WHERE chat_id=? AND open_id=? AND name!=''", (chat_id, open_id))
     if not row:
-        row = await db.fetchone("SELECT name FROM members WHERE open_id=? AND name!='' LIMIT 1", (open_id,))
+        row = await db.fetchone("SELECT name FROM members WHERE open_id=? AND name!='' ORDER BY updated_at DESC LIMIT 1",
+                                (open_id,))
     return (row or {}).get("name") or "某同事"
 
 
@@ -188,7 +189,8 @@ async def pull_in(chat_id: str, open_id: str) -> tuple[str, str]:
             return "failed", "他不在应用的可用范围里，或者已经离职"
         if open_id in (d.get("not_existed_id_list") or []):
             return "failed", "飞书里找不到这个人"
-        row = await db.fetchone("SELECT name FROM members WHERE open_id=? AND name!='' LIMIT 1", (open_id,))
+        row = await db.fetchone("SELECT name FROM members WHERE open_id=? AND name!='' ORDER BY updated_at DESC LIMIT 1",
+                                (open_id,))
         await remember_name(chat_id, open_id, (row or {}).get("name") or "")  # 不知道名字就等下次刷新成员
         return "pulled", ""
 

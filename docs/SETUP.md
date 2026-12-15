@@ -74,6 +74,7 @@
 | `LLM_FALLBACK_API_KEY`、`VISION_API_KEY` | 备用模型、看图模型的密钥，用到才填 |
 | `SESSION_SECRET` | 看板登录 cookie 的签名密钥，至少 16 位；不填就由 App Secret 派生 |
 | `ALARM_TOKEN` | 设备告警接口的口令，不填就关闭告警接口 |
+| `DATABASE_URL` | 可选：用 PostgreSQL 时的连接串（带密码），见下面「数据库：SQLite 或 PostgreSQL」；不设就用 SQLite |
 | 业务数据源 `dsn_env` 指定的变量 | 带密码的数据库连接串，见下面「业务数据与风险监控配置」 |
 | `DINGTALK_CLIENT_ID`、`DINGTALK_CLIENT_SECRET` | 可选：钉钉企业内部应用的 Client ID（原 AppKey）、Client Secret（原 AppSecret），接钉钉才填，见下面「钉钉」 |
 | `WECOM_BOT_SECRET`（或 `WECOM_TOKEN`、`WECOM_ENCODING_AES_KEY`） | 可选：企业微信智能机器人长连接的 Secret（配合 `.env` 里的 `WECOM_BOT_ID`），或回调模式的 Token 和 EncodingAESKey，接企业微信才填，见下面「企业微信」 |
@@ -105,7 +106,7 @@
 | 部分 | 查什么 |
 | --- | --- |
 | 基本配置 | App ID、App Secret、模型密钥有没有设；备用模型、看图模型是不是三项配齐；时区、定时（日报、周报、早间待办、备份）、数字配置能不能识别、在不在范围内；全局管理员 `ADMIN_OPEN_IDS` 像不像 open_id；`SIM_MODE` 是不是误开；告警口令长度；看板登录要加的重定向 URL |
-| 数据库 | SQLite 版本支不支持全文检索（要 3.34 以上）、数据文件能不能写、现有群数和单数、磁盘剩余；备份目录能不能写、最近一份备份是什么时候的 |
+| 数据库 | SQLite 版本支不支持全文检索（要 3.34 以上）、数据文件能不能写、现有群数和单数、磁盘剩余；用 PostgreSQL 时查连不连得上、服务器版本、表建了没有、群数和单数，以及有没有 `pg_dump`；备份目录能不能写、最近一份备份是什么时候的 |
 | 模型接口 | 主模型、备用模型各调两次：一次看能不能按 JSON 输出（识别工单要用），一次看会不会调用工具（@Collie 问答要用）；配了看图模型就发一张纯色图试试 |
 | 飞书 | 能不能拿到 tenant_access_token；机器人是否已启用；能不能拿到长连接地址；已开通的权限里有没有「获取群组中所有消息」`im:message.group_msg`、收私聊、以应用身份发消息、建抢修群、改群名和拉人进群（`im:chat` 等，见上面权限表；建群、拉人一试就真做了，所以只查权限列表）、收其他机器人发的告警（缺了只提醒）；有没有申请了还没生效的权限；机器人在哪些群；下载图片、妙记、云文档、知识库、多维表这几类接口缺不缺权限 |
 | 指定的群 | 加 `--chat` 后：群信息、成员数、能不能读群消息；再加 `--send` 发一张卡片并更新一次，确认发消息和更新卡片的权限 |
@@ -136,10 +137,25 @@
 | 备用模型、看图模型三项（`*_BASE_URL`、`*_API_KEY`、`*_MODEL`）只配了一部分；单价写法认不出 | `ADMIN_OPEN_IDS` 没设或不像 open_id |
 | `TZ_NAME` 认不出；数字配置不是整数或超出范围（比如 `HTTP_PORT` 要在 1–65535）；`DAILY_REPORT_TIME`、`WEEKLY_REPORT_TIME`、`PERSONAL_DIGEST_TIME`、`BACKUP_TIME`、`AGENT_BRIEF_TIME` 不是 HH:MM 也不是 off | `PUBLIC_BASE_URL` 没设（看板飞书登录用不了） |
 | `SESSION_SECRET` 设了但不到 16 位 | `ALARM_TOKEN` 不到 16 位 |
-| SQLite 不支持 trigram 全文检索；数据库目录、备份目录、`LOG_FILE` 所在目录不能写；`LOG_LEVEL` 认不出 | `DATASOURCES_FILE` 指定的文件不存在 |
+| `DATABASE_URL` 不是 `sqlite:///…` 或 `postgresql://…`、用 PostgreSQL 却没装驱动；SQLite 不支持 trigram 全文检索；数据库目录、备份目录、`LOG_FILE` 所在目录不能写；`LOG_LEVEL` 认不出 | `DATASOURCES_FILE` 指定的文件不存在 |
 | 业务数据配置文件不是合法 JSON | |
 
 校验通过后试拿一次飞书 token 和机器人信息，失败时说清是凭据不对（附错误码的意思）、网络不通还是应用没加机器人能力，然后退出。演示模式 `python -m app.sim` 也跑同一套校验，只是不查飞书相关的项。
+
+### 数据库：SQLite 或 PostgreSQL
+
+默认用 SQLite，库文件是 `DB_PATH`（默认 `data/collie.db`），不用另装数据库，适合几十个群的试点，但只能跑一个进程。设了 `DATABASE_URL=postgresql://用户:密码@主机:端口/库名` 就改用 PostgreSQL（13 以上）；`DATABASE_URL=sqlite:///data/collie.db` 等于 `DB_PATH=data/collie.db`。
+
+- 库要先建好，表、列、索引第一次启动时自动建，以后升级自动补（几个进程同时启动也只有一个在建）。建议这样建库，中文名字排序和英文大小写的处理跟 SQLite 一致：
+  ```sql
+  CREATE USER collie PASSWORD '…';
+  CREATE DATABASE collie OWNER collie ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0;
+  ```
+- 每个进程最多开 `DB_POOL_SIZE` 个连接（默认 10）。连接串带密码，用环境变量传入。
+- 代码里的 SQL 都按 SQLite 写，由 `app/db.py` 翻译成 PostgreSQL 的写法（占位符、`INSERT OR IGNORE`、自增 id、`LIKE` 不分大小写等）；以后改代码新写 SQL 的注意事项写在 `app/db.py` 开头。
+- 全文检索（找以前类似的经验、标准做法、规矩、文档段落）现在还只在 SQLite 上有：PostgreSQL 上暂时只按两个字的词模糊匹配，找到的会少很多；下一版换成两种库都能用的检索。
+- 已有的 SQLite 数据要搬到 PostgreSQL，用迁移工具（下一版提供）。
+- 目前还是一个进程：拆成网页、长连接、定时任务几个进程要等后续版本。
 
 ### 每天备份
 
@@ -150,6 +166,7 @@
 - 失败一小时后重试，当天试满 3 次还不行就私信 `ADMIN_OPEN_IDS` 里的人。服务在备份时间没开着，当天开起来后补一次。
 - 备份文件权限是 600（只有运行服务的用户能读），里面是全部数据，复制到别处时同样注意。
 - 不想备份就设 `BACKUP_TIME=off`；演示模式默认不备份。
+- 用 PostgreSQL 时改调本机的 `pg_dump` 导出成 `库名-年月日-时分.dump`（自定义格式，同样只留最新一份），连接参数经环境变量传给它，密码不出现在命令行里。要装 `postgresql-client`，版本不能比数据库服务器旧；没装时到点备份失败、照常私信提醒。托管数据库（云厂商 RDS 等）自带备份的，设 `BACKUP_TIME=off`。恢复：停掉服务，`pg_restore --clean --if-exists -d "$DATABASE_URL" data/backup/collie-20261213-0330.dump`，再启动。
 
 升级、迁移前手动备份一份（服务在跑也可以，同样只留最新一份）：
 
@@ -536,7 +553,7 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 | --- | --- |
 | `app/main.py` | 入口：启动校验、连库、确认机器人，再起飞书长连接、配了钉钉时起钉钉 Stream 长连接、配了企业微信长连接时连企业微信、定时轮询、多维表拉回、故障检查和 HTTP 服务；收到退出信号时按顺序收尾（`shutdown`，演示也用） |
 | `app/logsetup.py` / `app/net.py` / `app/ops.py` | 日志格式、打码、请求号和工单号（`scope`、`ticket`）、按大小轮转；调外部接口统一的超时和重试（`client`、`request`、各平台限流错误码）；连着出错或连接断开久了私信全局管理员（`failed`、`ok`、`tell_admins`，备份失败、预算用完的提醒也用它私信） |
-| `app/config.py` / `app/db.py` / `app/timeutil.py` | 读配置；SQLite 建表、迁移与读写；时区、时间解析与格式化 |
+| `app/config.py` / `app/db.py` / `app/timeutil.py` | 读配置；建表、迁移与读写（SQLite 或 PostgreSQL，SQL 按 SQLite 写、到 PostgreSQL 时翻译）；时区、时间解析与格式化 |
 | `app/channels/` | 聊天渠道：业务代码发消息、读群、建群都调 `channels.*`，按编号前缀分到各平台（飞书没有前缀，钉钉 `ding:`，企业微信 `wecom:`）。`base.py` 统一接口和出错类型（`ChannelError`，飞书的 `FeishuError` 是它的子类）、其他平台收到的消息整理成飞书事件格式（`inbound_message`）；`card.py` 卡片中间结构（`Card`，飞书卡片 JSON 能原样转进转出，平台不支持的按钮退化成「回复 1」文字）；`markup.py` 文字里的 @ 和颜色（统一用飞书写法，其他平台发之前换）；`voice.py` 岗位助手的发言身份；`feishu.py` 飞书实现（包着 `app/feishu.py`，行为不变）；`dingtalk.py` 钉钉实现（Stream 长连接收 @ 消息和卡片回调，发文字、markdown、卡片、私信，消息号和卡片按钮记在 `channel_messages`，「回复 1」点按钮）；`wecom.py` 企业微信实现（智能机器人，长连接或回调收 @ 消息和按钮回调，发 markdown、按钮交互模板卡片、私信，点按钮 5 秒内换卡片；自建应用查人名），`wecom_crypto.py` 企业微信回调和图片的加解密；`common.py` 钉钉、企业微信共用的父类 `ApiChannel`（HTTP 客户端、消息记录、按钮退化成「回复 1」）和查名字、内容摘要 |
 | `app/feishu.py` | 飞书开放平台接口（发消息、卡片、群信息、妙记、文档、多维表、私信）；只有飞书才有的接口（多维表、妙记、日历、云文档）业务代码直接调它 |
 | `app/bg.py` / `app/prompts.py` | 后台任务（记录异常、列出没跑完的任务；长连接线程交过来的事件也登记进来，退出时 `drain` 等它们做完）；各处调模型用的提示词 |
@@ -589,5 +606,5 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 - 多维表只有工单的状态、负责人、截止时间能拉回，其余是单向；读写接口（`records/search`、增量更新、`null` 清空格子）按官方文档写，没有在真实飞书里跑过。
 - 群里分享的飞书文档按群的经验共享范围检索，不按文档本身在飞书里的权限过滤：一个内部群贴过的文档，其他内部群问到相关的事也能看到原文摘录。
 - 文档读取、新人进群事件、看板飞书登录、私信、妙记生成事件、写日程、收其他机器人发的告警、审批卡里的表单输入框（回调里的 `form_value`）、代理开始时把代理人拉进群和结束时的私信、岗位助手用自己的机器人说话，都还没在真实飞书里验证；妙记逐字稿的时间点格式按「说话人 00:03:41」写的，实际格式以导出结果为准；业务数据只在 SQLite 上跑过，PostgreSQL / MySQL 未实测。
-- 当前为单进程 + SQLite（`data/collie.db`），适合几十个群规模试点；更大规模建议迁移 PostgreSQL 并拆分进程。
+- 默认单进程 + SQLite（`data/collie.db`），适合几十个群规模试点；可以改用 PostgreSQL（`DATABASE_URL`），但还没在真实 PostgreSQL 上跑过（翻译层是照 PostgreSQL 16 的文档和 psycopg 3 的源码写的），全文检索、迁移工具、拆进程都在后续版本。
 - Docker 镜像的健康检查、每天备份、启动校验是照 Docker 和 SQLite 的文档写的，还没有构建镜像实际跑过；备份只留最新一份，要留历史得自己定时复制出去。

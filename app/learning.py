@@ -109,9 +109,10 @@ async def record_uses(t: dict) -> None:
     if not refs:
         return
     # 退回返工和会签不同意都算「没管用」
-    rejected = await db.fetchone("SELECT COUNT(*) AS n FROM ticket_events WHERE ticket_id=? AND (kind='reject' OR "
-                                 "(kind='sign' AND json_extract(detail, '$.ok')=0))", (t["id"],))
-    worked = 0 if (rejected or {}).get("n") else 1
+    rejected = [e for e in await db.fetchall("SELECT kind, detail FROM ticket_events WHERE ticket_id=? "
+                                             "AND kind IN ('reject', 'sign')", (t["id"],))
+                if e["kind"] == "reject" or db.json_dict(e["detail"]).get("ok") is False]
+    worked = 0 if rejected else 1
     notes = "；".join(n["text"] for n in json.loads(t.get("notes") or "[]"))
     material = (f"工单 #{t['id']} {t['title']}\n描述：{t.get('detail') or '无'}\n处理结果：{t.get('result') or '无'}\n"
                 f"原因：{t.get('cause') or '无'}\n进展：{notes or '无'}\n\n建单时推荐的做法：\n" + "\n".join(lines))
@@ -229,9 +230,11 @@ async def consider(e: dict) -> None:
             if (e.get("equipment") and same(e["equipment"], s["equipment"])) or (e.get("part") and same(e["part"], s["part"]))]
     if len(cands) < STANDARD_MIN - 1 and not stds:
         return  # 同类不够，也没有可修订的标准做法：不用调模型
-    if await db.fetchone("SELECT 1 FROM standards WHERE status='draft' AND chat_id IN "
-                         f"({','.join('?' * len(scope))}) AND (equipment=? OR part=?) AND created_at>?",
-                         [*scope, e.get("equipment") or "\0", e.get("part") or "\0", tu.now() - 7 * 86400]):
+    same_kind = [(k, e[k]) for k in ("equipment", "part") if e.get(k)]
+    if same_kind and await db.fetchone(
+            "SELECT 1 FROM standards WHERE status='draft' AND chat_id IN "
+            f"({','.join('?' * len(scope))}) AND ({' OR '.join(f'{k}=?' for k, _ in same_kind)}) AND created_at>?",
+            [*scope, *(v for _, v in same_kind), tu.now() - 7 * 86400]):
         return  # 同类已有一份等批准的草稿
     fmt = lambda x: (f"E-{x['id']}｜{x['title']}｜设备 {x['equipment'] or '—'}｜件号 {x['part'] or '—'}｜现象 {x['symptom'][:100]}"
                      f"｜原因 {x['cause'][:80]}｜处理 {x['action'][:200]}")

@@ -109,7 +109,12 @@ async def amain() -> None:
         sys.exit(preflight.report(errors, warns))
     for w in warns:
         logging.warning("配置提醒：%s", w)
-    await db.connect()
+    try:
+        await db.connect()
+    except Exception as e:
+        sys.exit(f"打不开数据库 {db.where()}：{e.__class__.__name__}: {str(e)[:300]}。"
+                 "用 PostgreSQL 时核对 DATABASE_URL 和库能不能连到，细项用 python -m app.doctor 查")
+    logging.info("数据库：%s %s", "PostgreSQL" if db.is_pg() else "SQLite", db.where())
     await roles.migrate()  # 旧群设置里的负责人、验收人迁成角色（只在第一次有事做）
     await agents.init()  # 岗位助手：补内置的、读进内存，旧工单第一次补归属
     await identity.init()  # 统一身份：群成员里没登记的账号登记上，账号和人的对应读进内存

@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from .. import backup, feishu, preflight
+from .. import backup, db, feishu, preflight
 from ..config import ROOT, get_settings
 from .report import FAIL, OK, Report, SKIP, WARN
 from .feishu_check import console_url
@@ -135,6 +135,12 @@ def _check_price(r: Report, s) -> None:
 def check_db(r: Report) -> None:
     s = get_settings()
     r.head("数据库")
+    if p := preflight.database_problem():
+        r.add(FAIL, "DATABASE_URL", p)
+        return
+    if db.is_pg():
+        _check_pg(r)
+        return
     ver = sqlite3.sqlite_version
     try:
         con = sqlite3.connect(":memory:")
@@ -160,38 +166,66 @@ def check_db(r: Report) -> None:
     if not (os.access(path, os.W_OK) and os.access(parent, os.W_OK)):
         r.add(FAIL, "写权限", f"{path} 或所在目录不能写", "给运行用户写权限（WAL 模式要在同一目录建 -wal、-shm 文件）")
     try:
-        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
-        try:
-            n_chats = con.execute("SELECT COUNT(*) FROM chats").fetchone()[0]
-            n_open = con.execute("SELECT COUNT(*) FROM tickets WHERE status IN ('draft','open','resolved')").fetchone()[0]
-            n_exp = con.execute("SELECT COUNT(*) FROM experiences").fetchone()[0]
-        finally:
-            con.close()
+        counts = _counts()
         size = path.stat().st_size / 1024 / 1024
-        r.add(OK, "数据文件", f"{path}，{size:.1f} MB；{n_chats} 个群，{n_open} 张没结束的单，{n_exp} 条经验")
+        r.add(OK, "数据文件", f"{path}，{size:.1f} MB；{counts}")
     except sqlite3.Error as e:
         r.add(FAIL, "数据文件", f"{path} 打不开：{e}", "文件可能损坏或不是 Collie 的库；先备份，再核对 DB_PATH")
     free = shutil.disk_usage(parent).free / 1024 / 1024 / 1024
     if free < 1:
         r.add(WARN, "磁盘", f"{parent} 所在磁盘只剩 {free:.1f} GB", "清理磁盘，或者把 DB_PATH 放到大一点的盘上")
-    _check_approval_roles(r, path)
+    _check_approval_roles(r)
+    _check_backup(r)
+
+
+def _counts() -> str:
+    con = db.readonly()
+    try:
+        n_chats = con.execute("SELECT COUNT(*) FROM chats").fetchone()[0]
+        n_open = con.execute("SELECT COUNT(*) FROM tickets WHERE status IN ('draft','open','resolved')").fetchone()[0]
+        n_exp = con.execute("SELECT COUNT(*) FROM experiences").fetchone()[0]
+    finally:
+        con.close()
+    return f"{n_chats} 个群，{n_open} 张没结束的单，{n_exp} 条经验"
+
+
+def _check_pg(r: Report) -> None:
+    try:
+        con = db.readonly()
+    except db.errors() as e:
+        r.add(FAIL, "PostgreSQL", f"{db.where()} 连不上：{e.__class__.__name__}: {str(e).strip()[:200]}",
+              "核对 DATABASE_URL 里的主机、端口、用户名、密码和库名，以及库能不能从这台机器连到；库要先建好（CREATE DATABASE）")
+        return
+    try:
+        ver = con.execute("SHOW server_version").fetchone()[0]
+        has = con.execute("SELECT to_regclass('tickets') IS NOT NULL").fetchone()[0]
+    finally:
+        con.close()
+    r.add(OK, "PostgreSQL", f"{ver}，{db.where()}")
+    if not has:
+        r.add(OK, "数据表", "还没有，第一次启动时自动建")
+    else:
+        try:
+            r.add(OK, "数据表", _counts())
+        except db.errors() as e:
+            r.add(FAIL, "数据表", f"读不了：{e.__class__.__name__}: {str(e)[:120]}", "核对 DATABASE_URL 里的用户对这个库有没有读写权限")
+        _check_approval_roles(r)
     _check_backup(r)
 
 
 def _identity_counts() -> tuple[int, int] | None:
     """（登记的人数, 有几个平台账号的人数）；库还没有或没有这张表返回 None。"""
-    path = Path(get_settings().db_path)
-    if not path.exists():
-        return None
     try:
-        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        con = db.readonly()
+        if con is None:
+            return None
         try:
             n = con.execute("SELECT COUNT(DISTINCT person_id) FROM identities").fetchone()[0]
             multi = con.execute("SELECT COUNT(*) FROM (SELECT person_id FROM identities GROUP BY person_id "
-                                "HAVING COUNT(*) > 1)").fetchone()[0]
+                                "HAVING COUNT(*) > 1) x").fetchone()[0]
         finally:
             con.close()
-    except sqlite3.Error:
+    except db.errors():
         return None
     return n, multi
 
@@ -231,18 +265,20 @@ async def check_identity(r: Report) -> None:
               "不开也能用：本人在一个平台对 Collie 说「绑定账号」，再到另一个平台说「绑定 码」")
 
 
-def _check_approval_roles(r: Report, path: Path) -> None:
+def _check_approval_roles(r: Report) -> None:
     """审批链里的角色本群和全厂都没人担任：这一级由群主、负责人、主管代批，提醒一下（不算没配好）。"""
     from .. import approvals
 
     try:
-        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        con = db.readonly()
+        if con is None:
+            return
         try:
             chats = con.execute("SELECT chat_id, name, settings FROM chats").fetchall()
             held = {(c, role) for c, role in con.execute("SELECT chat_id, role FROM roles").fetchall()}
         finally:
             con.close()
-    except sqlite3.Error:
+    except db.errors():
         return  # 旧库还没有 roles 表：启动一次就有了
     gaps = []
     for chat_id, name, raw in chats:
@@ -276,9 +312,13 @@ def _check_backup(r: Report) -> None:
         r.add(FAIL, "备份", f"备份目录 {p}，服务会拒绝启动",
               "设 BACKUP_DIR 换个能写的目录，或者给运行用户写权限；不备份就设 BACKUP_TIME=off")
         return
+    if db.is_pg() and not shutil.which("pg_dump"):
+        r.add(FAIL, "备份", "用 PostgreSQL 时每天备份要调 pg_dump，本机没装，到点会失败并私信管理员",
+              "装 postgresql-client（版本不低于数据库服务器）；托管数据库自带备份的设 BACKUP_TIME=off")
+        return
     files = backup.existing()
     if not files:
-        if Path(s.db_path).exists():
+        if db.is_pg() or Path(s.db_path).exists():
             r.add(WARN, "备份", f"还没有备份；服务开着时每天 {s.backup_time} 备份到 {d}",
                   "现在就要一份可以运行 python -m app.backup（服务在跑也可以）")
         else:

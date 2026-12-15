@@ -70,13 +70,13 @@ async def _points(chat_id: str, since: int, until: int) -> list[str]:
 
 async def build(chat_id: str, since: int, until: int) -> tuple[str, bool]:
     created = await db.fetchall("SELECT * FROM tickets WHERE chat_id=? AND created_at>=? AND created_at<? "
-                                "AND status!='dropped'", (chat_id, since, until))
-    closed = await db.fetchall("SELECT * FROM tickets WHERE chat_id=? AND status='closed' AND closed_at>=? AND closed_at<?",
-                               (chat_id, since, until))
+                                "AND status!='dropped' ORDER BY id", (chat_id, since, until))
+    closed = await db.fetchall("SELECT * FROM tickets WHERE chat_id=? AND status='closed' AND closed_at>=? AND closed_at<? "
+                               "ORDER BY id", (chat_id, since, until))
     active = await db.fetchall("SELECT * FROM tickets WHERE chat_id=? AND status IN ('draft','open','resolved') "
                                "ORDER BY CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at, id", (chat_id,))
     rules = await db.fetchall("SELECT * FROM decisions WHERE chat_id=? AND created_at>=? AND created_at<? "
-                              "AND status='active'", (chat_id, since, until))
+                              "AND status='active' ORDER BY id", (chat_id, since, until))
     points = await _points(chat_id, since, until)
     if not (created or closed or active or rules or points):
         return "", False

@@ -140,17 +140,18 @@ async def run(chat_id: str) -> None:
         return
 
     before = await db.fetchall("SELECT * FROM (SELECT * FROM messages WHERE chat_id=? AND id<? AND created_at>? "
-                               "ORDER BY id DESC LIMIT ?) ORDER BY id",
+                               "ORDER BY id DESC LIMIT ?) m ORDER BY id",
                                (chat_id, new[0]["id"], tu.now() - 86400, CONTEXT_BEFORE))
     msgs = before + new[-40:]
     new_ids = {m["id"] for m in new}
     active = await tickets.active_in_chat(chat_id)
     card_to_ticket = {t["card_message_id"]: t["id"] for t in active if t.get("card_message_id")}
     origin_of: dict[int, str] = {}  # 从别的群同步过来的单：单号 -> 原群名
-    for r in await db.fetchall("SELECT l.card_message_id, t.* FROM ticket_links l JOIN tickets t ON t.id=l.ticket_id "
-                               "WHERE l.chat_id=? AND t.status IN ('draft','open','resolved')", (chat_id,)):
+    for r in await db.fetchall("SELECT l.card_message_id AS link_card, t.* FROM ticket_links l JOIN tickets t "
+                               "ON t.id=l.ticket_id WHERE l.chat_id=? AND t.status IN ('draft','open','resolved')",
+                               (chat_id,)):
         r = dict(r)
-        link_card = r.pop("card_message_id", "")
+        link_card = r.pop("link_card", "")
         t = await tickets.get(r["id"])
         if t:
             active.append(t)

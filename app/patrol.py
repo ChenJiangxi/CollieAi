@@ -272,7 +272,7 @@ async def facts(agent: dict, chat_id: str, since: int) -> dict:
     if "rules" in (agent.get("duties") or []):
         repeats = await db.fetchall(
             "SELECT b.decision_id AS id, d.content, COUNT(*) AS n FROM decision_breaches b JOIN decisions d "
-            "ON d.id=b.decision_id WHERE b.chat_id=? AND b.created_at>=? AND d.status='active' GROUP BY b.decision_id "
+            "ON d.id=b.decision_id WHERE b.chat_id=? AND b.created_at>=? AND d.status='active' GROUP BY b.decision_id, d.content "
             "HAVING COUNT(*)>=? ORDER BY n DESC LIMIT 2", (chat_id, now - RULE_REPEAT_DAYS * 86400, RULE_REPEAT_COUNT))
     return {"new": new, "closed": closed, "open": opened, "overdue": overdue, "waiting": waiting, "drafts": drafts,
             "findings": found, "repeats": repeats}

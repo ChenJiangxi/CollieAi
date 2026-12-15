@@ -1,4 +1,20 @@
-"""SQLite（aiosqlite，单连接、自动提交）。只跑一个进程。
+"""数据库：默认 SQLite（aiosqlite 单连接、自动提交，只跑一个进程）；DATABASE_URL=postgresql://… 时用 PostgreSQL
+（psycopg 连接池、自动提交）。
+
+业务代码一律按 SQLite 的写法写 SQL，到 PostgreSQL 时由 _pg() 统一翻译：? 占位符、INSERT OR IGNORE / OR REPLACE、
+新行 id（自动加 RETURNING id）、LIKE（SQLite 对英文不分大小写，翻成 ILIKE）、关键字列名 similar 加引号、rowid；
+建表时 INTEGER 换 BIGINT、AUTOINCREMENT 换自增列、REAL 换 DOUBLE PRECISION。全文检索表（*_fts，FTS5）只有 SQLite 有，
+PostgreSQL 上读写它们的语句直接跳过（查询返回空，各处退到 LIKE），第 37 项换成两种库都能用的三字索引表。
+读回来的值也按 SQLite 的样子给：真假是 1/0，SUM、AVG 是 int 或 float（不出 Decimal）；Python 的 True/False 按 1/0 发。
+
+新写 SQL 时两种库都要能跑：
+- GROUP BY 时 SELECT 里不要有裸列；不要对比较结果求和（SUM(x IS NULL) 写成 SUM(CASE WHEN x IS NULL THEN 1 ELSE 0 END)）；
+- 整数列不要直接当真假用（WHERE processed 写成 processed=1）；不用 SQLite 专有函数（IFNULL、group_concat、strftime、
+  两个参数的 MAX/MIN）；
+- TEXT 列别拿 Python int 比；可能为 NULL 的列排序时写明 NULL 放哪（ORDER BY x IS NULL, x）；
+- 结果顺序有用的（取前几条、显示）写 ORDER BY，PostgreSQL 不按插入顺序返回；FROM 里的子查询起别名；
+- 两张表有同名列时别 SELECT 两个同名列（PostgreSQL 取后一个，SQLite 取前一个），起别名；
+- 空列表 IN () 翻成 IN (NULL)，所以别写 NOT IN (空列表)（PostgreSQL 上会一行都不剩）。
 
 工单状态：
   draft     待确认：机器人从群聊里识别出来，等群里点「确认建单」
@@ -8,7 +24,11 @@
   dropped   不建单 / 已撤销
 """
 
+import asyncio
 import json
+import re
+import sqlite3
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +37,8 @@ import aiosqlite
 from .config import get_settings
 
 _conn: aiosqlite.Connection | None = None
+_pool = None  # PostgreSQL 时是 psycopg_pool.AsyncConnectionPool
+_lock = asyncio.Lock()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS chats (
@@ -637,38 +659,76 @@ INDEXES = [
 ]
 
 
-async def connect() -> aiosqlite.Connection:
-    global _conn
-    if _conn is None:
+def is_pg() -> bool:
+    return get_settings().database_url.startswith(("postgresql://", "postgres://"))
+
+
+def where() -> str:
+    """日志和体检里说库在哪：SQLite 是文件路径，PostgreSQL 是去掉密码的地址。"""
+    if not is_pg():
+        return get_settings().db_path
+    url = re.sub(r"(://[^:/@]*):[^@]*@", r"\1:***@", get_settings().database_url)
+    return re.sub(r"(password=)[^&]*", r"\1***", url)
+
+
+async def connect() -> None:
+    """打开库（第一次调用时建表、补列、建索引）。各个读写函数自己会调，启动时先调一次好尽早发现连不上。"""
+    global _conn, _pool
+    if _conn is not None or _pool is not None:
+        return
+    async with _lock:
+        if _conn is not None or _pool is not None:
+            return
+        if is_pg():
+            _pool = await _open_pg()
+            return
         path = get_settings().db_path
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        _conn = await aiosqlite.connect(path, isolation_level=None)
-        _conn.row_factory = aiosqlite.Row
-        await _conn.execute("PRAGMA journal_mode=WAL")
-        await _conn.execute("PRAGMA cache_size=-65536")  # 页缓存 64MB（默认约 2MB）：库大了以后看板统计、巡检反复读同几张表
-        await _conn.execute("PRAGMA foreign_keys=ON")
-        await _conn.executescript(SCHEMA)
+        c = await aiosqlite.connect(path, isolation_level=None)
+        c.row_factory = aiosqlite.Row
+        await c.execute("PRAGMA journal_mode=WAL")
+        await c.execute("PRAGMA cache_size=-65536")  # 页缓存 64MB（默认约 2MB）：库大了以后看板统计、巡检反复读同几张表
+        await c.execute("PRAGMA foreign_keys=ON")
+        await c.executescript(SCHEMA)
         for table, col, ddl in MIGRATIONS:  # 旧库补列
-            async with _conn.execute(f"PRAGMA table_info({table})") as cur:
+            async with c.execute(f"PRAGMA table_info({table})") as cur:
                 cols = {r[1] for r in await cur.fetchall()}
             if col not in cols:
-                await _conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+                await c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
         for ddl in INDEXES:
-            await _conn.execute(ddl)
-    return _conn
+            await c.execute(ddl)
+        _conn = c
 
 
 async def close() -> None:
-    global _conn
+    global _conn, _pool
     if _conn is not None:
         await _conn.close()
         _conn = None
+    if _pool is not None:
+        await _pool.close()
+        _pool = None
+
+
+async def executescript(script: str) -> None:
+    """建表脚本（演示的 sim_* 表也用它）：按 SQLite 写，PostgreSQL 时逐条翻译。"""
+    await connect()
+    if _pool is None:
+        await _conn.executescript(script)
+        return
+    _learn(script)
+    async with _pool.connection() as c:
+        for stmt in _statements(script):
+            if q := _pg(stmt, True)[0]:
+                await c.execute(q, ())
 
 
 async def execute(sql: str, params: tuple | list = ()) -> int:
-    """返回 lastrowid。"""
-    c = await connect()
-    cur = await c.execute(sql, params)
+    """返回 lastrowid（PostgreSQL 上只有往带自增 id 的表插入时有，其他是 0）。"""
+    await connect()
+    if _pool is not None:
+        return await _pg_run(sql, params, "id")
+    cur = await _conn.execute(sql, params)
     rid = cur.lastrowid
     await cur.close()
     return rid or 0
@@ -676,34 +736,279 @@ async def execute(sql: str, params: tuple | list = ()) -> int:
 
 async def update(sql: str, params: tuple | list = ()) -> int:
     """UPDATE / DELETE：返回改动的行数（带条件的更新靠它判断有没有抢到）。"""
-    c = await connect()
-    cur = await c.execute(sql, params)
+    await connect()
+    if _pool is not None:
+        return await _pg_run(sql, params, "count")
+    cur = await _conn.execute(sql, params)
     n = cur.rowcount
     await cur.close()
     return max(n, 0)
 
 
 async def insert_ignore(sql: str, params: tuple | list = ()) -> int:
-    """INSERT OR IGNORE：真插进去了返回新行 id，被忽略返回 0。"""
-    c = await connect()
-    cur = await c.execute(sql, params)
+    """INSERT OR IGNORE：真插进去了返回新行 id（表没有自增 id 时返回非 0），被忽略返回 0。"""
+    await connect()
+    if _pool is not None:
+        return await _pg_run(sql, params, "ignore")
+    cur = await _conn.execute(sql, params)
     rid = cur.lastrowid if cur.rowcount else 0
     await cur.close()
     return rid or 0
 
 
 async def fetchone(sql: str, params: tuple | list = ()) -> dict | None:
-    c = await connect()
-    async with c.execute(sql, params) as cur:
+    await connect()
+    if _pool is not None:
+        return await _pg_run(sql, params, "one")
+    async with _conn.execute(sql, params) as cur:
         row = await cur.fetchone()
     return dict(row) if row else None
 
 
 async def fetchall(sql: str, params: tuple | list = ()) -> list[dict]:
-    c = await connect()
-    async with c.execute(sql, params) as cur:
+    await connect()
+    if _pool is not None:
+        return await _pg_run(sql, params, "all")
+    async with _conn.execute(sql, params) as cur:
         rows = await cur.fetchall()
     return [dict(r) for r in rows]
+
+
+def readonly(dicts: bool = False):
+    """同步、只读地打开库，给体检这类命令行工具用（不建表、不升级，服务开着也能读）。
+    SQLite 库文件还没有时返回 None；PostgreSQL 连不上抛异常（ERRORS 里的一种）。
+    返回的连接用 execute(sql).fetchone() / fetchall() 取元组（dicts=True 取 dict），用完 close()。"""
+    if is_pg():
+        import psycopg
+        from psycopg.rows import dict_row, tuple_row
+
+        con = psycopg.connect(get_settings().database_url, connect_timeout=5, autocommit=True,
+                              row_factory=dict_row if dicts else tuple_row)
+        con.execute("SET default_transaction_read_only = on")
+        return con
+    path = Path(get_settings().db_path)
+    if not path.exists():
+        return None
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+    if dicts:
+        con.row_factory = sqlite3.Row
+    return con
+
+
+def errors() -> tuple[type[Exception], ...]:
+    """readonly() 的连接会抛的异常。"""
+    try:
+        import psycopg
+    except ImportError:
+        return (sqlite3.Error,)
+    return sqlite3.Error, psycopg.Error
+
+
+# ---------- PostgreSQL ----------
+
+_SETUP_LOCK = 0x436F6C6C6965  # 建表时的会话锁（"Collie"）：几个进程同时启动时一个一个来
+_SERIAL: set[str] = set()       # 有自增 id 的表：插入时 RETURNING id 取回新行号
+_PK: dict[str, list[str]] = {}  # 各表主键：INSERT OR REPLACE 翻成 ON CONFLICT (主键) DO UPDATE
+
+
+async def _open_pg():
+    from psycopg_pool import AsyncConnectionPool
+    from psycopg.rows import dict_row
+
+    s = get_settings()
+    pool = AsyncConnectionPool(s.database_url, min_size=1, max_size=max(2, s.db_pool_size), open=False, name="collie",
+                               kwargs={"autocommit": True, "row_factory": dict_row}, configure=_configure)
+    await pool.open(wait=True, timeout=30)
+    try:
+        async with pool.connection() as c:
+            await c.execute("SELECT pg_advisory_lock(%s)", (_SETUP_LOCK,))
+            try:
+                for stmt in _statements(SCHEMA):
+                    if q := _pg(stmt, True)[0]:
+                        await c.execute(q, ())
+                for table, col, ddl in MIGRATIONS:  # 旧库补列
+                    await c.execute(_pg(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {ddl}", True)[0], ())
+                for ddl in INDEXES:
+                    await c.execute(_pg(ddl, True)[0], ())
+            finally:
+                await c.execute("SELECT pg_advisory_unlock(%s)", (_SETUP_LOCK,))
+    except BaseException:
+        await pool.close()
+        raise
+    return pool
+
+
+async def _configure(conn) -> None:
+    """每个新连接：读写的值和 SQLite 保持一样的 Python 类型。"""
+    from psycopg.adapt import Dumper, Loader
+
+    class Num(Loader):  # numeric（SUM、AVG 的结果）→ int 或 float，不要 Decimal
+        def load(self, data):
+            v = bytes(data).decode()
+            try:
+                return int(v)
+            except ValueError:
+                return float(v)
+
+    class Bool(Loader):  # 比较的结果（SELECT a=b）→ 1/0
+        def load(self, data):
+            return 1 if bytes(data) == b"t" else 0
+
+    class BoolAsInt(Dumper):  # True/False → 1/0：真假都存在整数列里
+        oid = 21  # int2
+
+        def dump(self, obj):
+            return b"1" if obj else b"0"
+
+    conn.adapters.register_loader("numeric", Num)
+    conn.adapters.register_loader("bool", Bool)
+    conn.adapters.register_dumper(bool, BoolAsInt)
+
+
+async def _pg_run(sql: str, params, mode: str):
+    q, returning = _pg(sql)
+    if not q:  # 全文检索表：PostgreSQL 上没有
+        return [] if mode == "all" else None if mode == "one" else 0
+    # PostgreSQL 的文本里不能有 \x00（SQLite 可以）：群消息里偶尔带上，去掉，免得整条消息存不进去
+    params = tuple(p.replace("\x00", "") if isinstance(p, str) and "\x00" in p else p for p in params)
+    async with _pool.connection() as c:
+        cur = await c.execute(q, params)
+        if mode == "all":
+            return await cur.fetchall()
+        if mode == "one":
+            return await cur.fetchone()
+        if mode == "count":
+            return max(cur.rowcount, 0)
+        if returning:
+            row = await cur.fetchone()
+            return row["id"] if row else 0
+        return 1 if mode == "ignore" and cur.rowcount > 0 else 0
+
+
+def _split(sql: str) -> list[tuple[str, str]]:
+    """把 SQL 切成 code、str（'…'）、name（"…"）、comment（-- …）几段，翻译只动 code。"""
+    out: list[tuple[str, str]] = []
+    i = start = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch in "'\"":
+            if start < i:
+                out.append(("code", sql[start:i]))
+            j = i + 1
+            while j < n and not (sql[j] == ch and not sql.startswith(ch * 2, j)):
+                j += 2 if sql.startswith(ch * 2, j) else 1
+            out.append(("str" if ch == "'" else "name", sql[i:j + 1]))
+            i = start = j + 1
+        elif sql.startswith("--", i):
+            if start < i:
+                out.append(("code", sql[start:i]))
+            j = sql.find("\n", i)
+            j = n if j < 0 else j
+            out.append(("comment", sql[i:j]))
+            i = start = j
+        else:
+            i += 1
+    if start < n:
+        out.append(("code", sql[start:]))
+    return out
+
+
+def _statements(script: str) -> list[str]:
+    """建表脚本按分号拆成一条条语句（字符串里的分号、注释不算）。"""
+    out, cur = [], []
+    for kind, s in _split(script):
+        if kind == "comment":
+            continue
+        if kind != "code":
+            cur.append(s)
+            continue
+        *done, rest = s.split(";")
+        for piece in done:
+            cur.append(piece)
+            out.append("".join(cur).strip())
+            cur = []
+        cur.append(rest)
+    out.append("".join(cur).strip())
+    return [x for x in out if x]
+
+
+_FTS = re.compile(r"\b\w+_fts\b")
+_LIKE = re.compile(r"\bLIKE\b", re.I)
+_ROWID = re.compile(r"\browid\b", re.I)
+_RESERVED = re.compile(r"\b(similar)\b")  # 列名撞了 PostgreSQL 的保留字（tickets.similar）
+_EMPTY_IN = re.compile(r"\bIN\s*\(\s*\)", re.I)  # 列表是空的：SQLite 认 IN ()（什么都不匹配），PostgreSQL 报语法错
+_INSERT = re.compile(r"\s*INSERT\s+(?:OR\s+(IGNORE|REPLACE)\s+)?INTO\s+(\w+)\s*(?:\(([^)]*)\))?", re.I)
+_TYPES = [(re.compile(r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b", re.I), "BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY"),
+          (re.compile(r"\bINTEGER\b", re.I), "BIGINT"), (re.compile(r"\bREAL\b", re.I), "DOUBLE PRECISION")]
+
+
+@lru_cache(maxsize=4096)
+def _pg(sql: str, ddl: bool = False) -> tuple[str, bool]:
+    """SQLite 写法 → (PostgreSQL 写法, 有没有 RETURNING id)。返回空串表示这条跳过（全文检索表）。
+    ddl=True 时还换列类型（INTEGER 时间戳会超过 int4，一律 BIGINT）。"""
+    parts = []
+    for kind, s in _split(sql):
+        if kind == "code":
+            if _FTS.search(s) or re.search(r"\bVIRTUAL\s+TABLE\b", s, re.I):
+                return "", False
+            s = s.replace("%", "%%").replace("?", "%s")  # 参数总是按元组传（可以是空的），psycopg 会把 %% 还原
+            s = _ROWID.sub("ctid", _RESERVED.sub(r'"\1"', _LIKE.sub("ILIKE", s)))
+            s = _EMPTY_IN.sub("IN (NULL)", s)
+            if ddl:
+                for pat, rep in _TYPES:
+                    s = pat.sub(rep, s)
+        elif kind == "str":
+            s = s.replace("%", "%%")
+        elif kind == "comment":
+            continue
+        parts.append(s)
+    q = "".join(parts).strip().rstrip(";").rstrip()
+    m = _INSERT.match(q)
+    if not m:
+        return q, False
+    mode, table = (m.group(1) or "").upper(), m.group(2).lower()
+    if mode:
+        q = re.sub(r"^\s*INSERT\s+OR\s+\w+\s+INTO", "INSERT INTO", q, count=1, flags=re.I)
+    if mode == "IGNORE":
+        q += " ON CONFLICT DO NOTHING"
+    elif mode == "REPLACE":  # SQLite 是删了旧行再插；这里只改写明的列（没写的列保留旧值，现有用法里没区别）
+        pk = _PK.get(table) or []
+        cols = [c.strip() for c in (m.group(3) or "").split(",") if c.strip()]
+        if not pk or not cols:
+            raise ValueError(f"INSERT OR REPLACE 要写明列名，表要有主键：{table}")
+        sets = [f"{c}=EXCLUDED.{c}" for c in cols if c.strip('"').lower() not in pk]
+        q += f" ON CONFLICT ({', '.join(pk)}) DO " + (f"UPDATE SET {', '.join(sets)}" if sets else "NOTHING")
+    returning = table in _SERIAL and not re.search(r"\bRETURNING\b", q, re.I)
+    if returning:
+        q += " RETURNING id"
+    return q, returning
+
+
+def _learn(script: str) -> None:
+    """从建表脚本里记下哪些表有自增 id、各表主键是什么。"""
+    for stmt in _statements(script):
+        m = re.match(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)\s*\((.*)\)\s*$", stmt, re.I | re.S)
+        if not m:
+            continue
+        table, body = m.group(1).lower(), m.group(2)
+        items, depth, cur = [], 0, ""
+        for ch in body:  # 按最外层的逗号拆列定义
+            depth += (ch == "(") - (ch == ")")
+            if ch == "," and depth == 0:
+                items.append(cur.strip())
+                cur = ""
+            else:
+                cur += ch
+        items.append(cur.strip())
+        for item in items:
+            if k := re.match(r"PRIMARY\s+KEY\s*\(([^)]*)\)", item, re.I):
+                _PK[table] = [c.strip().lower() for c in k.group(1).split(",")]
+            elif re.search(r"\bPRIMARY\s+KEY\b", item, re.I):
+                col = item.split()[0].lower()
+                _PK[table] = [col]
+                if re.search(r"\bAUTOINCREMENT\b", item, re.I):
+                    _SERIAL.add(table)
 
 
 async def kv_get(key: str, default: Any = None) -> Any:
@@ -755,3 +1060,6 @@ async def claim(key: str) -> bool:
 
 async def release(key: str) -> None:
     await execute("DELETE FROM kv WHERE key=?", (key,))
+
+
+_learn(SCHEMA)

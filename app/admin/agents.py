@@ -203,9 +203,10 @@ async def _stats(user: dict, days: int) -> dict[str, dict]:
             r["briefs"] += b["n"]
 
     # 采纳 1：识别出的待确认单，确认了算采纳，有人点「不用建单」算没采纳（和总览的识别准确率同一个口径）
-    drafts = await db.fetchall(
-        f"SELECT t.id, t.agent, t.confirmed_at FROM tickets t JOIN ticket_events e ON e.ticket_id=t.id AND e.kind='create' "
-        f"WHERE t.{q} AND t.created_at>=? AND json_extract(e.detail, '$.status')='draft'", [*ids, since])
+    drafts = [t for t in await db.fetchall(
+        f"SELECT t.id, t.agent, t.confirmed_at, e.detail FROM tickets t JOIN ticket_events e ON e.ticket_id=t.id "
+        f"AND e.kind='create' WHERE t.{q} AND t.created_at>=?", [*ids, since])
+        if db.json_dict(t["detail"]).get("status") == "draft"]
     dropped = {e["ticket_id"] for e in await db.fetchall(
         f"SELECT e.ticket_id FROM ticket_events e JOIN tickets t ON t.id=e.ticket_id WHERE t.{q} AND t.created_at>=? "
         "AND e.kind='drop' AND e.actor!='bot'", [*ids, since])}
@@ -233,11 +234,13 @@ async def _stats(user: dict, days: int) -> dict[str, dict]:
     if sug:
         first: dict[int, str] = {}
         for e in await db.fetchall(
-                f"SELECT ticket_id, json_extract(detail, '$.after.assignee_open_id') AS a FROM ticket_events "
-                f"WHERE kind='update' AND undone=0 AND ticket_id IN ({_in(list(sug))}) "
-                "AND json_extract(detail, '$.before.assignee_open_id')='' "
-                "AND COALESCE(json_extract(detail, '$.after.assignee_open_id'), '')!='' ORDER BY id", list(sug)):
-            first.setdefault(e["ticket_id"], e["a"])
+                f"SELECT ticket_id, detail FROM ticket_events WHERE kind='update' AND undone=0 "
+                f"AND ticket_id IN ({_in(list(sug))}) ORDER BY id", list(sug)):
+            d = db.json_dict(e["detail"])
+            before, after = d.get("before"), d.get("after")
+            if (isinstance(before, dict) and before.get("assignee_open_id") == ""
+                    and isinstance(after, dict) and after.get("assignee_open_id")):
+                first.setdefault(e["ticket_id"], after["assignee_open_id"])
         for tid, a in first.items():
             t = sug[tid]
             if (r := row(t["agent"])) is not None:

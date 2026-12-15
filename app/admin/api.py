@@ -47,8 +47,9 @@ def _precision(rows: list[dict], human_drop: set, bot_drop: set) -> dict:
             "precision": f"{round(confirmed / judged * 100)}%" if judged else "—"}
 
 
-def _in(ids: list[str]) -> str:
-    return ",".join("?" * len(ids)) or "''"
+def _in(ids: list) -> str:
+    """IN (…) 的占位符；空列表给 NULL（什么都不匹配；给 '' 的话 PostgreSQL 拿它比整数列会报错）。"""
+    return ",".join("?" * len(ids)) or "NULL"
 
 
 @router.get("/api/overview")

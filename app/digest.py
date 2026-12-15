@@ -39,7 +39,7 @@ async def personal_due() -> None:
         return
     open_rows = await db.fetchall("SELECT * FROM tickets WHERE status='open' ORDER BY CASE WHEN due_at IS NULL THEN 1 "
                                   "ELSE 0 END, due_at")
-    waiting = await db.fetchall("SELECT * FROM tickets WHERE status='resolved'")
+    waiting = await db.fetchall("SELECT * FROM tickets WHERE status='resolved' ORDER BY id")
     people_items: dict[str, dict[str, list[dict]]] = defaultdict(
         lambda: {"mine": [], "collab": [], "proxy": [], "accept": [], "sign": [], "approve": [], "follow": []})
     for t in open_rows:

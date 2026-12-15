@@ -2,7 +2,7 @@
 有错就一次列出全部问题并退出，不带着写错的配置跑起来——比如每天预算写成「50万」，
 以前会悄悄按 0（不限）处理；日报时间写成「18点」，以前日报就一直不发。
 
-只查本机就能判断的：必填项、写法、目录能不能写、SQLite 版本、危险开关。
+只查本机就能判断的：必填项、写法、目录能不能写、SQLite 版本（用 PostgreSQL 时查地址写法和驱动）、危险开关。
 飞书凭据对不对，main.py 在启动时试拿一次 token；权限够不够、模型能不能调通，用体检命令 python -m app.doctor。
 体检命令也用这里的函数，两边的判断保持一致。
 """
@@ -27,6 +27,7 @@ INT_VARS = [
     ("LOG_MAX_MB", "log_max_mb", 1, None), ("LOG_BACKUPS", "log_backups", 0, None),
     ("HTTP_TIMEOUT", "http_timeout", 1, None), ("HTTP_RETRIES", "http_retries", 0, 5),
     ("SHUTDOWN_GRACE_SECONDS", "shutdown_grace_seconds", 0, None), ("ALERT_AFTER_MINUTES", "alert_after_minutes", 0, None),
+    ("DB_POOL_SIZE", "db_pool_size", 2, None),
 ]
 # （环境变量, Settings 字段, 管什么）；写 off 表示不做
 TIME_VARS = [("DAILY_REPORT_TIME", "daily_report_time", "群日报"), ("WEEKLY_REPORT_TIME", "weekly_report_time", "周一周报"),
@@ -88,6 +89,25 @@ def bad_prices() -> list[str]:
     s = get_settings()
     return [n for n, v in (("LLM_PRICE", s.llm_price), ("LLM_FALLBACK_PRICE", s.llm_fallback_price),
                            ("VISION_PRICE", s.vision_price)) if v and usage.parse_price(v) is None]
+
+
+def database_problem() -> str:
+    """DATABASE_URL 写法不对、或者用 PostgreSQL 却没装驱动时返回原因。"""
+    url = get_settings().database_url
+    if not url:
+        return ""
+    if url.startswith("sqlite:///"):
+        return "" if len(url) > len("sqlite:///") else "DATABASE_URL=sqlite:/// 后面要写库文件路径（sqlite:///data/collie.db）"
+    if not url.startswith(("postgresql://", "postgres://")):
+        scheme = url.split("://")[0] if "://" in url else ""  # 只说开头：后面可能带着密码
+        return ("DATABASE_URL 只认 sqlite:///文件路径 和 postgresql://用户:密码@主机:端口/库名，"
+                + (f"现在是 {scheme}://…" if scheme and len(scheme) < 20 else "现在不是这两种开头"))
+    try:
+        import psycopg  # noqa: F401
+        import psycopg_pool  # noqa: F401
+    except ImportError:
+        return "用 PostgreSQL 要装驱动：pip install -r requirements.txt（psycopg、psycopg-pool）"
+    return ""
 
 
 def sqlite_problem() -> str:
@@ -237,13 +257,16 @@ def check(sim: bool = False) -> tuple[list[str], list[str]]:
     if s.session_secret and len(s.session_secret) < 16:
         errors.append("SESSION_SECRET 太短（至少 16 位），看板登录的 cookie 容易被伪造：换成 32 位以上的随机串")
 
-    if p := sqlite_problem():
+    if p := database_problem():
+        errors.append(p)
+    elif s.database_url.startswith(("postgresql://", "postgres://")):
+        pass
+    elif p := sqlite_problem():
         errors.append(p + "。升级系统的 SQLite，或者用 Docker 部署")
-    db_path = Path(s.db_path)
-    if p := unwritable(db_path.parent):
+    elif p := unwritable(Path(s.db_path).parent):
         errors.append(f"数据库目录 {p}：换个能写的 DB_PATH，或者给运行用户写权限")
-    elif db_path.exists() and not os.access(db_path, os.W_OK):
-        errors.append(f"数据库文件 {db_path} 不能写：给运行用户写权限")
+    elif Path(s.db_path).exists() and not os.access(s.db_path, os.W_OK):
+        errors.append(f"数据库文件 {s.db_path} 不能写：给运行用户写权限")
     if s.backup_time != "off":
         from .backup import folder
 
