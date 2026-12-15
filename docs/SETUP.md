@@ -154,8 +154,32 @@
 - 每个进程最多开 `DB_POOL_SIZE` 个连接（默认 10）。连接串带密码，用环境变量传入。
 - 代码里的 SQL 都按 SQLite 写，由 `app/db.py` 翻译成 PostgreSQL 的写法（占位符、`INSERT OR IGNORE`、自增 id、`LIKE` 不分大小写等）；以后改代码新写 SQL 的注意事项写在 `app/db.py` 开头。
 - 全文检索（找以前类似的经验、标准做法、规矩、文档段落）两种库一样：用自己建的三字索引表 `search_grams`，不需要 SQLite 的 FTS5，也不需要 PostgreSQL 装 pg_trgm 之类的扩展，见下面「全文检索」。
-- 已有的 SQLite 数据要搬到 PostgreSQL，用迁移工具（下一版提供）。
+- 已有的 SQLite 数据要搬到 PostgreSQL，用迁移工具 `python -m app.migrate`，见下面「从 SQLite 迁到 PostgreSQL」。
 - 目前还是一个进程：拆成网页、长连接、定时任务几个进程要等后续版本。
+
+#### 从 SQLite 迁到 PostgreSQL
+
+1. 按上面的写法建好空库和账号；
+2. 手动备份一份旧库：`.venv/bin/python -m app.backup`；
+3. 停掉服务（迁移期间旧库不能再写，否则迁到一半会被发现、整个撤回）；
+4. 在 `.env` 里设 `DATABASE_URL=postgresql://…`，然后：
+   ```bash
+   .venv/bin/python -m app.migrate                      # 旧库是 DB_PATH（默认 data/collie.db），新库是 DATABASE_URL
+   .venv/bin/python -m app.migrate --from data/collie.db --to postgresql://collie@127.0.0.1:5432/collie
+   ```
+   旧库不在 `DB_PATH`（以前是用 `DATABASE_URL=sqlite:///…` 指定的库文件，现在这一项改成了 PostgreSQL）时，用 `--from` 写明旧库文件，输出第一行会写读的是哪个文件。新库写在 `--to` 时，密码别写进命令行（会留在 shell 历史和进程列表里），用 `PGPASSWORD` 环境变量或 `~/.pgpass` 给。Docker 部署：`docker compose stop`，再按平时启动的方式（同样带上那些环境变量）运行 `docker compose run --rm collie python -m app.migrate`，这时数据库地址要写容器里能连到的主机名；
+5. 看输出最后一段：每张表的行数和最大 id 都对上才会提交；
+6. 启动服务（启动日志写着用的哪个库），跑 `python -m app.doctor --no-llm` 看「数据库」一节。旧库文件先留着，用几天没问题再处理。
+
+迁移工具做的事：
+- 在新库上建表、补列、建索引（和服务启动时同一套语句）。迁移期间拿着建表的锁，这时有服务连上新库，会在建表那一步等迁移做完。
+- 新库的表里已经有数据（比如已经用它启动过服务，会写进内置岗位助手和几条设置）就停下，列出哪些表有数据；确认不要了加 `--replace`，先清空再迁。
+- 在 SQLite 的一个读事务里逐张表读（拿到同一时刻的完整快照），用 `COPY` 写进新库，全部在一个事务里：中途出错、行数对不上、复制期间旧库被别的连接改过（服务没停），都整个撤回，新库回到迁移前的样子（建好的表留着），改正后直接重跑。
+- 列按名字对。旧库是旧版本写的、少几列的，新库那几列用默认值，升级步骤（角色、知识署名、全文索引等）在新库第一次启动时照常补；旧库有这版代码不认识的列（是更新版本写的）就停下，先换代码。
+- SQLite 允许、PostgreSQL 不收的值按列改写，最后列出每一列改了几个：整数列里的空串和文字改成空（不许空的列改成 0），小数四舍五入，文字里的 `\x00` 去掉，不是合法 UTF-8 的字节换成 �。
+- 自增编号（工单号、经验号等）接着旧库往下编，SQLite 里用过又删掉的号也不会再用。
+- 不拷的：旧版全文检索的 `*_fts` 表（新版用 `search_grams`，跟着一起拷；旧库还没用新版启动过的，新库第一次启动时重建索引）、演示用的 `sim_*` 表、SQLite 自己的表；`kv` 里的 `backup` 一行（SQLite 备份的记录）不拷，服务换到新库后当天就会用 `pg_dump` 备份一次。数据库以外的文件（`data/` 下的业务数据配置、备份）不动。
+- 提交后对拷过的表跑一遍 `ANALYZE`（这一步出错只提醒，数据已经提交）。新库不是 UTF8 编码就不迁；排序规则不是 `C` 时提醒一句（中文名字排序和 SQLite 不一样，不影响数据）。连接上关掉语句超时（托管数据库常设，会掐断大表的 `COPY`）。新库地址写法不对时不回显原文（可能带着密码）。
 
 ### 全文检索
 
@@ -601,6 +625,7 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 | `app/sim/` | 本地演示模式（假飞书、剧本、模拟业务库；`platforms.py` 是演示里的钉钉、企业微信：正式渠道代码，平台接口换成演示表） |
 | `app/doctor/` | 体检（`python -m app.doctor`）：逐项检查配置、模型、飞书凭据和权限；配了钉钉时查钉钉凭据、Stream 和接口权限；配了企业微信时查长连接或回调地址、自建应用权限。`report.py` 结果，`basic.py` 配置、数据库、身份、备份、业务数据、服务，`llm_check.py`、`feishu_check.py`、`ding_check.py`、`wecom_check.py`、`agents_check.py` 各一节，`cli.py` 命令入口 |
 | `app/preflight.py` / `app/backup.py` / `app/healthcheck.py` | 启动时的配置校验（体检也用）；每天在线备份数据库、手动备份；Docker 健康检查 |
+| `app/migrate.py` | 迁移工具（`python -m app.migrate`）：SQLite 整库拷到 PostgreSQL，按列改写 PostgreSQL 不收的值，接上自增编号，核对每张表的行数和最大 id，不一致整个撤回 |
 | `app/llm.py` / `app/usage.py` | 调模型（主用、备用、看图）；每次调用记用量、估算费用，管每天的 token 预算 |
 
 ## 已知边界与试点说明
@@ -615,5 +640,5 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 - 多维表只有工单的状态、负责人、截止时间能拉回，其余是单向；读写接口（`records/search`、增量更新、`null` 清空格子）按官方文档写，没有在真实飞书里跑过。
 - 群里分享的飞书文档按群的经验共享范围检索，不按文档本身在飞书里的权限过滤：一个内部群贴过的文档，其他内部群问到相关的事也能看到原文摘录。
 - 文档读取、新人进群事件、看板飞书登录、私信、妙记生成事件、写日程、收其他机器人发的告警、审批卡里的表单输入框（回调里的 `form_value`）、代理开始时把代理人拉进群和结束时的私信、岗位助手用自己的机器人说话，都还没在真实飞书里验证；妙记逐字稿的时间点格式按「说话人 00:03:41」写的，实际格式以导出结果为准；业务数据只在 SQLite 上跑过，PostgreSQL / MySQL 未实测。
-- 默认单进程 + SQLite（`data/collie.db`），适合几十个群规模试点；可以改用 PostgreSQL（`DATABASE_URL`），但还没在真实 PostgreSQL 上跑过（翻译层是照 PostgreSQL 16 的文档和 psycopg 3 的源码写的），迁移工具、拆进程在后续版本。
+- 默认单进程 + SQLite（`data/collie.db`），适合几十个群规模试点；可以改用 PostgreSQL（`DATABASE_URL`），已有数据用 `python -m app.migrate` 搬过去，但翻译层和迁移工具都还没在真实 PostgreSQL 上跑过（照 PostgreSQL 16 的文档和 psycopg 3 的源码写的），拆进程在后续版本。
 - Docker 镜像的健康检查、每天备份、启动校验是照 Docker 和 SQLite 的文档写的，还没有构建镜像实际跑过；备份只留最新一份，要留历史得自己定时复制出去。

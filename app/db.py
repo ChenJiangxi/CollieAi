@@ -672,8 +672,24 @@ def where() -> str:
     """日志和体检里说库在哪：SQLite 是文件路径，PostgreSQL 是去掉密码的地址。"""
     if not is_pg():
         return get_settings().db_path
-    url = re.sub(r"(://[^:/@]*):[^@]*@", r"\1:***@", get_settings().database_url)
+    return mask_url(get_settings().database_url)
+
+
+def mask_url(url: str) -> str:
+    """连接串里的密码换成 ***（用户名:密码@、?password=…）。"""
+    url = re.sub(r"(://[^:/@]*):[^?#]*@", r"\1:***@", url)  # 到 ? 之前最后一个 @：密码里没编码的 @ 也盖住
     return re.sub(r"(password=)[^&]*", r"\1***", url)
+
+
+def tables() -> list[str]:
+    """SCHEMA 里的表名（按建表顺序），迁移工具按它拷。"""
+    return [m.group(1).lower() for stmt in _statements(SCHEMA)
+            if (m := re.match(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)", stmt, re.I))]
+
+
+def serial(table: str) -> bool:
+    """这张表的 id 是自增的（SQLite AUTOINCREMENT，PostgreSQL 自增列）。"""
+    return table in _SERIAL
 
 
 async def connect() -> None:
@@ -828,7 +844,7 @@ def errors() -> tuple[type[Exception], ...]:
 
 # ---------- PostgreSQL ----------
 
-_SETUP_LOCK = 0x436F6C6C6965  # 建表时的会话锁（"Collie"）：几个进程同时启动时一个一个来
+SETUP_LOCK = 0x436F6C6C6965   # 建表时的会话锁（"Collie"）：几个进程同时启动（或迁移工具在建表）时一个一个来
 _SERIAL: set[str] = set()       # 有自增 id 的表：插入时 RETURNING id 取回新行号
 _PK: dict[str, list[str]] = {}  # 各表主键：INSERT OR REPLACE 翻成 ON CONFLICT (主键) DO UPDATE
 
@@ -843,21 +859,25 @@ async def _open_pg():
     await pool.open(wait=True, timeout=30)
     try:
         async with pool.connection() as c:
-            await c.execute("SELECT pg_advisory_lock(%s)", (_SETUP_LOCK,))
+            await c.execute("SELECT pg_advisory_lock(%s)", (SETUP_LOCK,))
             try:
-                for stmt in _statements(SCHEMA):
-                    if q := _pg(stmt, True)[0]:
-                        await c.execute(q, ())
-                for table, col, ddl in MIGRATIONS:  # 旧库补列
-                    await c.execute(_pg(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {ddl}", True)[0], ())
-                for ddl in INDEXES:
-                    await c.execute(_pg(ddl, True)[0], ())
+                for q in pg_setup_sql():
+                    await c.execute(q, ())
             finally:
-                await c.execute("SELECT pg_advisory_unlock(%s)", (_SETUP_LOCK,))
+                await c.execute("SELECT pg_advisory_unlock(%s)", (SETUP_LOCK,))
     except BaseException:
         await pool.close()
         raise
     return pool
+
+
+def pg_setup_sql() -> list[str]:
+    """PostgreSQL 上建表、旧库补列、建索引的语句，按顺序执行，重复执行无妨（服务启动和迁移工具共用）。
+    执行时先拿 SETUP_LOCK 会话锁。"""
+    out = [q for stmt in _statements(SCHEMA) if (q := _pg(stmt, True)[0])]
+    out += [_pg(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {ddl}", True)[0] for table, col, ddl in MIGRATIONS]
+    out += [_pg(ddl, True)[0] for ddl in INDEXES]
+    return out
 
 
 async def _configure(conn) -> None:
