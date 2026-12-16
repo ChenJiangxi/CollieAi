@@ -112,6 +112,14 @@ a {
   color: inherit;
 }
 
+/* 正文里的链接：墨色字、琥珀下划线 */
+a.inline {
+  color: var(--ink);
+  text-decoration-color: var(--andon);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+
 h1,
 h2,
 h3,
@@ -910,6 +918,542 @@ td.no {
 
 .pilot-foot .note {
   margin-top: var(--s-4);
+}
+
+/* ---------- 案例页（case.html） ---------- */
+
+code {
+  font-family: var(--mono);
+  font-size: 0.92em;
+  white-space: nowrap;
+}
+
+/* 首屏标题比首页长，字号小一档 */
+.case-hero h1 {
+  font-size: clamp(34px, 4.6vw, 54px);
+  line-height: 1.18;
+}
+
+/* 「演示场景，不是真实客户」的说明：每屏最显眼的一条，用强调色竖线 */
+.demo-flag {
+  margin-top: var(--s-6);
+  max-width: 36em;
+  padding: var(--s-3) var(--s-4);
+  border-left: 2px solid var(--andon);
+  background: var(--sunk);
+  font-size: var(--t-sm);
+  line-height: 1.75;
+  color: var(--ink-2);
+}
+
+.demo-flag b {
+  color: var(--ink);
+}
+
+/* 场景图：左边五个群，连线接到右边的 Collie 和组织记忆 */
+.scene-map {
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+}
+
+.scene-map figcaption {
+  padding: var(--s-2) var(--s-4);
+  border-bottom: 1px solid var(--line);
+  background: var(--sunk);
+  font-family: var(--mono);
+  font-size: var(--t-label);
+  letter-spacing: 0.02em;
+  color: var(--ink-2);
+}
+
+.scene-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--s-8);
+  padding: var(--s-6);
+}
+
+.scene-groups {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.scene-groups li {
+  position: relative;
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-md);
+  background: var(--paper);
+  line-height: 1.45;
+}
+
+/* 每个群向右一根线，接到右边的框 */
+.scene-groups li::after {
+  content: "";
+  position: absolute;
+  left: 100%;
+  top: 50%;
+  width: var(--s-8);
+  border-top: 1px solid var(--line-2);
+}
+
+.scene-groups li.ext {
+  border-style: dashed;
+}
+
+.scene-groups li.ext::after {
+  border-top-style: dashed;
+}
+
+.scene-groups b {
+  display: block;
+  font-size: var(--t-sm);
+  font-weight: 600;
+}
+
+.scene-groups span {
+  font-family: var(--mono);
+  font-size: var(--t-label);
+  color: var(--ink-2);
+}
+
+.scene-core {
+  display: grid;
+  gap: var(--s-3);
+  align-content: center;
+}
+
+.core-box {
+  padding: var(--s-4);
+  border: 1px solid var(--ink);
+  border-radius: var(--r-md);
+}
+
+.core-box + .core-box {
+  border-color: var(--andon);
+  background: var(--andon-wash);
+}
+
+.core-box .agents {
+  margin-top: var(--s-3);
+}
+
+.core-box .agents li {
+  padding: 0 var(--s-2);
+  font-size: var(--t-sm);
+}
+
+.mem {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-1) var(--s-3);
+  margin-top: var(--s-3);
+  font-size: var(--t-sm);
+}
+
+.mem li::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: var(--s-2);
+  vertical-align: 0.15em;
+  background: var(--andon);
+}
+
+.scene-table tbody th {
+  width: 18%;
+}
+
+.scene-table td:nth-child(2) {
+  white-space: nowrap;
+}
+
+.scene-table td:nth-child(3) {
+  width: 32%;
+}
+
+/* 左右两栏：一边文字要点，一边截图 */
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: var(--s-16);
+  align-items: start;
+}
+
+/* 截图在左边时，截图那栏宽一些 */
+.split.shot-left {
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+}
+
+.split > div > .ticks:first-child {
+  margin-top: 0;
+}
+
+.split .note {
+  margin-top: var(--s-8);
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-10);
+  align-items: start;
+}
+
+.ticks-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--s-16);
+  margin-top: var(--s-12);
+}
+
+.note code,
+.ticks code {
+  color: var(--ink);
+}
+
+/* 班前会逐字稿：等宽时间点 */
+.transcript {
+  padding: var(--s-6);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+
+.transcript ol {
+  margin-top: var(--s-4);
+}
+
+.transcript li {
+  padding-block: var(--s-3);
+  border-top: 1px solid var(--line);
+  font-size: var(--t-sm);
+  line-height: 1.75;
+}
+
+.transcript .who {
+  display: block;
+  font-weight: 600;
+}
+
+.transcript time,
+.timeline time {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--t-label);
+  font-weight: 500;
+  color: var(--andon-ink);
+}
+
+.transcript time {
+  margin-left: var(--s-2);
+}
+
+/* 闭环时间线：竖着一条线，节点是小方块 */
+.timeline {
+  position: relative;
+  padding-left: var(--s-6);
+}
+
+.timeline::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 8px;
+  bottom: 8px;
+  width: 1px;
+  background: var(--line-2);
+}
+
+.timeline li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 4em minmax(0, 1fr);
+  gap: var(--s-3);
+  padding-bottom: var(--s-5);
+  font-size: var(--t-sm);
+  line-height: 1.7;
+}
+
+.timeline li::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--s-6));
+  top: 7px;
+  width: 9px;
+  height: 9px;
+  background: var(--paper);
+  border: 1px solid var(--ink);
+}
+
+.timeline li:last-child {
+  padding-bottom: 0;
+}
+
+.timeline li:first-child::before,
+.timeline li:last-child::before {
+  background: var(--andon);
+  border-color: var(--andon);
+}
+
+.timeline time {
+  line-height: 2;
+}
+
+.timeline div {
+  color: var(--ink-2);
+}
+
+.timeline b {
+  display: block;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* 经验变成做法的四步、要人点头的六处：上面一条线，不用竖线分隔，换行不用另外处理 */
+.flow,
+.rules {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--s-10) var(--s-8);
+}
+
+.rules {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.flow li,
+.rules li {
+  padding-top: var(--s-5);
+  border-top: 1px solid var(--line-2);
+}
+
+.flow h3,
+.rules h3 {
+  margin-top: var(--s-3);
+  font-size: var(--t-h3);
+  line-height: 1.4;
+}
+
+.flow p,
+.rules p {
+  margin-top: var(--s-3);
+  font-size: var(--t-sm);
+  line-height: 1.75;
+  color: var(--ink-2);
+}
+
+.shot.wide {
+  margin-top: var(--s-16);
+}
+
+/* 数据边界示意（深色段里） */
+.fence {
+  display: grid;
+  gap: var(--s-4);
+}
+
+.zone-in,
+.zone-out {
+  padding: var(--s-5);
+  border: 1px solid var(--night-line-2);
+  border-radius: var(--r-lg);
+}
+
+.zone-in {
+  background: var(--night-2);
+}
+
+.zone-out {
+  border-style: dashed;
+}
+
+.fence .tag {
+  font-family: var(--mono);
+  font-size: var(--t-label);
+  letter-spacing: 0.06em;
+  color: var(--andon);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin-top: var(--s-3);
+}
+
+.chips li {
+  padding: var(--s-1) var(--s-3);
+  border: 1px solid var(--night-line-2);
+  border-radius: var(--r-sm);
+  font-size: var(--t-sm);
+}
+
+.pool {
+  margin-top: var(--s-4);
+  font-size: var(--t-sm);
+  color: var(--on-night-2);
+}
+
+/* 中间一道隔离线，文字压在线上 */
+.wall {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  font-family: var(--mono);
+  font-size: var(--t-label);
+  letter-spacing: 0.04em;
+  color: var(--on-night-2);
+}
+
+.wall::before,
+.wall::after {
+  content: "";
+  flex: 1;
+  border-top: 2px dashed var(--andon);
+}
+
+/* 项目概览：两列规格表 */
+.overview {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--s-16);
+  border-top: 1px solid var(--line-2);
+}
+
+.overview div {
+  display: grid;
+  grid-template-columns: 7em minmax(0, 1fr);
+  gap: var(--s-4);
+  padding-block: var(--s-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.overview dt {
+  font-family: var(--mono);
+  font-size: var(--t-label);
+  letter-spacing: 0.06em;
+  line-height: 2.1;
+  color: var(--andon-ink);
+}
+
+.overview dd {
+  font-size: var(--t-sm);
+  line-height: 1.75;
+}
+
+@media (max-width: 1000px) {
+  .split,
+  .split.shot-left,
+  .pair {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-10);
+  }
+
+  .flow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .rules {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ticks-2,
+  .overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .scene-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-4);
+    padding: var(--s-4);
+  }
+
+  /* 竖排时不画连线，群和右边的框之间用一条虚线隔开 */
+  .scene-groups li::after {
+    display: none;
+  }
+
+  .scene-core {
+    padding-top: var(--s-4);
+    border-top: 1px dashed var(--line-2);
+  }
+
+  /* 场景表五列，窄屏上改成每个群一块，字段前面加小标签 */
+  .scene-table thead {
+    display: none;
+  }
+
+  .scene-table,
+  .scene-table tbody,
+  .scene-table tr,
+  .scene-table th,
+  .scene-table td {
+    display: block;
+    width: auto;
+  }
+
+  .scene-table tr {
+    padding-block: var(--s-4);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .scene-table tbody th,
+  .scene-table td {
+    width: auto;
+    padding: 0;
+    border: 0;
+  }
+
+  .scene-table tbody th {
+    font-size: var(--t-base);
+  }
+
+  .scene-table td {
+    display: grid;
+    grid-template-columns: 6.5em minmax(0, 1fr);
+    gap: var(--s-3);
+    margin-top: var(--s-1);
+  }
+
+  .scene-table td:nth-child(2),
+  .scene-table td:nth-child(3) {
+    width: auto;
+    white-space: normal;
+  }
+
+  .scene-table td::before {
+    content: attr(data-label);
+    font-family: var(--mono);
+    font-size: var(--t-label);
+    line-height: 2;
+    color: var(--ink-2);
+  }
+
+  .flow,
+  .rules {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-6);
+  }
+
+  .overview div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .transcript {
+    padding: var(--s-4);
+  }
+
+  .shot.wide {
+    margin-top: var(--s-10);
+  }
 }
 
 /* ---------- 页脚 ---------- */

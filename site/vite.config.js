@@ -13,6 +13,7 @@ export default defineConfig({
     rolldownOptions: {
       input: {
         index: page("index.html"),
+        case: page("case.html"),
       },
     },
   },

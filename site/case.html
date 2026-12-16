@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>演示案例：一家整车厂的五个工作群 · Collie</title>
+    <meta
+      name="description"
+      content="Collie 演示模式里的场景：整车厂的冲压、总装、焊装、物流仓储和外部供应商群，分在飞书、钉钉、企业微信上。看设备告警派单、抢修群、转交、会签、经验沉淀怎么在群里走完。演示场景，不是真实客户。"
+    />
+    <meta name="theme-color" content="#f8f9fb" />
+    <meta property="og:title" content="演示案例：一家整车厂的五个工作群 · Collie" />
+    <meta property="og:description" content="五个群、三个平台，同一套组织记忆。演示场景，不是真实客户。" />
+    <meta property="og:image" content="/shots/case-alarm.webp" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header class="head">
+      <div class="wrap">
+        <a class="brand" href="index.html" aria-label="Collie 首页">
+          <svg class="brand-mark" viewBox="0 0 22 22" aria-hidden="true">
+            <rect width="22" height="22" rx="5" fill="currentColor" />
+            <rect x="12" y="4" width="6" height="6" rx="1" style="fill: var(--andon)" />
+          </svg>
+          Collie
+        </a>
+        <nav class="nav" aria-label="页面导航">
+          <a href="index.html">首页</a>
+          <a href="#scene">场景</a>
+          <a href="#loop">闭环</a>
+          <a href="#memory">经验</a>
+          <a href="#boundary">数据边界</a>
+          <a href="#overview">概览</a>
+        </nav>
+        <a class="head-gh" href="https://github.com/ChenJiangxi/CollieAi">GitHub</a>
+        <a class="btn btn-ink" href="#contact">申请试点</a>
+      </div>
+    </header>
+
+    <main id="top">
+      <section class="hero case-hero">
+        <div class="wrap">
+          <div>
+            <p class="label">案例 · 演示场景</p>
+            <h1>一家整车厂的五个群，<br />同一套组织记忆</h1>
+            <p class="lead">
+              冲压、总装、焊装、物流仓储，加一个外部供应商群，分在飞书、钉钉、企业微信上。这一页按车间里一天会遇到的事，看 Collie 在这些群里怎么派活、跟进、交接，再把处理办法留下来。
+            </p>
+            <p class="demo-flag">
+              <b>这是演示场景，不是真实客户。</b>工厂、群、人员、订单和设备数据都是 Collie 演示模式里模拟的。截图是在演示里实际操作出来的，用
+              <code>python -m app.sim</code> 能在自己电脑上跑出同样的界面。
+            </p>
+            <div class="cta">
+              <a class="btn btn-ink" href="#loop">看一条告警怎么走完 <span class="arrow" aria-hidden="true">↓</span></a>
+              <a class="btn btn-line" href="index.html">回首页</a>
+            </div>
+          </div>
+
+          <figure class="scene-map" aria-labelledby="scene-map-cap">
+            <figcaption id="scene-map-cap">演示场景 · 五个群接到同一个 Collie</figcaption>
+            <div class="scene-grid">
+              <ul class="scene-groups" aria-label="演示里的五个群">
+                <li><b>冲压 B 线夜班群</b><span>飞书 · 7 人</span></li>
+                <li><b>总装生产协同群</b><span>飞书 · 6 人</span></li>
+                <li><b>焊装车间协同群</b><span>钉钉 · 4 人 · 只收 @</span></li>
+                <li><b>物流仓储群</b><span>企业微信 · 3 人 · 只收 @</span></li>
+                <li class="ext"><b>螺栓供应商对接群</b><span>飞书 · 外部群 · 3 人</span></li>
+              </ul>
+              <div class="scene-core">
+                <div class="core-box">
+                  <p class="label">Collie · 五个岗位助手</p>
+                  <ul class="agents" aria-label="岗位助手">
+                    <li>计划</li>
+                    <li>质量</li>
+                    <li>设备</li>
+                    <li>物料</li>
+                    <li>安全</li>
+                  </ul>
+                </div>
+                <div class="core-box">
+                  <p class="label">组织记忆 · 内部群共用</p>
+                  <ul class="mem">
+                    <li>工单</li>
+                    <li>经验</li>
+                    <li>标准做法</li>
+                    <li>规矩</li>
+                    <li>谁懂什么</li>
+                    <li>设备档案</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </figure>
+        </div>
+      </section>
+
+      <section class="sec" id="scene" aria-labelledby="scene-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">01 场景</p>
+              <h2 id="scene-h">演示里的这家厂</h2>
+            </div>
+            <p>四个车间各有一个工作群，另有一个和螺栓供应商对接的外部群。下表是演示里预置的群和人：平时在群里说什么事，Collie 在群里收得到什么。</p>
+          </div>
+          <div class="table-scroll">
+            <table class="scene-table">
+              <thead>
+                <tr>
+                  <th scope="col">群</th>
+                  <th scope="col">平台</th>
+                  <th scope="col">群里的人</th>
+                  <th scope="col">平时说什么</th>
+                  <th scope="col">Collie 收得到</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">冲压 B 线夜班群</th>
+                  <td data-label="平台">飞书</td>
+                  <td data-label="群里的人">班长张建国、操作工刘洋、模修李明、质量王强、设备维修赵磊、新人小王、主管何振华</td>
+                  <td data-label="平时说什么">开裂、起皱这类质量问题，模具和设备异常</td>
+                  <td data-label="Collie 收得到">整个群聊</td>
+                </tr>
+                <tr>
+                  <th scope="row">总装生产协同群</th>
+                  <td data-label="平台">飞书</td>
+                  <td data-label="群里的人">计划陈静（群主）、班长周伟、物料孙浩、赵磊、王强、何振华</td>
+                  <td data-label="平时说什么">工位异常、备件、换型排产</td>
+                  <td data-label="Collie 收得到">整个群聊</td>
+                </tr>
+                <tr>
+                  <th scope="row">焊装车间协同群</th>
+                  <td data-label="平台">钉钉</td>
+                  <td data-label="群里的人">班长高峰、质量马丽、李明、陈静</td>
+                  <td data-label="平时说什么">焊装夹具、焊点质量、冲压来件缺件</td>
+                  <td class="no" data-label="Collie 收得到">只收 @Collie 的消息</td>
+                </tr>
+                <tr>
+                  <th scope="row">物流仓储群</th>
+                  <td data-label="平台">企业微信</td>
+                  <td data-label="群里的人">仓库主管钱多多、调度林芳、赵磊</td>
+                  <td data-label="平时说什么">立体库、AGV、线边配送</td>
+                  <td class="no" data-label="Collie 收得到">只收 @Collie 的消息</td>
+                </tr>
+                <tr>
+                  <th scope="row">螺栓供应商对接群</th>
+                  <td data-label="平台">飞书 · 外部群</td>
+                  <td data-label="群里的人">孙浩、陈静、供应商吴经理</td>
+                  <td data-label="平时说什么">交货、来料质量</td>
+                  <td data-label="Collie 收得到">整个群聊；默认不用内部经验</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="table-note">
+            李明、陈静在飞书和钉钉上各有一个账号，通讯录里手机号相同，自动算一个人；赵磊在企业微信上的账号读不到手机号，由他自己在群里说「绑定账号」，或者管理员在看板上合并。
+          </p>
+        </div>
+      </section>
+
+      <section class="sec" id="agents" aria-labelledby="agents-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">02 岗位助手</p>
+              <h2 id="agents-h">一套组织记忆，五个岗位助手</h2>
+            </div>
+            <p>每张单按类别、设备、件号归一个助手跟进，卡片和提醒由它用自己的名字说。五个助手查的是同一套工单、经验、标准做法和规矩，区别只在各管哪一摊。</p>
+          </div>
+          <div class="split">
+            <div>
+              <ul class="ticks">
+                <li><b>计划助手</b><span>交付风险预警；一天内到期、按以往用时可能赶不上的单，提前提醒负责人</span></li>
+                <li><b>质量助手</b><span>开裂、毛刺、超差这类单；有人没照群里定的规矩做时提醒；同类质量问题 30 天内第 3 次出现，提醒安排根治</span></li>
+                <li><b>设备助手</b><span>设备故障和告警派单；同一台设备 30 天内第 3 次出问题提醒根治；某台设备的活七成五以上靠一个人修时，提醒安排人跟着学</span></li>
+                <li><b>物料助手</b><span>缺料、来料、到货的单；低于安全库存的物料预警</span></li>
+                <li><b>安全助手</b><span>安全类的单半小时没人确认就找群负责人，处理中一天没进展就催负责人</span></li>
+              </ul>
+              <p class="note">
+                跨领域的高优先级单，比如开裂同时牵涉质量、模具和来料，由主责助手发起会商：各助手从自己的岗位给分析，Collie 汇总成几种做法，负责人拍板。会商要接模型，截图时演示没接模型，这一步本页没有截图。
+              </p>
+            </div>
+            <figure class="shot">
+              <figcaption>演示模式截图 · 总装群里计划助手、物料助手各自发言</figcaption>
+              <img
+                src="/shots/case-agents.webp"
+                width="1200"
+                height="1561"
+                loading="lazy"
+                alt="总装生产协同群：计划助手发「本周交付风险」预警，列出两张订单；物料助手发 #18 M8 螺母来料扭矩衰减的工单卡片，负责人孙浩，协办王强、陈静；物料助手再发「低于安全库存的物料」预警，左门内板现有 380、安全库存 1200"
+              />
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="collab" aria-labelledby="collab-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">03 群内协同</p>
+              <h2 id="collab-h">要几个人把关的事，<br />在群里走完</h2>
+            </div>
+            <p>冲压群里一张高优先级的质量单处理完了。按本群的会签规则，质量和班长都签字才结案。卡片上写着谁签了、还差谁，差的人在群里或手机上点一下就行。</p>
+          </div>
+          <div class="split shot-left">
+            <figure class="shot">
+              <figcaption>演示模式截图 · 冲压群：#17 待会签，设备助手提醒关键人</figcaption>
+              <img
+                src="/shots/case-signoff.webp"
+                width="1200"
+                height="1202"
+                loading="lazy"
+                alt="冲压 B 线夜班群：质量助手发的待会签卡片 #17 左门内板 R 角开裂复发，质量王强已签、班长张建国待签，卡片上有班长签字、不同意按钮；下面设备助手提醒张建国：540T 近 90 天的 4 张单都是赵磊处理的，建议安排一位同事跟着学"
+              />
+            </figure>
+            <div>
+              <ul class="ticks">
+                <li><b>卡片按钮</b><span>处理完了、延后、拉抢修群、验收通过、退回重做，点完卡片跟着变</span></li>
+                <li><b>会签</b><span>高优先级的质量单处理完，质量和班长都签字才结案；有人点「不同意」就退回处理中</span></li>
+                <li><b>审批</b><span>报废先质量后主管；主管何振华请假，由张建国代批；截止往后推超过 24 小时，转成延期审批</span></li>
+                <li><b>提醒</b><span>截止前 30 分钟提醒，到期再提醒一次，超时 1 小时找群负责人</span></li>
+                <li><b>手机上办</b><span>待我会签、待我审批都在手机工作台里，签字、同意、驳回不用回群里翻卡片</span></li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="handover" aria-labelledby="handover-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">04 人员变更</p>
+              <h2 id="handover-h">人手变了，单子跟着人走</h2>
+            </div>
+            <p>赵磊在抢修 540T，手上还有一张送料机异响的单。他在手机工作台上把这张单转给李明，勾了「我继续协办」。群里马上出一张工单更新卡片：谁换成了谁、依据什么，点「撤销」能改回去。</p>
+          </div>
+          <div class="split">
+            <div>
+              <ul class="ticks">
+                <li><b>怎么转</b><span>手机工作台上点「转交」；在群里说「这个我走不开，@李明 你去看下」或者 @Collie「这张单转给李明」也行，这两种要接模型才认得出</span></li>
+                <li><b>交接摘要</b><span>接手的人收到一段现象、已做、卡在哪、下一步；摘要要接模型写，没接时只 @ 他「现在由你负责」</span></li>
+                <li><b>拉人进群</b><span>新负责人不在这个群里，飞书上自动把他拉进来；群设置只许群主拉人时，改成私信通知他</span></li>
+                <li><b>请假代理</b><span>请假期间派给他的单同时 @ 代理人，验收、会签、审批改找代理人；看板协作页看得到谁在代谁</span></li>
+                <li><b>防断档</b><span>某台设备的活七成五以上靠一个人修，设备助手提醒群负责人安排人跟着学（上一节截图里那条）</span></li>
+              </ul>
+            </div>
+            <figure class="shot">
+              <figcaption>演示模式截图 · 冲压群：#16 从赵磊转给李明</figcaption>
+              <img
+                src="/shots/case-transfer.webp"
+                width="1200"
+                height="717"
+                loading="lazy"
+                alt="冲压 B 线夜班群：设备助手发工单更新卡片 #16 B 线送料机异响，变更类型负责人变更，赵磊 → 李明，完成节点昨天 17:07 已超时，更新依据引赵磊的原话「我在抢修 540T，送料机轴承到了请李明先换上」，卡片上有撤销按钮；下面 @李明 说现在由你负责"
+              />
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="meeting" aria-labelledby="meeting-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">05 班前会</p>
+              <h2 id="meeting-h">会开完，待办自动进群</h2>
+            </div>
+            <p>冲压 B 线开完班前会，飞书妙记生成后，标题里有「班前会」，Collie 就把会上定下的事整理进冲压群，每件事写清谁负责、什么时候之前、会上哪一句说的。</p>
+          </div>
+          <div class="split">
+            <figure class="transcript">
+              <figcaption class="label">演示里预置的班前会逐字稿 · 节选</figcaption>
+              <ol>
+                <li><span class="who">张建国 <time>00:00:03</time></span>先说昨晚，B 线整体还行，就是 540T 滑块后半夜温度又到了 63 度。赵磊，你今天先把导轨油路查一遍，补点油，两个小时内弄完。</li>
+                <li><span class="who">赵磊 <time>00:00:41</time></span>行，我等会儿第一件事就去弄，顺便把温度传感器也校一下。</li>
+                <li><span class="who">张建国 <time>00:01:20</time></span>第二个，B2312 那批料还剩 600 多件，按规矩上线前先抽检 5 件。王强你安排一下，一个小时内给结论，没结论不上线。</li>
+                <li><span class="who">张建国 <time>00:03:41</time></span>那就这么定：送料机四个小时内换完轴承，换完试运行半小时没异响，再交给王强确认。</li>
+              </ol>
+            </figure>
+            <div>
+              <ul class="ticks">
+                <li><b>汇总卡</b><span>「冲压 B 线班前会 · 待办已提取」，每项写事情、责任人、节点和来源（会议里的时间点，比如 00:01:20）</span></li>
+                <li><b>人来定</b><span>点「全部确认建单」一次建好，不要的项先点「不用建」</span></li>
+                <li><b>不重复建</b><span>送料机异响是群里已经在处理的单，不新建，把会上的说法记进那张单</span></li>
+                <li><b>进日程</b><span>配了 <code>CALENDAR_SYNC=1</code>，有责任人和截止时间的事写进责任人的飞书日程</span></li>
+              </ul>
+              <p class="note">读逐字稿、整理待办要接模型。截图时演示没接模型，这一步本页只放会上的原话，没有截图；接上模型后，在演示页点「模拟班前会结束」能看到整张汇总卡。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="alarm" aria-labelledby="alarm-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">06 设备告警</p>
+              <h2 id="alarm-h">设备一报警，<br />直接派到修过它的人手上</h2>
+            </div>
+            <p>设备监控系统调 Collie 的告警接口推来一条：540T 滑块温度 63.2℃，连续 3 个周期超过 60℃。高优先级的告警不用等人确认，设备助手直接派单。</p>
+          </div>
+          <div class="pair">
+            <figure class="shot">
+              <figcaption>演示模式截图 · 冲压群：告警进群，直接派单</figcaption>
+              <img
+                src="/shots/case-alarm.webp"
+                width="1200"
+                height="911"
+                loading="lazy"
+                alt="冲压 B 线夜班群：设备助手先发设备数据异常，540T 压力机滑块温度 63.2℃ 连续 3 个周期超过阈值 60℃；接着回一张维修工单 #19，处理人赵磊，要求今天 20:00 完成，处置要求是疏通油路、补加润滑脂、空运行 20 分钟温度回落到 50℃ 以下再生产（截图时这张单已结案）"
+              />
+            </figure>
+            <figure class="shot">
+              <figcaption>演示模式截图 · 抢修群：请验收、结案后的处理小结</figcaption>
+              <img
+                src="/shots/case-warroom.webp"
+                width="1200"
+                height="1198"
+                loading="lazy"
+                alt="抢修群「冲压 B 线 540T抢修组」：设备助手 @王强 请验收 #19；结案后发处理小结，负责人赵磊，用时 50 分钟，现象、处理、原因和经过，处理过程已存进经验库 E-6；这个群保留不解散"
+              />
+            </figure>
+          </div>
+          <ul class="ticks ticks-2">
+            <li><b>派给谁</b><span>本群负责设备的人，优先修过这台设备的：赵磊处理过 4 次 540T</span></li>
+            <li><b>怎么修</b><span>处置要求取自这台设备以前的经验 E-3；接了模型会改写成一句现场能照着做的话</span></li>
+            <li><b>反复出问题</b><span>540T 30 天内第 4 次出问题，提醒班长看要不要根治，卡片上一键建根治单</span></li>
+            <li><b>抢修群</b><span>张建国点「拉抢修群」，负责人和班长进了新群，进展和验收都在那边，原群回一句</span></li>
+            <li><b>两种来源</b><span>告警接口推来的直接派；监控平台的机器人直接发进群的告警消息，要接模型拆出设备和数值</span></li>
+            <li><b>结案以后</b><span>抢修群发处理小结、群名加「[已结案]」，群保留不解散；原群回一句处理结果</span></li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="sec" id="loop" aria-labelledby="loop-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">07 闭环</p>
+              <h2 id="loop-h">这条告警从派单到结案</h2>
+            </div>
+            <p>下面是演示里这张单的处理记录，原样摘自看板。时间是演示时钟：中间几段是在演示页上快进的，不代表真实的处理用时。</p>
+          </div>
+          <div class="split">
+            <div>
+              <ol class="timeline">
+                <li>
+                  <time>11:08</time>
+                  <div><b>监控系统</b>告警推进冲压 B 线夜班群，设备助手先说一句摘要</div>
+                </li>
+                <li>
+                  <time>11:08</time>
+                  <div><b>Collie</b>建单 #19，派给赵磊，截止今天 20:00；处置要求依据经验 E-3</div>
+                </li>
+                <li>
+                  <time>11:08</time>
+                  <div><b>设备助手</b>提醒 540T 30 天内第 4 次出问题，请班长看要不要根治</div>
+                </li>
+                <li>
+                  <time>11:08</time>
+                  <div><b>张建国</b>点「拉抢修群」，拉入赵磊和张建国</div>
+                </li>
+                <li>
+                  <time>11:26</time>
+                  <div><b>赵磊</b>在手机工作台记进展：导轨润滑油路有一段堵了，正在疏通</div>
+                </li>
+                <li>
+                  <time>11:58</time>
+                  <div><b>赵磊</b>点「处理完了」，写结果和原因；设备助手 @ 验收人王强</div>
+                </li>
+                <li>
+                  <time>12:13</time>
+                  <div><b>王强</b>验收通过，结案；抢修群发处理小结、改名「[已结案]」，原群回一句结果</div>
+                </li>
+                <li>
+                  <time>12:13</time>
+                  <div><b>设备助手</b>处理过程存进经验库 E-6，以后 540T 再出类似问题时可以参考</div>
+                </li>
+              </ol>
+              <p class="note">截止前半小时的提醒、超时升级这次没触发：单子在截止前就结了。</p>
+            </div>
+            <figure class="shot">
+              <figcaption>演示模式截图 · 看板工单详情 #19</figcaption>
+              <img
+                src="/shots/case-ticket.webp"
+                width="1120"
+                height="1856"
+                loading="lazy"
+                alt="管理者看板工单详情 #19 540T 滑块温度连续超阈值：已结案、高优先级，来源系统告警，负责人赵磊，跟进的助手设备助手；故障、处置要求、处理结果和原因，沉淀成经验 E-6，同步到抢修群；处理记录七条，从 11:08 建单派单到 12:13 王强结案"
+              />
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="memory" aria-labelledby="memory-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">08 组织记忆</p>
+              <h2 id="memory-h">一次处理，<br />变成全厂查得到的做法</h2>
+            </div>
+            <p>结案的单存成经验，下次同类问题先推出来；推荐过的记着用没用上、管不管用。同类经验攒够了起草标准做法，群负责人批准后，现场在手机上照着一步步勾。</p>
+          </div>
+          <ol class="flow">
+            <li>
+              <span class="num">01</span>
+              <h3>存成经验</h3>
+              <p>现象、原因、处理办法、设备、谁处理的、用了多久。接了模型整理成规整的写法，没接时按工单原文存，E-6 就是这样存的。</p>
+            </li>
+            <li>
+              <span class="num">02</span>
+              <h3>下次先推</h3>
+              <p>新单卡片上的「以前类似的」（要模型挑）、告警派单的处置要求、手机上的工单详情和设备档案，都从这里取。</p>
+            </li>
+            <li>
+              <span class="num">03</span>
+              <h3>记着效果</h3>
+              <p>推荐过几次、用上几次、管不管用都记下来（由模型对照处理结果判断）；做法不对了标过时，以后不再推荐。</p>
+            </li>
+            <li>
+              <span class="num">04</span>
+              <h3>成标准做法</h3>
+              <p>同类经验攒够 3 条起草一份标准做法（起草要模型），群负责人批准后优先推荐，手机上逐条打勾。</p>
+            </li>
+          </ol>
+          <figure class="shot wide">
+            <figcaption>演示模式截图 · 看板知识页（E-6 来自刚才的 #19；推荐、用上、管用的次数是演示预置的数据）</figcaption>
+            <img
+              src="/shots/case-knowledge.webp"
+              width="2000"
+              height="933"
+              loading="lazy"
+              alt="管理者看板知识页：经验 6 条、标准做法 1 份、规矩 1 条。E-6 540T 滑块温度连续超阈值，冲压 B 线夜班群，处理人赵磊，用时 50 分钟，来自 #19，设备助手整理；E-4 3 号工位扭矩扳手扭矩不稳，推荐 1 次、用上 1 次、管用 1 次；E-3 540T 滑块导轨温度高，推荐 1 次、用上 1 次、管用 1 次"
+            />
+          </figure>
+        </div>
+      </section>
+
+      <section class="sec" id="judgment" aria-labelledby="judgment-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">09 人的判断</p>
+              <h2 id="judgment-h">系统越强，<br />人的判断越重要</h2>
+            </div>
+            <p>Collie 负责记账、提醒、找以前的做法；拿主意的始终是人。下面这几处都要人点头。</p>
+          </div>
+          <ol class="rules">
+            <li>
+              <span class="num">01</span>
+              <h3>建单先问人</h3>
+              <p>群聊里识别出来的事先发待确认卡片，点了「确认建单」才派人；设备告警只有高优先级的不等确认。</p>
+            </li>
+            <li>
+              <span class="num">02</span>
+              <h3>改了能撤</h3>
+              <p>自动改负责人、截止、级别，卡片上写依据的原话，点「撤销」改回原样。</p>
+            </li>
+            <li>
+              <span class="num">03</span>
+              <h3>结案要验收</h3>
+              <p>「处理完了」只算待验收，提出人或验收人点了才结案；高优先级的质量单还要会签。</p>
+            </li>
+            <li>
+              <span class="num">04</span>
+              <h3>大事走审批</h3>
+              <p>报废、停线、放行、采购按本群的审批链逐级批，Collie 只记着该谁批、谁在代谁批。</p>
+            </li>
+            <li>
+              <span class="num">05</span>
+              <h3>会商只给意见</h3>
+              <p>各助手说本领域的判断和依据，做法由负责人拍板。</p>
+            </li>
+            <li>
+              <span class="num">06</span>
+              <h3>知识要人把关</h3>
+              <p>标准做法要群负责人批准才推荐；经验可以标过时，规矩可以停用。</p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="sec night" id="boundary" aria-labelledby="boundary-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">10 数据边界</p>
+              <h2 id="boundary-h">哪些数据能去哪里</h2>
+            </div>
+            <p>演示里四个车间的群是内部群，经验互通；螺栓供应商对接群里有企业外的人，默认和内部隔开。</p>
+          </div>
+          <div class="deploy">
+            <div class="fence" role="img" aria-label="数据边界示意：冲压、总装、焊装、物流四个内部群共用一套经验和标准做法；螺栓供应商对接群是外部群，只用本群自己的经验，默认和内部隔离，只有全局管理员能改成互通">
+              <div class="zone-in">
+                <p class="tag">内部群 · 经验互通</p>
+                <ul class="chips">
+                  <li>冲压 B 线夜班群</li>
+                  <li>总装生产协同群</li>
+                  <li>焊装车间协同群</li>
+                  <li>物流仓储群</li>
+                </ul>
+                <p class="pool">共用一套经验、标准做法、规矩</p>
+              </div>
+              <p class="wall"><span>默认隔离 · 只有全局管理员能改成互通</span></p>
+              <div class="zone-out">
+                <p class="tag">外部群</p>
+                <ul class="chips">
+                  <li>螺栓供应商对接群</li>
+                </ul>
+                <p class="pool">只用本群自己的经验 · 回复打码</p>
+              </div>
+            </div>
+            <dl class="specs">
+              <div>
+                <dt>外部群</dt>
+                <dd><b>内部经验不往外给</b>外部群默认只用本群自己的经验，本群的经验也不给别的群；回复里的手机号、身份证号、银行卡号、邮箱和配置的敏感词一律打码。</dd>
+              </div>
+              <div>
+                <dt>看板</dt>
+                <dd><b>按群划范围</b>群负责人只看得到自己管的群，全局管理员看全部；导出 CSV 也按这个范围。</dd>
+              </div>
+              <div>
+                <dt>手机</dt>
+                <dd><b>只看和自己有关的单</b>负责的、协办的、等自己验收会签审批的；只在外部群里的人，只打得开他能看的单上出现过的设备档案。</dd>
+              </div>
+              <div>
+                <dt>业务数据</dt>
+                <dd><b>只读</b>问 ERP、MES 的数据走只读连接，只接受一条 SELECT，设超时、限行数；演示里接的是模拟的 MES。</dd>
+              </div>
+              <div>
+                <dt>模型</dt>
+                <dd><b>可选、可打码、可私有部署</b>设 <code>MASK_LLM_INPUT=1</code> 时发给模型的内容先打码；没接模型时，群消息不发给任何模型服务。</dd>
+              </div>
+              <div>
+                <dt>存储</dt>
+                <dd><b>在你自己的服务器上</b>群消息、工单、经验存在你自己的 SQLite 或 PostgreSQL 里。</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="overview" aria-labelledby="overview-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">11 项目概览</p>
+              <h2 id="overview-h">这个演示场景一览</h2>
+            </div>
+            <p>没有客户名、没有效果数字：这是 Collie 自带的演示场景，所有数据都是模拟的，谁都能在本机复现。</p>
+          </div>
+          <dl class="overview">
+            <div>
+              <dt>场景</dt>
+              <dd>整车厂的冲压、总装、焊装、物流仓储，加一个外部供应商群</dd>
+            </div>
+            <div>
+              <dt>平台</dt>
+              <dd>飞书 3 个群（含外部群）、钉钉 1 个、企业微信 1 个</dd>
+            </div>
+            <div>
+              <dt>人员</dt>
+              <dd>15 人，其中 1 位外部供应商；李明、陈静、赵磊在两个平台上各有账号，都算一个人（赵磊的要本人绑定或管理员合并）</dd>
+            </div>
+            <div>
+              <dt>岗位助手</dt>
+              <dd>计划、质量、设备、物料、安全</dd>
+            </div>
+            <div>
+              <dt>本页用到</dt>
+              <dd>告警派单、复发提醒、抢修群、转交、会签、审批和代批、手机工作台、经验库、看板</dd>
+            </div>
+            <div>
+              <dt>部署</dt>
+              <dd>单机 SQLite 就能跑；规模大了换 PostgreSQL，看板、收消息、定时任务分开跑</dd>
+            </div>
+            <div>
+              <dt>数据来源</dt>
+              <dd>演示模式 <code>python -m app.sim --reset</code>：群、人、订单、库存、设备数据都是模拟的</dd>
+            </div>
+            <div>
+              <dt>没有截图的</dt>
+              <dd>群聊识别建单、@Collie 问答、班前会待办、会商、交接摘要：这些要接模型，截图时没接</dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      <section class="sec" id="contact" aria-labelledby="contact-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">12 咨询</p>
+              <h2 id="contact-h">想在自己的群里试一试</h2>
+            </div>
+            <p>我们在找第一批试点团队：平时就在群里报问题、派活，一天至少有三五件需要有人跟进的事。两周试点，先放进 2–4 个群。</p>
+          </div>
+          <div class="pilot-foot">
+            <div>
+              <h3>先自己看一遍</h3>
+              <p class="note">这一页的每张截图都能在演示里复现：装好以后运行 <code>python -m app.sim --reset</code>，打开演示页点「模拟设备告警」，再用手机工作台和看板接着办。</p>
+              <div class="cta">
+                <a class="btn btn-line" href="https://github.com/ChenJiangxi/CollieAi#readme">读 README，跑演示</a>
+              </div>
+            </div>
+            <div>
+              <h3>申请试点</h3>
+              <p class="note">Collie 还没有在真实企业里完整跑过，第一批试点同时也是第一次联调，后台配置我们一起走通。</p>
+              <div class="cta">
+                <a class="btn btn-ink" href="https://github.com/ChenJiangxi/CollieAi/issues/new">在 GitHub 提试点申请 <span class="arrow" aria-hidden="true">→</span></a>
+                <a class="btn btn-line" href="https://github.com/ChenJiangxi/CollieAi/blob/main/docs/PILOT.md">读试点手册</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <div class="wrap">
+        <p>Collie · 本页是演示场景，不是真实客户案例：工厂、群、人员和数据都是模拟的，截图来自演示模式。</p>
+        <nav aria-label="页脚链接">
+          <a href="index.html">首页</a>
+          <a href="https://github.com/ChenJiangxi/CollieAi">GitHub</a>
+          <a href="https://github.com/ChenJiangxi/CollieAi/blob/main/docs/SETUP.md">部署文档</a>
+          <a href="https://github.com/ChenJiangxi/CollieAi/blob/main/docs/FEATURES.md">功能说明</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>
