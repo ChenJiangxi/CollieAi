@@ -3,13 +3,14 @@
 权限和总览一样：全局管理员看全部群，群主和群里的负责人、主管、厂长只看自己管的群；别的群的单当作不存在（404）。
 """
 
+import base64
 import json
 import logging
 import re
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
 from .. import (agents, alarms, approvals, channels, consult, db, identity, minutes, people, roles, signoff, tickets,
@@ -26,7 +27,7 @@ STATIC = Path(__file__).parent / "static"
 ASSETS = {"base.css": "text/css; charset=utf-8"}
 PAGE_SIZE = 50
 
-SOURCES = {"chat": "群聊里识别", "meeting": "会议纪要", "alarm": "系统告警", "ask": "@机器人 建的"}
+SOURCES = {"chat": "群聊里识别", "meeting": "会议纪要", "alarm": "系统告警", "ask": "@机器人 建的", "mobile": "手机工作台报的"}
 REMINDS = {1: "快到期了，提醒负责人", 2: "到期了，提醒负责人", 3: "超时没处理完，找了群负责人",
            4: "处理完一直没人验收，提醒提出人（要会签的提醒没签字的人）"}
 PATROL_REMINDS = {"safety_draft": "安全类的事半小时没人确认，催了群负责人", "safety_stale": "安全类的单一天没进展，催了负责人",
@@ -191,6 +192,11 @@ async def _describe(e: dict, names: dict, chat_names: dict) -> str:
         return "改了" + "；".join(parts) + (f"。依据：{why}" if why else "")
     if kind == "note":
         return f"进展：{d.get('text', '')}"
+    if kind == "photo":  # 手机工作台报问题时附的照片
+        return f"附了 {d.get('n') or 0} 张照片"
+    if kind == "step":  # 手机工作台上按标准做法勾的步骤
+        head = f"标准做法 S-{d.get('standard')} 第 {int(d.get('idx') or 0) + 1} 步"
+        return (f"做完{head}" if d.get("done") else f"取消勾选{head}") + (f"：{d['text']}" if d.get("text") else "")
     if kind == "drop":
         return "标记不建单" + (f"：{d['reason']}" if d.get("reason") else "")
     if kind in ("resolve", "result"):
@@ -351,6 +357,7 @@ async def ticket_detail(tid: int, user: dict = Depends(current)) -> dict:
             refs.append({"code": f"{prefix}-{r['id']}", "title": r["title"], "verdict": verdict})
 
     exp = await db.fetchone("SELECT id, title FROM experiences WHERE ticket_id=? ORDER BY id DESC LIMIT 1", (tid,))
+    photos = await db.fetchall("SELECT id FROM ticket_photos WHERE ticket_id=? ORDER BY id", (tid,))
     links = await db.fetchall("SELECT * FROM ticket_links WHERE ticket_id=? ORDER BY created_at", (tid,))
     return {
         "ticket": {
@@ -369,6 +376,7 @@ async def ticket_detail(tid: int, user: dict = Depends(current)) -> dict:
             "resolved": _stamp(t["resolved_at"]), "closed": _stamp(t["closed_at"]),
         },
         "messages": messages, "events": events, "transfers": transfers, "refs": refs,
+        "photos": [f"/admin/api/photos/{p['id']}" for p in photos],
         "consults": await consult.for_ticket(t["id"]),
         "approvals": [{
             "code": approvals.code(a["id"]), "kind": a["kind"], "title": a["title"],
@@ -386,6 +394,17 @@ async def ticket_detail(tid: int, user: dict = Depends(current)) -> dict:
         "links": [chat_names.get(r["chat_id"], "其他群") + ("（抢修群）" if r.get("kind") == "war_room" else "")
                   for r in links],
     }
+
+
+@router.get("/api/photos/{pid}")
+async def ticket_photo(pid: int, user: dict = Depends(current)) -> Response:
+    """手机工作台报问题时拍的照片：和工单详情一样，只给管这个群的人看。"""
+    p = await db.fetchone("SELECT ticket_id, mime, data FROM ticket_photos WHERE id=?", (pid,))
+    t = await tickets.get(p["ticket_id"]) if p else None
+    if not t or t["chat_id"] not in {c["chat_id"] for c in await _chats(user)}:
+        raise HTTPException(404, "没有这张照片")
+    return Response(base64.b64decode(p["data"]), media_type=p["mime"],
+                    headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"})
 
 
 # ---------- 群设置 ----------

@@ -239,6 +239,29 @@ CREATE TABLE IF NOT EXISTS ticket_links (
 );
 CREATE INDEX IF NOT EXISTS ticket_links_chat ON ticket_links(chat_id);
 
+-- 手机工作台报问题时拍的照片：手机上先压成 JPEG，base64 存在库里（两种库、多进程都能读，备份一起带上）
+CREATE TABLE IF NOT EXISTS ticket_photos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticket_id INTEGER NOT NULL,
+  mime TEXT NOT NULL,
+  data TEXT NOT NULL,
+  size INTEGER DEFAULT 0,
+  created_by TEXT DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ticket_photos_ticket ON ticket_photos(ticket_id, id);
+CREATE INDEX IF NOT EXISTS ticket_photos_by ON ticket_photos(created_by, created_at);  -- 每人每小时传了几张（只读索引）
+
+-- 手机工作台上按标准做法逐条勾的步骤：一张单、一份标准做法、第几步（从 0 数），勾上一行，取消就删
+CREATE TABLE IF NOT EXISTS ticket_steps (
+  ticket_id INTEGER NOT NULL,
+  standard_id INTEGER NOT NULL,
+  idx INTEGER NOT NULL,
+  done_by TEXT DEFAULT '',
+  done_at INTEGER NOT NULL,
+  PRIMARY KEY (ticket_id, standard_id, idx)
+);
+
 -- 设备、件号、客户、项目等对象的档案和别名（「540T」和「冲压 B 线 540T」是同一台）
 CREATE TABLE IF NOT EXISTS entities (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -696,6 +719,8 @@ MIGRATIONS = [
     # 这一列方便看板筛选和统计；旧数据都是飞书，默认值就对，不用迁
     ("chats", "platform", "TEXT DEFAULT 'feishu'"),
     ("messages", "platform", "TEXT DEFAULT 'feishu'"),
+    # 手机工作台报问题时附的照片张数（照片在 ticket_photos）：卡片上写「照片 N 张」和打开工作台的链接
+    ("tickets", "photos", "INTEGER DEFAULT 0"),
 ]
 
 # 补完列再建的索引（旧库的表可能还没有这些列，不能写在 SCHEMA 里）。按大数据量演示库计时（5 万张单、50 万条消息）加的：

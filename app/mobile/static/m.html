@@ -16,9 +16,10 @@
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <script>
 "use strict";
-// 手机工作台（app/mobile）：一个页面，#/视图名 切换。每个视图 {key, label, icon, render(el)}，两个以上才显示底部标签栏。
-// 待办、我提的（todo.py）：每张单上的按钮照接口给的 actions 画，点了弹出底部的表单，提交给 /m/api/…/act；
-// 权限都在服务端查，这里只管显示。
+// 手机工作台（app/mobile）：一个页面，#/视图名/参数 切换。每个视图 {key, label, icon, render(el, items)}；
+// hidden 的（工单详情 #/t/编号）不进底部标签栏，keep 的（报问题）切回前台时不自动刷新（拍照回来表单不能丢）。
+// 待办、我提的（todo.py）、详情（detail.py）：每张单上的按钮照接口给的 actions 画，点了弹出底部的表单，提交给 /m/api/…/act；
+// 权限都在服务端查，这里只管显示。报问题见 report.py，知识速查见 kb.py。
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 let ME = null;
@@ -41,6 +42,7 @@ async function api(path, opts = {}) {
   const r = await fetch(path, init);
   if (r.status === 401) { toLogin(); throw new Error("登录过期了，正在重新登录"); }
   const data = await r.json().catch(() => ({}));
+  if (r.status === 413 && !data.detail) throw new Error("内容太大了：少传几张照片再试");  // 反向代理挡的
   if (!r.ok) throw new Error(data.detail || "出错了（" + r.status + "）");
   return data;
 }
@@ -48,14 +50,23 @@ async function api(path, opts = {}) {
 const ICONS = {
   todo: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6h10M10 12h10M10 18h10"/><path d="M3.5 6.2l1.6 1.6L8 5M3.5 12.2l1.6 1.6L8 11M3.5 18.2l1.6 1.6L8 17"/></svg>',
   mine: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h11l-2.2 4L16 12H5"/></svg>',
+  report: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2.2l1.5-2h5.6l1.5 2h2.2A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z"/><circle cx="12" cy="13" r="3.2"/></svg>',
+  kb: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg>',
   me: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>',
 };
 
 const VIEWS = [
   {key: "todo", label: "待办", icon: ICONS.todo, render: renderTodo},
   {key: "mine", label: "我提的", icon: ICONS.mine, render: renderMine},
+  {key: "new", label: "报问题", icon: ICONS.report, render: renderReport, keep: true},
+  {key: "k", label: "知识", icon: ICONS.kb, render: renderKnowledge},
   {key: "me", label: "我", icon: ICONS.me, render: renderMe},
+  {key: "t", label: "工单", render: renderDetail, hidden: true},
 ];
+
+function arg() {  // #/视图/参数 里的参数
+  return decodeURIComponent(location.hash.split("/").slice(2).join("/"));
+}
 
 // ---------- 列表 ----------
 
@@ -99,7 +110,7 @@ function ticketHTML(it, sec, withStatus, items) {
   return `<li class="it${it.late ? " late" : ""}">
     <div class="it-top"><span class="code">${esc(it.code)}</span>${it.priority === "高" ? '<span class="pri">高</span>' : ""}
       ${withStatus ? `<span class="st st-${esc(it.state)}">${esc(it.status)}</span>` : ""}</div>
-    <p class="it-title">${esc(it.title)}</p>
+    <a class="it-title" href="#/t/${it.id}">${esc(it.title)}</a>
     <p class="meta">${m.join(SEP)}</p>
     ${it.result && ["resolved", "signing", "closed"].includes(it.state) ? `<p class="box">${esc(it.result)}</p>` : ""}
     ${buttons(it)}
@@ -115,7 +126,7 @@ function approvalHTML(it, items) {
   m.push("等了 " + esc(it.waited));
   return `<li class="it">
     <div class="it-top"><span class="code">${esc(it.code)}</span><span class="kind">${esc(it.type)}</span>
-      ${it.ticket ? `<span class="code">关联 ${esc(it.ticket)}</span>` : ""}</div>
+      ${it.ticket ? `<a class="code" href="#/t/${esc(it.ticket.slice(1))}">关联 ${esc(it.ticket)}</a>` : ""}</div>
     <p class="it-title">${esc(it.title)}</p>
     ${it.change ? `<p class="line">${esc(it.change)}</p>` : ""}
     ${it.detail ? `<p class="line muted">${esc(it.detail)}</p>` : ""}
@@ -329,6 +340,337 @@ async function onAction(e) {
   if (form) openSheet(it, form);
 }
 
+// ---------- 工单详情（detail.py）：#/t/编号 ----------
+
+function goBack() {  // 打开工作台时的那一页标了 root（boot）：在它上面后退会离开工作台，改成回待办
+  if (history.state && history.state.root) location.hash = "#/todo";
+  else history.back();
+}
+
+function detailMeta(it) {
+  const m = [where(it), it.assignee ? "负责人 " + esc(it.assignee) : "还没定负责人"];
+  if (it.for) m.push("代 " + esc(it.for));
+  if (it.roles) m.push("你签 " + esc(it.roles.join("、")));
+  if (it.roles_left) m.push("等 " + esc(it.roles_left.join("、")) + " 会签");
+  if (it.late) m.push(`<b class="red">${esc(it.late)}</b>`);
+  else if (it.due && ["draft", "open"].includes(it.state)) m.push("截止 " + esc(it.due));
+  return m.join(SEP);
+}
+
+function standardHTML(s, tid) {
+  const list = (title, xs) => xs.length ? `<p class="sub-h">${title}</p><ul class="plain">${xs.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
+  const done = s.steps.filter(x => x.done).length;
+  return `<section class="card std" aria-labelledby="std-${s.id}">
+    <h2 id="std-${s.id}">标准做法 <span class="code">${esc(s.code)} v${esc(s.version)}</span>${s.retired ? '<span class="tag">已停用</span>' : ""}
+      ${s.steps.length ? `<span class="count">${done}/${s.steps.length}</span>` : ""}</h2>
+    <p class="std-title">${esc(s.title)}</p>
+    ${s.applies ? `<p class="line muted">适用：${esc(s.applies)}</p>` : ""}
+    <ol class="steps">${s.steps.map((x, i) => `<li><label class="step${x.done ? " done" : ""}">
+      <input type="checkbox" data-step data-t="${tid}" data-s="${s.id}" data-i="${i}"${x.done ? " checked" : ""}${s.tick ? "" : " disabled"}>
+      <span><i>${i + 1}</i>${esc(x.text)}${x.done && x.by ? `<small>${esc(x.by)} ${esc(x.at)}</small>` : ""}</span></label></li>`).join("")}</ol>
+    ${list("做完怎么确认", s.checks)}${list("注意", s.cautions)}
+  </section>`;
+}
+
+async function renderDetail(el, items) {
+  const id = parseInt(arg(), 10);
+  if (!id) throw new Error("没有这张单");
+  const d = await api(`/m/api/tickets/${id}`);
+  NOW = d.now;
+  const it = d.ticket;
+  it.key = "t" + it.id;
+  it.sec = it.mine ? "mine" : "detail";  // 转交时只在自己负责的单上给「我继续协办」
+  items.set(it.key, it);
+  document.title = `${it.code} · ${ME.bot}`;
+  const html = [`<button type="button" class="back" data-back>‹ 返回</button>`];
+  html.push(`<article class="card head">
+    <div class="it-top"><span class="code">${esc(it.code)}</span>${it.priority === "高" ? '<span class="pri">高</span>' : ""}
+      <span class="st st-${esc(it.state)}">${esc(it.status)}</span></div>
+    <h1 class="d-title">${esc(it.title)}</h1>
+    <p class="meta">${detailMeta(it)}</p>
+    ${it.detail ? `<p class="d-text">${esc(it.detail)}</p>` : ""}
+    ${it.instructions ? `<div class="box"><b>处置要求</b><br>${esc(it.instructions)}</div>` : ""}
+    ${it.result && ["resolved", "signing", "closed"].includes(it.state)
+      ? `<div class="box"><b>处理结果</b><br>${esc(it.result)}${it.cause ? `<br>原因：${esc(it.cause)}` : ""}</div>` : ""}
+    ${it.info.length ? `<dl class="facts">${it.info.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : ""}
+    ${buttons(it)}
+  </article>`);
+  if (d.photos.length) html.push(`<section class="card" aria-labelledby="h-ph"><h2 id="h-ph">照片</h2><div class="shots">${d.photos.map((u, i) =>
+    `<a class="shot" href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="照片 ${i + 1}" loading="lazy"></a>`).join("")}</div></section>`);
+  d.standards.forEach(s => html.push(standardHTML(s, it.id)));
+  if (d.experiences.length || d.own) html.push(`<section class="card" aria-labelledby="h-exp"><h2 id="h-exp">${d.experiences.length ? "以前类似的" : "经验"}</h2>
+    <ul class="refs">${d.experiences.map(e => `<li><details><summary><span class="code">${esc(e.code)}</span>${esc(e.title)}</summary>
+      <dl class="facts">${e.symptom ? `<dt>现象</dt><dd>${esc(e.symptom)}</dd>` : ""}${e.cause ? `<dt>原因</dt><dd>${esc(e.cause)}</dd>` : ""}
+        ${e.action ? `<dt>处理</dt><dd>${esc(e.action)}</dd>` : ""}</dl>
+      <p class="meta">${[e.equipment, e.took !== "—" ? "用时 " + e.took : "", e.ticket ? "来自 " + e.ticket : "", e.date]
+        .filter(Boolean).map(esc).join(SEP)}</p></details></li>`).join("")}</ul>
+    ${d.own ? `<p class="hint">这张单整理成了经验 ${esc(d.own.code)}「${esc(d.own.title)}」</p>` : ""}</section>`);
+  if (d.rules.length) html.push(`<section class="card" aria-labelledby="h-rule"><h2 id="h-rule">相关规矩</h2><ul class="refs">${d.rules.map(r =>
+    `<li><p class="line"><span class="code">${esc(r.code)}</span> ${esc(r.text)}</p>${r.why ? `<p class="line muted">为什么：${esc(r.why)}</p>` : ""}</li>`).join("")}</ul></section>`);
+  if (d.messages.length) html.push(`<section class="card" aria-labelledby="h-msg"><h2 id="h-msg">群里的原话</h2><ul class="msgs">${d.messages.map(m =>
+    `<li><p class="meta">${esc(m.who)}${SEP}${esc(m.at)}</p><p class="line">${esc(m.text)}</p></li>`).join("")}</ul></section>`);
+  html.push(`<section class="card" aria-labelledby="h-tl"><h2 id="h-tl">处理记录</h2>${d.events.length ? `<ol class="tl">${d.events.map(e =>
+    `<li class="${e.undone ? "undone" : ""}${e.kind === "remind" ? " quiet" : ""}"><time>${esc(e.at)}</time>
+      <p><b>${esc(e.who)}</b> <span class="what">${esc(e.text)}</span>${e.undone ? '<span class="tag">已撤销</span>' : ""}</p></li>`).join("")}</ol>`
+    : '<p class="empty">没有记录</p>'}</section>`);
+  el.innerHTML = html.join("");
+}
+
+async function onStep(e) {  // 勾标准做法的一步：先改了再说，没办成改回去
+  const box = e.target.closest("input[data-step]");
+  if (!box) return;
+  const done = box.checked;
+  box.disabled = true;
+  try {
+    const r = await api(`/m/api/tickets/${box.dataset.t}/steps`, {method: "POST",
+      body: {standard: +box.dataset.s, idx: +box.dataset.i, done}});
+    if (!r.ok) throw new Error(r.msg || "没办成");
+    show(true);  // 刷新谁勾的、处理记录
+  } catch (x) {
+    box.checked = !done;
+    box.disabled = false;
+    toast(x.message, true);
+  }
+}
+
+// ---------- 报问题（report.py）：#/new ----------
+
+const DRAFT = {chat: "", title: "", detail: "", equipment: "", priority: "中", assignee: "", photos: []};  // 切走再回来还在
+const MAX_SIDE = 1600;  // 照片缩到长边多少像素再传
+
+function shrink(file) {  // 手机拍的照片几 MB：画到画布上缩小、存成 JPEG（浏览器会按拍摄方向摆正）
+  return new Promise((ok, bad) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(img.naturalWidth * k));
+      c.height = Math.max(1, Math.round(img.naturalHeight * k));
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      ok(c.toDataURL("image/jpeg", 0.82));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); bad(new Error("这张图打不开，换一张试试")); };
+    img.src = url;
+  });
+}
+
+async function renderReport(el) {
+  const d = await api("/m/api/report/chats");
+  if (!d.chats.length) {
+    el.innerHTML = `<p class="blank">你还不在任何上线了的群里，没法报问题</p>`;
+    return;
+  }
+  const ids = d.chats.map(c => c.id);
+  if (!ids.includes(DRAFT.chat)) {
+    const last = localStorage.getItem("m.chat") || "";
+    DRAFT.chat = ids.includes(last) ? last : ids[0];
+  }
+  const label = c => c.name + (d.platforms > 1 ? `（${c.platform}）` : "") + (c.external ? " · 外部群" : "");
+  el.innerHTML = `<form class="card form" id="report" novalidate>
+    <h1 class="form-h">报问题</h1>
+    <label class="f"><span>发到哪个群</span><select name="chat">${d.chats.map(c =>
+      `<option value="${esc(c.id)}"${c.id === DRAFT.chat ? " selected" : ""}>${esc(label(c))}</option>`).join("")}</select></label>
+    <label class="f"><span>什么问题</span><input type="text" name="title" maxlength="40" required value="${esc(DRAFT.title)}"
+      placeholder="一句话说清，比如：540T 压力机异响" enterkeyhint="next"></label>
+    <label class="f"><span>详细情况（选填）</span><textarea name="detail" rows="3" maxlength="1000"
+      placeholder="什么时候开始的、影响到什么">${esc(DRAFT.detail)}</textarea></label>
+    <div class="f" role="group" aria-labelledby="dev-l"><span id="dev-l">设备（选填）</span>
+      <div class="picked"${DRAFT.equipment ? "" : " hidden"}><b></b><button type="button" data-unpick>换一个</button></div>
+      <div class="devpick"${DRAFT.equipment ? " hidden" : ""}>
+        <input type="search" class="search" placeholder="按名字找设备" aria-label="找设备" autocomplete="off">
+        <div class="devs"><p class="empty">加载中…</p></div>
+      </div>
+    </div>
+    <fieldset class="f"><legend>级别</legend><div class="seg">${["高", "中", "低"].map(x =>
+      `<label><input type="radio" name="priority" value="${x}"${x === DRAFT.priority ? " checked" : ""}><span>${x}</span></label>`).join("")}</div></fieldset>
+    <label class="f"><span>交给谁（选填）</span><select name="assignee"><option value="">先不定</option></select></label>
+    <div class="f" role="group" aria-labelledby="ph-l"><span id="ph-l">照片（选填，最多 ${d.max_photos} 张）</span><div class="shots edit"></div></div>
+    <p class="err" hidden></p>
+    <button type="submit" class="btn primary">报上去</button>
+  </form>`;
+  const f = el.querySelector("form");
+  const err = f.querySelector(".err");
+  const devs = f.querySelector(".devs");
+  const q = f.querySelector(".devpick .search");
+  let found = [];
+
+  const paintPicked = () => {
+    f.querySelector(".picked").hidden = !DRAFT.equipment;
+    f.querySelector(".picked b").textContent = DRAFT.equipment;
+    f.querySelector(".devpick").hidden = !!DRAFT.equipment;
+  };
+  const paintDevs = () => {
+    const text = q.value.trim();
+    const list = text ? found : found.slice(0, 8);
+    const exact = found.some(x => x.name === text || x.aliases.includes(text));
+    devs.innerHTML = list.map(x => `<button type="button" class="dev" data-dev="${esc(x.name)}">${esc(x.name)}${x.aliases.length
+        ? `<small>${esc(x.aliases.join("、"))}</small>` : ""}</button>`).join("")
+      + (text && !exact ? `<button type="button" class="dev other" data-dev="${esc(text)}">用「${esc(text)}」</button>` : "")
+      || '<p class="empty">设备档案里还没有设备，直接输入名字</p>';
+  };
+  let timer = 0, ask = 0;
+  const loadDevs = async () => {
+    const n = ++ask;
+    try {
+      const r = await api(`/m/api/report/devices?chat=${encodeURIComponent(DRAFT.chat)}&q=${encodeURIComponent(q.value.trim())}`);
+      if (n !== ask) return;
+      found = r.devices;
+      paintDevs();
+    } catch (x) {
+      if (n === ask) devs.innerHTML = `<p class="err">${esc(x.message)}</p>`;
+    }
+  };
+  const loadPeople = async () => {
+    const sel = f.elements.assignee;
+    const chat = DRAFT.chat;
+    try {
+      const r = await api(`/m/api/report/people?chat=${encodeURIComponent(chat)}`);
+      if (chat !== DRAFT.chat) return;
+      if (!r.people.some(p => p.id === DRAFT.assignee)) DRAFT.assignee = "";
+      sel.innerHTML = '<option value="">先不定</option>' + r.people.map(p =>
+        `<option value="${esc(p.id)}"${p.id === DRAFT.assignee ? " selected" : ""}>${esc(p.name)}${p.me ? "（我）" : ""}</option>`).join("");
+    } catch (x) {
+      sel.innerHTML = '<option value="">先不定</option>';
+    }
+  };
+  const paintShots = () => {
+    const box = f.querySelector(".shots");
+    box.innerHTML = DRAFT.photos.map((p, i) => `<div class="shot"><img src="${p}" alt="照片 ${i + 1}">
+        <button type="button" class="rm" data-rm="${i}" aria-label="删掉照片 ${i + 1}">×</button></div>`).join("")
+      + (DRAFT.photos.length < d.max_photos ? `<label class="shot add"><input type="file" accept="image/*" multiple class="vh">
+        <span aria-hidden="true">＋</span>拍照或选图</label>` : "");
+  };
+
+  f.addEventListener("keydown", e => {  // 单行输入框里按回车浏览器会直接提交表单：标题跳到详细情况，找设备时选中它
+    const t = e.target;
+    if (e.key !== "Enter" || e.isComposing || t.tagName !== "INPUT") return;
+    e.preventDefault();
+    if (t.name === "title") f.elements.detail.focus();
+    else if (t === q && q.value.trim()) {
+      const text = q.value.trim();
+      const hit = found.find(x => x.name === text || x.aliases.includes(text));
+      DRAFT.equipment = hit ? hit.name : text;  // 档案里的别名、没建档的写法服务端都会统一成标准名
+      paintPicked();
+    }
+  });
+  f.addEventListener("input", e => {
+    const t = e.target;
+    if (t.name === "title" || t.name === "detail") DRAFT[t.name] = t.value;
+    if (t === q) { clearTimeout(timer); timer = setTimeout(loadDevs, 200); }
+  });
+  f.addEventListener("change", async e => {
+    const t = e.target;
+    if (t.name === "chat") {
+      DRAFT.chat = t.value;
+      localStorage.setItem("m.chat", t.value);
+      loadPeople();
+      loadDevs();
+    } else if (t.name === "priority") DRAFT.priority = t.value;
+    else if (t.name === "assignee") DRAFT.assignee = t.value;
+    else if (t.type === "file") {
+      const files = [...t.files].slice(0, d.max_photos - DRAFT.photos.length);
+      err.hidden = true;
+      t.closest(".shot").classList.add("busy");
+      for (const file of files) {
+        try { DRAFT.photos.push(await shrink(file)); } catch (x) { err.textContent = x.message; err.hidden = false; }
+      }
+      paintShots();
+    }
+  });
+  f.addEventListener("click", e => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.dev !== undefined) {
+      DRAFT.equipment = b.dataset.dev;
+      paintPicked();
+    } else if (b.hasAttribute("data-unpick")) {
+      DRAFT.equipment = "";
+      q.value = "";
+      paintPicked();
+      paintDevs();
+      q.focus();
+    } else if (b.dataset.rm !== undefined) {
+      DRAFT.photos.splice(+b.dataset.rm, 1);
+      paintShots();
+    }
+  });
+  f.addEventListener("submit", async e => {
+    e.preventDefault();
+    const go = f.querySelector("[type=submit]");
+    if (go.disabled) return;
+    err.hidden = true;
+    if (!DRAFT.title.trim()) {
+      err.textContent = "写一句是什么问题";
+      err.hidden = false;
+      f.elements.title.focus();
+      return;
+    }
+    go.disabled = true;
+    go.textContent = "提交中…";
+    try {
+      const r = await api("/m/api/report", {method: "POST", body: {chat: DRAFT.chat, title: DRAFT.title, detail: DRAFT.detail,
+        equipment: DRAFT.equipment, priority: DRAFT.priority, assignee: DRAFT.assignee, photos: DRAFT.photos}});
+      if (!r.ok) throw new Error(r.msg || "没报上去");
+      Object.assign(DRAFT, {title: "", detail: "", equipment: "", priority: "中", assignee: "", photos: []});
+      toast(r.msg);
+      location.hash = `#/t/${r.id}`;
+    } catch (x) {
+      err.textContent = x.message;
+      err.hidden = false;
+      go.disabled = false;
+      go.textContent = "报上去";
+    }
+  });
+  paintPicked();
+  paintShots();
+  loadPeople();
+  loadDevs();
+}
+
+// ---------- 知识速查（kb.py）：#/k/搜的词 ----------
+
+function kbStandard(s) {
+  const list = (title, xs) => xs.length ? `<p class="sub-h">${title}</p><ul class="plain">${xs.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
+  return `<li class="it"><details><summary><span class="code">${esc(s.code)} v${esc(s.version)}</span>${esc(s.title)}</summary>
+    ${s.applies ? `<p class="line muted">适用：${esc(s.applies)}</p>` : ""}
+    <ol class="plain num">${s.steps.map(x => `<li>${esc(x)}</li>`).join("")}</ol>${list("做完怎么确认", s.checks)}${list("注意", s.cautions)}
+    <p class="meta">${[s.chat, s.by + "整理", s.used ? `用过 ${s.used} 次` : "", s.date].filter(Boolean).map(esc).join(SEP)}</p></details></li>`;
+}
+
+function kbExperience(e) {
+  return `<li class="it"><details><summary><span class="code">${esc(e.code)}</span>${esc(e.title)}</summary>
+    <dl class="facts">${e.symptom ? `<dt>现象</dt><dd>${esc(e.symptom)}</dd>` : ""}${e.cause ? `<dt>原因</dt><dd>${esc(e.cause)}</dd>` : ""}
+      ${e.action ? `<dt>处理</dt><dd>${esc(e.action)}</dd>` : ""}</dl>
+    <p class="meta">${[e.equipment, e.part, e.took !== "—" ? "用时 " + e.took : "", e.ticket ? "来自 " + e.ticket : "", e.chat, e.date]
+      .filter(Boolean).map(esc).join(SEP)}</p></details></li>`;
+}
+
+async function renderKnowledge(el) {
+  const q = arg();
+  const d = await api("/m/api/knowledge?q=" + encodeURIComponent(q));
+  const secs = [
+    ["标准做法", d.standards.map(kbStandard)],
+    ["经验", d.experiences.map(kbExperience)],
+    ["规矩", d.rules.map(r => `<li class="it"><p class="line"><span class="code">${esc(r.code)}</span> ${r.about ? `［${esc(r.about)}］` : ""}${esc(r.text)}</p>
+      ${r.why ? `<p class="line muted">为什么：${esc(r.why)}</p>` : ""}<p class="meta">${[r.chat, r.date].filter(Boolean).map(esc).join(SEP)}</p></li>`)],
+    ["文档", d.docs.map(x => `<li class="it"><p class="line">${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">《${esc(x.title)}》</a>`
+      : `《${esc(x.title)}》`}</p><p class="line muted">${esc(x.text)}</p>${x.chat ? `<p class="meta">${esc(x.chat)}</p>` : ""}</li>`)],
+  ].filter(([, rows]) => rows.length);
+  el.innerHTML = `<form class="searchbar" role="search"><input type="search" name="q" value="${esc(q)}" enterkeyhint="search"
+      placeholder="搜标准做法、经验、规矩、文档" aria-label="搜知识"></form>`
+    + (secs.length ? secs.map(([title, rows]) => `<section><h2 class="sec-h">${esc(title)}<span>${rows.length}</span></h2>
+        <ul class="items">${rows.join("")}</ul></section>`).join("")
+      : `<p class="blank">${q ? "没找到相关的，换个说法试试" : "还没有整理好的标准做法和规矩"}</p>`);
+  el.querySelector("form").addEventListener("submit", e => {
+    e.preventDefault();
+    const v = e.target.elements.q.value.trim();
+    e.target.elements.q.blur();
+    location.hash = v ? "#/k/" + encodeURIComponent(v) : "#/k";
+  });
+}
+
 // ---------- 我 ----------
 
 async function renderMe(el) {
@@ -364,9 +706,10 @@ function current() {
 function paintTabs() {
   const v = current();
   const tabs = $("tabs");
-  tabs.hidden = VIEWS.length < 2;
+  const shown = VIEWS.filter(x => !x.hidden);
+  tabs.hidden = shown.length < 2;
   document.body.classList.toggle("has-tabs", !tabs.hidden);
-  tabs.innerHTML = VIEWS.map(x => `<a href="#/${x.key}"${x === v ? ' aria-current="page"' : ""}>${x.icon}<span>${esc(x.label)}</span>` +
+  tabs.innerHTML = shown.map(x => `<a href="#/${x.key}"${x === v ? ' aria-current="page"' : ""}>${x.icon}<span>${esc(x.label)}</span>` +
     (x.key === "todo" && COUNT ? `<i class="badge">${COUNT > 99 ? "99+" : COUNT}</i>` : "") + "</a>").join("");
 }
 
@@ -386,6 +729,7 @@ async function show(quiet = false) {
     if (seq !== SEQ) return;
     ITEMS = items;
     el.replaceChildren(...box.childNodes);
+    if (!quiet) window.scrollTo(0, 0);
   } catch (e) {
     if (seq !== SEQ) return;
     if (quiet && el.children.length) { toast(e.message, true); return; }
@@ -404,11 +748,18 @@ async function boot() {
   }
   $("brand").textContent = ME.bot;
   $("who").textContent = ME.name;
-  $("view").addEventListener("click", onAction);
+  // 群里卡片上的链接是 /m?t=编号（登录跳转只带得回路径和参数，带不回 #）：换成详情视图
+  const t = new URLSearchParams(location.search).get("t");
+  history.replaceState({root: true}, "", /^\d+$/.test(t || "") ? "/m#/t/" + t : location.href);
+  $("view").addEventListener("click", e => {
+    if (e.target.closest("[data-back]")) goBack();
+    else onAction(e);
+  });
+  $("view").addEventListener("change", onStep);
   $("sheet").addEventListener("click", e => { if (e.target === $("sheet")) $("sheet").close(); });  // 点遮罩关掉
   window.addEventListener("hashchange", () => show());
-  document.addEventListener("visibilitychange", () => {  // 从群里回到工作台：刷新一下
-    if (!document.hidden && !$("sheet").open) show(true);
+  document.addEventListener("visibilitychange", () => {  // 从群里回到工作台：刷新一下（报问题时拍照回来不刷，表单不能丢）
+    if (!document.hidden && !$("sheet").open && !current().keep) show(true);
   });
   show();
 }

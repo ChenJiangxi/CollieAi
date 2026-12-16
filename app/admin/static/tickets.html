@@ -44,6 +44,8 @@
   .timeline b { font-weight: 600; margin-right: 6px; }
   .timeline .undone .what { text-decoration: line-through; color: var(--ink-3); }
   .timeline .quiet { color: var(--ink-2); }
+  .photos { display: flex; flex-wrap: wrap; gap: 8px; }
+  .photos img { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); display: block; }
   .handoffs { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   .handoffs li { font-size: 13px; border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px; }
   .handoffs .meta { color: var(--ink-3); font-size: 12px; }
@@ -179,6 +181,7 @@ async function open(id, from) {
   if (t.instructions) html.push(`<div><h3>处置要求</h3><p class="text">${esc(t.instructions)}</p></div>`);
   if (t.result || t.cause) html.push(`<div><h3>处理结果</h3><p class="text">${esc(t.result || "")}${t.cause ? `\n原因：${esc(t.cause)}` : ""}</p></div>`);
   if (d.messages.length) html.push(`<div><h3>起因</h3><div class="msgs">${d.messages.map((m) => `<div class="msg"><div class="meta">${esc(m.who)} · ${esc(m.at)}</div>${esc(m.text)}</div>`).join("")}</div></div>`);
+  if (d.photos?.length) html.push(`<div><h3>照片</h3><div class="photos">${d.photos.map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="照片 ${i + 1}" loading="lazy"></a>`).join("")}</div></div>`);
   if (d.refs.length) html.push(`<div><h3>给过的参考</h3><div class="refs">${d.refs.map((r) => `<div>${esc(r.code)} ${esc(r.title)}${r.verdict ? `<span class="v">${esc(r.verdict)}</span>` : ""}</div>`).join("")}</div></div>`);
   if (d.experience) html.push(`<div><h3>沉淀成经验</h3><div class="refs"><div>${esc(d.experience.code)} ${esc(d.experience.title)}</div></div></div>`);
   if (d.links.length) html.push(`<div><h3>同步到</h3><div class="chips">${d.links.map((n) => `<span class="chip">${esc(n)}</span>`).join("")}</div></div>`);

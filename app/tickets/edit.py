@@ -16,10 +16,12 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
                  equipment: str = "", part: str = "", process: str = "", assignee: str = "", reporter: str = "",
                  due_at: int | None = None, status: str = "draft", source: str = "chat",
                  source_message_ids: list[str] | None = None, actor: str = "bot", reply_to: str = "",
-                 post: bool = True, instructions: str = "", collaborators: list[str] | None = None) -> dict:
+                 post: bool = True, instructions: str = "", collaborators: list[str] | None = None,
+                 photos: list[tuple[str, str, int]] | None = None) -> dict:
     """post=False：先不发单张卡片（会议待办在汇总卡上确认，确认时 confirm 再发）。
     instructions：设备告警自动派单时的处置要求，有它的单卡片按维修工单的样式画（见 alarms.py）。
-    collaborators：协办人 open_id（「@赵磊 你也一起看下」），去掉负责人本人和重复的。"""
+    collaborators：协办人 open_id（「@赵磊 你也一起看下」），去掉负责人本人和重复的。
+    photos：手机工作台报问题时拍的照片 [(mime, base64, 字节数)]，发卡片前存好（卡片上写照片几张、带打开工作台的链接）。"""
     now = tu.now()
     priority = priority if priority in ("高", "中", "低") else "中"
     equipment = await entities.canonical("设备", equipment)  # 同一台设备不同写法，统一成标准名
@@ -37,6 +39,12 @@ async def create(chat_id: str, *, title: str, detail: str = "", priority: str = 
          now if status == "open" else None, now))
     await log_event(tid, actor, "create", {"status": status, "source": source, "msgs": source_message_ids or [],
                                            **({"agent": agent} if agent else {})})
+    if photos:
+        for mime, data, size in photos:
+            await db.execute("INSERT INTO ticket_photos(ticket_id, mime, data, size, created_by, created_at) "
+                             "VALUES(?,?,?,?,?,?)", (tid, mime, data, size, reporter or actor, now))
+        await db.execute("UPDATE tickets SET photos=? WHERE id=?", (len(photos), tid))
+        await log_event(tid, actor, "photo", {"n": len(photos)})
     t = await get(tid)
     if post:
         await post_card(t, reply_to)

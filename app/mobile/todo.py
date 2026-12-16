@@ -13,8 +13,8 @@ POST /m/api/approvals/{aid}/act     {action: ok|no, comment, step}：同意、�
 操作一律调现有的业务函数（tickets.resolve / add_note / snooze / update / accept / reject / confirm / drop、
 signoff.sign / refuse、approvals.decide），谁能验收、签字、审批、撤单在这些函数里判断。先查一遍这张单他看不看得到：
 和私聊里让 Collie 办一样的范围（assistant.context.Ctx.sees_ticket：他在的群的单，派给他、他协办、他提的单），
-再加上他代理负责人的单；只因为等他验收、会签才看得到的单（全厂的验收人、会签角色、代理人不一定在那个群里）
-只能验收、退回、签字、不同意。看不到、不让做的一律回「没有这张单」。
+再加上他代理负责人的单；只因为等他验收、会签、审批才看得到的单（全厂的验收人、会签角色、审批人、代理人不一定在那个群里）
+只能验收、退回、签字、不同意（详情看得到，见 detail.py）。看不到、不让做的一律回「没有这张单」。
 操作人用他在这张单所在平台上的账号（identity.local_id），群里的 @、卡片上的名字才对。
 """
 
@@ -110,7 +110,8 @@ DECIDE_ACTS = ("accept", "reject", "sign", "sign_no")  # 只是等他验收、�
 
 async def _access(uid: str, t: dict) -> str:
     """他对这张单能做什么：FULL 看得到、能办（私聊 Collie 的范围，或者他在代理负责人）；
-    DECIDE 只因为等他验收、会签才看得到（全厂的验收人、会签角色、提出人的代理人可能不在那个群），只能验收、退回、签字、不同意；
+    DECIDE 只因为等他验收、会签、审批才看得到（全厂的验收人、会签角色、审批人、提出人的代理人可能不在那个群），
+    只能验收、退回、签字、不同意（审批走 /approvals/{aid}/act，在那边另查），详情里看得到这张单（审批前要看清楚）；
     空串是看不到。"""
     if await (await _ctx(uid)).sees_ticket(t):
         return FULL
@@ -118,7 +119,12 @@ async def _access(uid: str, t: dict) -> str:
         return FULL
     if t["status"] == "resolved":
         waiting = bool(await _sign_roles(uid, t)) if signoff.pending(t) else await _acceptor(uid, t)
-        return DECIDE if waiting else ""
+        if waiting:
+            return DECIDE
+    for a in await db.fetchall("SELECT * FROM approvals WHERE ticket_id=? AND status='pending' ORDER BY id", (t["id"],)):
+        _, s = approvals.current(a)
+        if s and await approvals.can_approve(a, identity.local_id(uid, a["chat_id"]), s["role"], t):
+            return DECIDE
     return ""
 
 

@@ -151,6 +151,10 @@ def ticket_card(t: dict, footer: str = "", in_war_room: bool = False, war_room_b
         tags = "　".join(x for x in (t.get("equipment"), t.get("part"), t.get("process")) if x)
     if tags:
         els.append(_md(f"<font color='grey'>{tags}</font>"))
+    if t.get("photos"):  # 手机工作台报问题时拍的照片：不往群里发图，给打开工作台这张单的链接
+        base = get_settings().public_base_url.rstrip("/")
+        where = f"[在手机工作台看]({base}/m?t={tid})" if base else "在手机工作台打开这张单看"
+        els.append(_md(f"**照片** {t['photos']} 张，{where}"))
     notes = json.loads(t.get("notes") or "[]")
     if notes:
         lines = "\n".join(f"· {tu.fmt(n['at'])} {n['text']}" for n in notes[-3:])
