@@ -3,3 +3,5 @@ __pycache__/
 data/
 .env
 .hermit/
+site/node_modules/
+site/dist/

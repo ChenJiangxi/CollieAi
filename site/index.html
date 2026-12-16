@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Collie · 住在工作群里的工单与组织记忆助手</title>
+    <meta
+      name="description"
+      content="Collie 住在飞书、钉钉、企业微信群里：现场照常聊天，它把问题变成有负责人、有截止、有验收的工单，处理办法沉淀成全厂查得到的经验。私有化部署，开源。"
+    />
+    <meta name="theme-color" content="#f8f9fb" />
+    <meta property="og:title" content="Collie · 住在工作群里的工单与组织记忆助手" />
+    <meta property="og:description" content="群里说的事，有人接、有期限、有结果。" />
+    <meta property="og:image" content="/shots/chat-alarm.webp" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header class="head">
+      <div class="wrap">
+        <a class="brand" href="#top" aria-label="Collie 首页">
+          <svg class="brand-mark" viewBox="0 0 22 22" aria-hidden="true">
+            <rect width="22" height="22" rx="5" fill="currentColor" />
+            <rect x="12" y="4" width="6" height="6" rx="1" style="fill: var(--andon)" />
+          </svg>
+          Collie
+        </a>
+        <nav class="nav" aria-label="页面导航">
+          <a href="#pains">为什么</a>
+          <a href="#how">工作方式</a>
+          <a href="#features">能力</a>
+          <a href="#deploy">安全与部署</a>
+          <a href="#pilot">试点</a>
+        </nav>
+        <a class="head-gh" href="https://github.com/ChenJiangxi/CollieAi">GitHub</a>
+        <a class="btn btn-ink" href="#pilot">申请试点</a>
+      </div>
+    </header>
+
+    <main id="top">
+      <section class="hero">
+        <div class="wrap">
+          <div>
+            <p class="label">飞书 · 钉钉 · 企业微信</p>
+            <h1>群里说的事，<br />有人接、有期限、<br />有结果。</h1>
+            <p class="lead">
+              Collie 是住在工作群里的工单和组织记忆助手。现场照常聊天，它把问题变成有负责人、有截止时间、有人验收的工单；处理办法整理成经验，下次同类问题先推出来。
+            </p>
+            <div class="cta">
+              <a class="btn btn-ink" href="#pilot">申请试点</a>
+              <a class="btn btn-line" href="#how">看它怎么工作 <span class="arrow" aria-hidden="true">↓</span></a>
+            </div>
+            <dl class="facts">
+              <div>
+                <dt>不换工具</dt>
+                <dd>就在原来的群里，不用另装 App、不用填表</dd>
+              </div>
+              <div>
+                <dt>私有化部署</dt>
+                <dd>装在你的服务器上，收消息走长连接，内网就能跑</dd>
+              </div>
+              <div>
+                <dt>开源</dt>
+                <dd>代码、部署文档、试点手册都在 GitHub</dd>
+              </div>
+            </dl>
+          </div>
+          <figure class="shot">
+            <figcaption>演示模式截图 · 设备告警自动派单</figcaption>
+            <img
+              src="/shots/chat-alarm.webp"
+              width="1200"
+              height="1726"
+              alt="演示群「冲压 B 线夜班群」：540T 滑块温度连续超阈值，设备助手自动派出维修工单 #19 给赵磊，截止今天 20:00，卡片上有处理完了、延后、拉抢修群按钮；随后提醒这台设备 30 天内第 4 次出问题"
+            />
+          </figure>
+        </div>
+      </section>
+
+      <section class="sec" id="pains" aria-labelledby="pains-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">01 为什么</p>
+              <h2 id="pains-h">现场的问题，常常在群里沉底</h2>
+            </div>
+            <p>车间、设备、质量、售后的事大多在群里说。群聊来得快，可是说过的事没人记账：谁接了、什么时候弄好、怎么弄好的，过一会儿就被新消息盖住。</p>
+          </div>
+          <ol class="pains">
+            <li>
+              <span class="num">01</span>
+              <h3>说过就沉底</h3>
+              <p>「左门内板又开裂了」发出去半小时就刷上去了。谁接了、修没修好，只能翻聊天记录或者打电话问。</p>
+            </li>
+            <li>
+              <span class="num">02</span>
+              <h3>催办靠嗓门</h3>
+              <p>截止时间没人记，超时了班长才知道；该谁验收、该谁签字，全靠大家记得。</p>
+            </li>
+            <li>
+              <span class="num">03</span>
+              <h3>经验跟着人走</h3>
+              <p>处理办法在老师傅脑子里和聊天记录里，换个班、换个人，同一个问题又从头试一遍。</p>
+            </li>
+            <li>
+              <span class="num">04</span>
+              <h3>另装系统没人填</h3>
+              <p>工单系统要现场的人放下手里的活去开电脑填表，最后大家还是在群里说，系统里事后补录。</p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="sec" id="how" aria-labelledby="how-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">02 工作方式</p>
+              <h2 id="how-h">一条群消息怎么走完</h2>
+            </div>
+            <p>不改变大家在群里说话的习惯。Collie 在旁边听着，该建单时弹卡片，该提醒时 @ 人，处理完了把做法记下来。</p>
+          </div>
+          <ol class="steps">
+            <li>
+              <p class="label">T+0</p>
+              <h3>群里有人说出问题</h3>
+              <p>「左门内板连续开裂，批次 B2312」。不用 @ 谁，也不用填表。</p>
+            </li>
+            <li>
+              <p class="label">约 20 秒</p>
+              <h3>弹出待确认卡片</h3>
+              <p>写好标题、级别、提出人，附上以前同类问题是怎么处理的。</p>
+            </li>
+            <li>
+              <p class="label">点「确认建单」</p>
+              <h3>派给负责人</h3>
+              <p>@ 负责人、定截止时间。设备告警里高优先级的不用确认，直接派单。</p>
+            </li>
+            <li>
+              <p class="label">照常聊天</p>
+              <h3>卡片跟着改</h3>
+              <p>「王工接了，30 分钟到」，负责人和截止时间同步改，每次改动留痕、能撤销。</p>
+            </li>
+            <li>
+              <p class="label">截止前 30 分钟</p>
+              <h3>提醒，超时升级</h3>
+              <p>到期再提醒一次，超时 1 小时找群负责人；卡片上一键延后。</p>
+            </li>
+            <li>
+              <p class="label">处理完</p>
+              <h3>验收、结案、成经验</h3>
+              <p>提出人验收后结案，处理办法整理成经验，下次同类问题先推出来。</p>
+            </li>
+          </ol>
+          <p class="note">
+            钉钉、企业微信的机器人只收得到 @ 它的消息：在那两个平台的群里 @Collie 说一句建单，后面的流程一样。听懂群聊、整理经验要接一个模型服务；没接模型时，卡片按钮、到期提醒、会签审批、设备告警派单和看板照常能用。
+          </p>
+        </div>
+      </section>
+
+      <section class="sec" id="features" aria-labelledby="features-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">03 能力</p>
+              <h2 id="features-h">在群里办，在手机上跟，<br />在看板上看</h2>
+            </div>
+            <p>下面的截图都来自演示模式：群、人员和工单是模拟的，界面是真实的产品界面。</p>
+          </div>
+
+          <div class="feat">
+            <div class="feat-head">
+              <div>
+                <p class="label">员工 · 手机工作台</p>
+                <h3>每个人打开就知道今天该办什么</h3>
+                <p>在飞书、钉钉、企业微信里免登打开，不用另装 App。每张单在手机上就能办完，群里的卡片跟着变。</p>
+              </div>
+              <ul class="ticks">
+                <li><b>待办</b><span>我负责的、协办的、代别人办的，等我验收、会签、审批的</span></li>
+                <li><b>直接操作</b><span>处理完了、记进展、延后、转交、验收、签字、同意或驳回</span></li>
+                <li><b>标准做法</b><span>单子详情里按步骤逐条打勾，谁勾的、几点勾的都记下</span></li>
+                <li><b>扫码</b><span>设备贴上二维码，扫开就是这台设备出过什么问题、谁修过、怎么修</span></li>
+              </ul>
+            </div>
+            <div class="phones">
+              <figure class="phone">
+                <div class="phone-body">
+                  <img
+                    src="/shots/m-todo.webp"
+                    width="780"
+                    height="1688"
+                    loading="lazy"
+                    alt="手机工作台待办：张建国待我会签 #17 左门内板 R 角开裂复发，待我审批 A-1 左门内板开裂件 20 件报废"
+                  />
+                </div>
+                <figcaption><span class="label">待办</span>班长的会签和审批</figcaption>
+              </figure>
+              <figure class="phone">
+                <div class="phone-body">
+                  <img
+                    src="/shots/m-detail.webp"
+                    width="780"
+                    height="1688"
+                    loading="lazy"
+                    alt="手机工作台工单详情 #20 3 号工位电动扳手扭矩忽高忽低，标准做法 S-1 四步里勾了两步，记着孙浩和时间"
+                  />
+                </div>
+                <figcaption><span class="label">详情</span>按标准做法逐条勾</figcaption>
+              </figure>
+              <figure class="phone">
+                <div class="phone-body">
+                  <img
+                    src="/shots/m-equipment.webp"
+                    width="780"
+                    height="1688"
+                    loading="lazy"
+                    alt="手机工作台设备档案：冲压 B 线 540T，报过 5 次问题，近 30 天 4 次，正在处理 #19，以前的问题和处理办法"
+                  />
+                </div>
+                <figcaption><span class="label">设备档案</span>扫设备上的二维码打开</figcaption>
+              </figure>
+            </div>
+          </div>
+
+          <div class="feat">
+            <div class="feat-head">
+              <div>
+                <p class="label">协作 · 群里和看板</p>
+                <h3>要几个人把关的事，在群里走完</h3>
+                <p>多人协作的规矩在群里说一句就定下，Collie 记着该等谁、谁在代谁；看板协作页把等着审批、会签的事和每个人手上的活摆在一起。</p>
+              </div>
+              <ul class="ticks">
+                <li><b>协办和转交</b><span>转交时把现象、已做、卡在哪、下一步写成交接摘要</span></li>
+                <li><b>会签</b><span>高优先级的质量单处理完要质量和班长都签字才结案</span></li>
+                <li><b>审批</b><span>报废、停线、放行、采购按本群审批链逐级批，截止推后太久也要批</span></li>
+                <li><b>请假代理</b><span>请假期间派给他的单同时 @ 代理人，验收、会签、审批改找代理人</span></li>
+                <li><b>抢修群</b><span>停线和高优先级设备故障自动拉抢修群，结案后发处理小结</span></li>
+              </ul>
+            </div>
+            <figure class="shot">
+              <figcaption>演示模式截图 · 看板协作页</figcaption>
+              <img
+                src="/shots/admin-collab.webp"
+                width="2000"
+                height="1138"
+                loading="lazy"
+                alt="管理者看板协作页：待审批 A-1 报废等主管张建国（代何振华）、A-2 采购等厂长；待会签 #17 质量已签、还差班长张建国；何振华请假由张建国代理"
+              />
+            </figure>
+          </div>
+
+          <div class="feat">
+            <div class="feat-head">
+              <div>
+                <p class="label">管理者 · 看板</p>
+                <h3>不用挨个群翻，也知道哪里卡住了</h3>
+                <p>积压、用时、按时率、识别准确率按群排开，反复出问题的设备和只压在一个人身上的活单独列出来。</p>
+              </div>
+              <ul class="ticks">
+                <li><b>总览</b><span>新建、结案、处理用时、按时完成、超时未结、以前做法被采用</span></li>
+                <li><b>风险</b><span>同一设备反复出问题、同一类问题都压在一个人身上</span></li>
+                <li><b>知识</b><span>审批标准做法，给经验标过时，停用规矩</span></li>
+                <li><b>导出</b><span>工单和知识按筛选一键导出 CSV；模型用量和每天预算</span></li>
+              </ul>
+            </div>
+            <figure class="shot">
+              <figcaption>演示模式截图 · 看板总览</figcaption>
+              <img
+                src="/shots/admin-overview.webp"
+                width="2000"
+                height="1162"
+                loading="lazy"
+                alt="管理者看板总览：最近 30 天新建工单、结案、处理用时中位、按时完成、超时未结、以前做法被采用，Collie 帮了多少忙，每周新建和结案"
+              />
+            </figure>
+          </div>
+
+          <div class="memory">
+            <div>
+              <p class="label">组织记忆</p>
+              <h3>一个人的经验，变成全厂查得到的做法</h3>
+              <ul class="ticks">
+                <li><b>经验</b><span>结案后整理成现象、原因、处理办法，推荐过的记着用没用上、管不管用</span></li>
+                <li><b>标准做法</b><span>同类经验攒够 3 条自动起草，群负责人批准后优先推荐</span></li>
+                <li><b>规矩</b><span>群里定下的规矩带理由记下来，没照做时提醒</span></li>
+                <li><b>谁懂什么</b><span>谁修过哪台设备、哪个件号，找人时先推他</span></li>
+                <li><b>边界</b><span>内部群之间经验互通，有供应商的外部群默认隔离</span></li>
+              </ul>
+            </div>
+            <div>
+              <p class="label">岗位助手</p>
+              <h3>同一套记忆，按岗位分工跟进</h3>
+              <p>每张单按类别、设备、件号归一个助手跟进，卡片和提醒由它说；跨领域的单由主责助手发起会商，各助手给本领域的分析，做法由负责人拍板。</p>
+              <ul class="agents" aria-label="内置的五个岗位助手">
+                <li>计划助手</li>
+                <li>质量助手</li>
+                <li>设备助手</li>
+                <li>物料助手</li>
+                <li>安全助手</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="platforms">
+            <p class="label">三个平台</p>
+            <h3>飞书、钉钉、<span class="nw">企业微信</span>能做到哪一步</h3>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">能力</th>
+                    <th scope="col">飞书</th>
+                    <th scope="col">钉钉</th>
+                    <th scope="col">企业微信</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">听懂群聊、自动建单</th>
+                    <td>能</td>
+                    <td class="no">只收 @ 它的消息</td>
+                    <td class="no">只收 @ 它的消息</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">@Collie 建单、问答</th>
+                    <td>能</td>
+                    <td>能</td>
+                    <td>能</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">卡片按钮流转</th>
+                    <td>能</td>
+                    <td>能</td>
+                    <td>能；卡片只在有人点按钮时跟着变</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">自动拉抢修群、拉人进群</th>
+                    <td>能</td>
+                    <td class="no">不做</td>
+                    <td class="no">不做</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">跨平台同步和转告</th>
+                    <td>能</td>
+                    <td>能</td>
+                    <td>能</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">手机工作台免登</th>
+                    <td>网页应用</td>
+                    <td>H5 微应用</td>
+                    <td>自建应用的网页授权</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="table-note">同一个人在几个平台的账号算一个人：手机号或邮箱相同自动归并，读不到的本人说「绑定账号」自己绑。按钮点不了时，回复「@Collie 1」点最近那张卡片的第一个按钮。</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec night" id="deploy" aria-labelledby="deploy-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">04 安全与部署</p>
+              <h2 id="deploy-h">装在你的服务器上，<br />数据留在你这边</h2>
+            </div>
+            <p>收消息走平台的长连接，由服务器主动连出去，内网就能跑。群消息、工单、经验都存在你自己的数据库里。</p>
+          </div>
+          <div class="deploy">
+            <svg class="diagram" viewBox="0 0 480 404" role="img" aria-labelledby="diagram-t">
+              <title id="diagram-t">部署示意：飞书、钉钉、企业微信通过长连接接到你服务器上的 Collie，Collie 分看板和手机工作台、收消息的连接、定时任务三类进程，数据存在 SQLite 或 PostgreSQL，模型服务可选、可私有部署</title>
+              <rect class="box" x="0.5" y="0.5" width="98" height="48" rx="6" />
+              <rect class="box" x="116.5" y="0.5" width="98" height="48" rx="6" />
+              <rect class="box" x="232.5" y="0.5" width="98" height="48" rx="6" />
+              <text x="49.5" y="30" text-anchor="middle">飞书</text>
+              <text x="165.5" y="30" text-anchor="middle">钉钉</text>
+              <text x="281.5" y="30" text-anchor="middle">企业微信</text>
+
+              <path class="wire" d="M49.5 56 V120 M165.5 56 V120 M281.5 56 V120" />
+              <path class="head-arrow" d="M49.5 50 l-4 7 h8 z M165.5 50 l-4 7 h8 z M281.5 50 l-4 7 h8 z" />
+
+              <text class="tag accent" x="356" y="72">长连接</text>
+              <text class="t2" x="356" y="94">服务器主动连出去</text>
+              <text class="t2" x="356" y="114">不用开公网入口</text>
+
+              <rect class="zone" x="0.5" y="120.5" width="330" height="196" rx="8" />
+              <text class="tag" x="16" y="146">你的服务器 · 内网即可</text>
+              <rect class="box" x="16.5" y="160.5" width="298" height="42" rx="5" />
+              <rect class="box" x="16.5" y="210.5" width="298" height="42" rx="5" />
+              <rect class="box" x="16.5" y="260.5" width="298" height="42" rx="5" />
+              <text x="32" y="187">看板 · 手机工作台</text>
+              <text x="32" y="237">收消息的连接</text>
+              <text x="32" y="287">定时任务</text>
+              <text class="tag" x="298" y="186" text-anchor="end">web</text>
+              <text class="tag" x="298" y="236" text-anchor="end">connector</text>
+              <text class="tag" x="298" y="286" text-anchor="end">worker</text>
+
+              <path class="wire" d="M165.5 317 V348" />
+              <rect class="box" x="0.5" y="348.5" width="330" height="52" rx="6" />
+              <text x="16" y="380">数据库</text>
+              <text class="tag" x="314" y="379" text-anchor="end">SQLite / PostgreSQL</text>
+
+              <path class="wire dash" d="M331 232 H356" />
+              <rect class="zone" x="356.5" y="190.5" width="123" height="84" rx="6" />
+              <text x="372" y="218">模型服务</text>
+              <text class="t2" x="372" y="242">可选</text>
+              <text class="t2" x="372" y="262">可私有部署</text>
+            </svg>
+            <dl class="specs">
+              <div>
+                <dt>部署</dt>
+                <dd><b>Docker Compose 一条命令起来</b>默认用 SQLite，不用另装数据库；规模大了换 PostgreSQL，拆成看板、收消息、定时任务几类进程分开跑。收消息不用公网入口；看板和手机工作台要让员工在外面的手机上打开时，再配反向代理和访问地址。</dd>
+              </div>
+              <div>
+                <dt>上手</dt>
+                <dd><b>配置向导</b>打开 <code>/setup</code> 选平台、填凭据、一键测通，逐项勾权限和事件，选上线的群、导入通讯录，往群里发一张卡片试通。</dd>
+              </div>
+              <div>
+                <dt>模型</dt>
+                <dd><b>兼容 OpenAI 接口的模型服务都能接</b>DeepSeek、通义、Kimi 或私有部署的模型；可以先打码再发给模型，敏感词自己加。设了每天的用量预算，超了自动暂停识别。</dd>
+              </div>
+              <div>
+                <dt>权限</dt>
+                <dd><b>按群划范围</b>看板只看自己管的群；外部群默认不用内部经验，回复里的手机号、身份证号打码；问业务数据只读，只许查列出来的表。</dd>
+              </div>
+              <div>
+                <dt>凭据</dt>
+                <dd><b>存进库的凭据加密</b>向导保存的平台凭据用主密钥加密，日志里的令牌自动打码。</dd>
+              </div>
+              <div>
+                <dt>运维</dt>
+                <dd><b>每天备份、健康检查</b>每天凌晨在线备份数据库；模型服务、平台接口连着出错，或者收消息的连接断开太久，私信提醒管理员。</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="pilot" aria-labelledby="pilot-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <div>
+              <p class="label">05 试点</p>
+              <h2 id="pilot-h">两周试点，先放进 2–4 个群</h2>
+            </div>
+            <p>我们在找第一批试点团队：平时就在群里报问题、派活，一天至少有三五件需要有人跟进的事。</p>
+          </div>
+          <ol class="phases">
+            <li>
+              <span class="num">第 1 天</span>
+              <h3>部署、接平台、拉机器人进群</h3>
+              <p>用配置向导接上平台，选好试点群、设好群负责人和验收人；拿一件真事在群里走一遍。</p>
+            </li>
+            <li>
+              <span class="num">第 1–7 天</span>
+              <h3>看识别准不准，把跟进用起来</h3>
+              <p>群负责人每天点两次确认；到期提醒、超时升级开始起作用。第 7 天一起看看板复盘。</p>
+            </li>
+            <li>
+              <span class="num">第 8–14 天</span>
+              <h3>看经验能不能复用</h3>
+              <p>结案的单变成经验，同类问题再出现时卡片上给出以前的做法。第 14 天复盘，决定要不要继续。</p>
+            </li>
+          </ol>
+          <div class="pilot-foot">
+            <div>
+              <h3>开始前要备好</h3>
+              <ul class="needs">
+                <li>2–4 个内部工作群，有上下游关系的两个群一起放进来更好</li>
+                <li>每个群一个愿意带头的群负责人（班长、主管），前几天靠他点确认</li>
+                <li>一台能连到办公平台和模型服务的服务器</li>
+                <li>企业飞书、钉钉或企业微信的管理员，建应用、开权限</li>
+              </ul>
+            </div>
+            <div>
+              <h3>怎么联系</h3>
+              <p class="note">Collie 还没有在真实企业里完整跑过，第一批试点同时也是第一次联调，后台配置我们一起走通。</p>
+              <div class="cta">
+                <a class="btn btn-ink" href="https://github.com/ChenJiangxi/CollieAi/issues/new">在 GitHub 提试点申请 <span class="arrow" aria-hidden="true">→</span></a>
+                <a class="btn btn-line" href="https://github.com/ChenJiangxi/CollieAi/blob/main/docs/PILOT.md">读试点手册</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <div class="wrap">
+        <p>Collie · 本页截图来自演示模式，群、人员和数据都是模拟的，不是真实客户。</p>
+        <nav aria-label="页脚链接">
+          <a href="https://github.com/ChenJiangxi/CollieAi">GitHub</a>
+          <a href="https://github.com/ChenJiangxi/CollieAi/blob/main/docs/SETUP.md">部署文档</a>
+          <a href="https://github.com/ChenJiangxi/CollieAi/blob/main/docs/FEATURES.md">功能说明</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>
