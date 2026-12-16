@@ -716,6 +716,8 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS messages_sender ON messages(sender_open_id, created_at)",
     # 看板工单页的负责人筛选：只读索引就能列出有哪些负责人
     "CREATE INDEX IF NOT EXISTS tickets_chat_assignee ON tickets(chat_id, assignee_open_id)",
+    # 手机工作台「我提的」：按提出人找
+    "CREATE INDEX IF NOT EXISTS tickets_reporter ON tickets(reporter_open_id, status)",
     "CREATE INDEX IF NOT EXISTS experience_uses_ticket ON experience_uses(ticket_id)",
     "CREATE INDEX IF NOT EXISTS experiences_chat ON experiences(chat_id, created_at)",
     # 每天小结一个助手一个群一行、没按规矩做的提醒：一年下来几十万行，看板和小结按群查

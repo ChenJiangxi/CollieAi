@@ -704,6 +704,8 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 
 演示模式（`python -m app.sim`）里打开 `/m`（演示页左上角「手机 ↗」），登录页列出演示里所有人，选一个就进去；用手机看可以开浏览器的手机尺寸。
 
+工作台里能看什么、能办什么见 [FEATURES.md「员工手机工作台」](FEATURES.md#员工手机工作台)。看到的范围和私聊 Collie 一样（自己在的群的单，派给自己、协办、自己提的单），另外加上等自己验收、会签的单和代理的单；验收、会签、审批、撤单的权限和在群里点按钮一样，在服务端判断。
+
 ## 业务数据与风险监控配置
 
 在 `DATASOURCES_FILE`（默认 `data/datasources.json`）里写数据源和监控规则，格式见 `app/datasources.py` 开头的说明。监控查出风险时由哪个岗位助手发，写在这条监控的 `agent` 里（`plan`、`material` 这类助手的 key），不写就按监控名字归，见上面「岗位助手」的巡检。支持 SQLite、PostgreSQL、MySQL；后两种要另装 `asyncpg` 或 `aiomysql`。带密码的连接串放进环境变量，用 `dsn_env` 指定变量名。外部群（有企业外的人）不在 `"chats": "*"` 的范围里，要查必须把群 ID 单独写进 `chats`；全局管理员在外部群里也一样。
@@ -753,7 +755,7 @@ LLM_API_KEY=你的模型密钥 .venv/bin/python -m app.sim --reset  # 清空演�
 | `app/onboarding.py` / `app/mentoring.py` / `app/digest.py` | 新人入门；带教；早间待办与组织体检私信 |
 | `app/privacy.py` | 外部群与模型输入脱敏 |
 | `app/admin/` | 管理者看板：`auth.py` 飞书登录，`api.py` 总览统计，`pages.py` 工单查询和群设置，`collab.py` 协作页（待审批、待会签、代理中、每个人手上的活），`persons.py` 人员页（每个人的各平台账号、角色、手上的活、擅长什么，合并、拆开身份），`agents.py` 岗位助手页（各助手的工作量、建议被采纳的比例、会商次数，改、停用、加自定义助手，勾选巡检，看整理的知识和最近说过的话，试试归属），`knowledge.py` 经验、标准做法、规矩的管理，`export.py` 工单和知识导出 CSV，`static/` 页面和共用样式 |
-| `app/mobile/` | 员工手机工作台 `/m`：`__init__.py` 会话（复用看板的签名，用途 "m"）、登录后回到哪（只认 `/m` 下面的路径），`auth.py` 三个平台的免登（飞书网页授权、钉钉 JSAPI 免登码、企业微信网页授权）和演示里选人登录，`web.py` 页面和接口，`static/` 页面和样式 |
+| `app/mobile/` | 员工手机工作台 `/m`：`__init__.py` 会话（复用看板的签名，用途 "m"）、登录后回到哪（只认 `/m` 下面的路径），`auth.py` 三个平台的免登（飞书网页授权、钉钉 JSAPI 免登码、企业微信网页授权）和演示里选人登录，`web.py` 页面和「我」，`todo.py` 待办、我提的和每张单上的操作（一律调现有的工单、会签、审批函数），`static/` 页面和样式 |
 | `app/reach.py` | 跨平台找人：这个人在群所在平台上有没有账号（`remote`）、群里 @ 他的文字私信转告到他常用的平台（`forward`，`channels.send_text`/`reply_text` 自动调）、派给他时私信工单卡片（`send_ticket`） |
 | `app/sim/` | 本地演示模式（假飞书、剧本、模拟业务库；`platforms.py` 是演示里的钉钉、企业微信：正式渠道代码，平台接口换成演示表） |
 | `app/doctor/` | 体检（`python -m app.doctor`）：逐项检查配置、模型、飞书凭据和权限；配了钉钉时查钉钉凭据、Stream 和接口权限；配了企业微信时查长连接或回调地址、自建应用权限。`report.py` 结果，`basic.py` 配置、数据库、身份、备份、业务数据、服务，`llm_check.py`、`feishu_check.py`、`ding_check.py`、`wecom_check.py`、`agents_check.py` 各一节，`cli.py` 命令入口 |

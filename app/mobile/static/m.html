@@ -12,12 +12,21 @@
 <header class="top"><b id="brand">Collie</b><span class="grow"></span><span class="who" id="who"></span></header>
 <main id="view"><p class="empty">加载中…</p></main>
 <nav class="tabbar" id="tabs" aria-label="工作台" hidden></nav>
+<dialog class="sheet" id="sheet" aria-labelledby="sheet-h"></dialog>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <script>
 "use strict";
 // 手机工作台（app/mobile）：一个页面，#/视图名 切换。每个视图 {key, label, icon, render(el)}，两个以上才显示底部标签栏。
+// 待办、我提的（todo.py）：每张单上的按钮照接口给的 actions 画，点了弹出底部的表单，提交给 /m/api/…/act；
+// 权限都在服务端查，这里只管显示。
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 let ME = null;
+let COUNT = 0;  // 待办件数（底部「待办」上的数字）
+let DONE = 0;   // 我提的：0 进行中，1 已结束
+let NOW = "";   // 服务器现在的时间（datetime-local 的格式），延后选时间的下限
+let ITEMS = new Map();  // 现在显示的列表里的单和审批：按钮上的 data-k -> 那一条
+let SEQ = 0;  // 每次切换、刷新加一：慢的旧请求晚回来时不覆盖新的视图
 
 function toLogin() {
   location.replace("/m/login?next=" + encodeURIComponent(location.pathname + location.search + location.hash));
@@ -37,12 +46,290 @@ async function api(path, opts = {}) {
 }
 
 const ICONS = {
+  todo: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6h10M10 12h10M10 18h10"/><path d="M3.5 6.2l1.6 1.6L8 5M3.5 12.2l1.6 1.6L8 11M3.5 18.2l1.6 1.6L8 17"/></svg>',
+  mine: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h11l-2.2 4L16 12H5"/></svg>',
   me: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>',
 };
 
 const VIEWS = [
+  {key: "todo", label: "待办", icon: ICONS.todo, render: renderTodo},
+  {key: "mine", label: "我提的", icon: ICONS.mine, render: renderMine},
   {key: "me", label: "我", icon: ICONS.me, render: renderMe},
 ];
+
+// ---------- 列表 ----------
+
+const LABEL = {
+  resolve: "处理完了", note: "记进展", snooze: "延后", transfer: "转交", accept: "验收通过", reject: "退回",
+  sign: "签字", sign_no: "不同意", ap_ok: "同意", ap_no: "驳回", confirm: "确认建单", drop: "撤单",
+};
+const PRIMARY = new Set(["resolve", "accept", "sign", "ap_ok", "confirm"]);
+const SEP = '<span class="sep" aria-hidden="true">·</span>';
+
+function where(it) {
+  return esc(it.chat) + (ME.platforms.length > 1 ? `<span class="pf">${esc(it.platform)}</span>` : "");
+}
+
+function buttons(it) {
+  const out = [];
+  for (const a of it.actions) {
+    if (a === "sign" && it.roles && it.roles.length > 1) {  // 一个人担任几个角色：分开签
+      it.roles.forEach(r => out.push(`<button type="button" class="primary" data-k="${esc(it.key)}" data-a="sign" data-r="${esc(r)}">签 ${esc(r)}</button>`));
+      continue;
+    }
+    const label = a === "drop" && it.state === "draft" ? "不建单" : LABEL[a];
+    out.push(`<button type="button"${PRIMARY.has(a) ? ' class="primary"' : ""} data-k="${esc(it.key)}" data-a="${a}">${esc(label)}</button>`);
+  }
+  return out.length ? `<div class="acts">${out.join("")}</div>` : "";
+}
+
+function ticketHTML(it, sec, withStatus, items) {
+  it.key = "t" + it.id; it.sec = sec;
+  items.set(it.key, it);
+  const m = [where(it)];
+  if (it.for) m.push("代 " + esc(it.for));
+  else if (sec !== "mine" && it.assignee) m.push("负责人 " + esc(it.assignee));
+  else if (sec === "reported" && !it.assignee && ["draft", "open"].includes(it.state)) m.push("还没定负责人");
+  if (it.roles) m.push("签 " + esc(it.roles.join("、")));
+  if (it.roles_left) m.push("等 " + esc(it.roles_left.join("、")) + " 会签");
+  if (it.late) m.push(`<b class="red">${esc(it.late)}</b>`);
+  else if (it.due && ["draft", "open"].includes(it.state)) m.push("截止 " + esc(it.due));
+  if (it.waited) m.push("处理完 " + esc(it.waited));
+  if (it.ended) m.push(esc(it.ended));
+  return `<li class="it${it.late ? " late" : ""}">
+    <div class="it-top"><span class="code">${esc(it.code)}</span>${it.priority === "高" ? '<span class="pri">高</span>' : ""}
+      ${withStatus ? `<span class="st st-${esc(it.state)}">${esc(it.status)}</span>` : ""}</div>
+    <p class="it-title">${esc(it.title)}</p>
+    <p class="meta">${m.join(SEP)}</p>
+    ${it.result && ["resolved", "signing", "closed"].includes(it.state) ? `<p class="box">${esc(it.result)}</p>` : ""}
+    ${buttons(it)}
+  </li>`;
+}
+
+function approvalHTML(it, items) {
+  it.key = "a" + it.id;
+  items.set(it.key, it);
+  const m = [where(it)];
+  if (it.requester) m.push(esc(it.requester) + " 申请");
+  m.push("你批 " + esc(it.role));
+  m.push("等了 " + esc(it.waited));
+  return `<li class="it">
+    <div class="it-top"><span class="code">${esc(it.code)}</span><span class="kind">${esc(it.type)}</span>
+      ${it.ticket ? `<span class="code">关联 ${esc(it.ticket)}</span>` : ""}</div>
+    <p class="it-title">${esc(it.title)}</p>
+    ${it.change ? `<p class="line">${esc(it.change)}</p>` : ""}
+    ${it.detail ? `<p class="line muted">${esc(it.detail)}</p>` : ""}
+    <p class="meta">${m.join(SEP)}</p>
+    ${it.done.length ? `<p class="line muted">已同意：${esc(it.done.join("；"))}</p>` : ""}
+    ${buttons(it)}
+  </li>`;
+}
+
+async function renderTodo(el, items) {
+  const d = await api("/m/api/todo");
+  COUNT = d.count;
+  NOW = d.now;
+  paintTabs();
+  const secs = d.sections.filter(s => s.items.length);
+  let html = d.leave ? `<p class="note">${esc(d.leave)}</p>` : "";
+  if (!d.count) html += '<p class="blank">没有要你处理的事</p>';
+  for (const s of secs) {
+    const rows = s.items.map(it => it.kind === "approval" ? approvalHTML(it, items) : ticketHTML(it, s.key, false, items)).join("");
+    html += `<section aria-labelledby="h-${s.key}"><h2 class="sec-h" id="h-${s.key}">${esc(s.title)}<span>${s.items.length}</span></h2>
+      <ul class="items">${rows}</ul></section>`;
+  }
+  el.innerHTML = html;
+}
+
+async function renderMine(el, items) {
+  const d = await api("/m/api/reported?done=" + DONE);
+  NOW = d.now;
+  el.innerHTML = `<div class="seg">${["进行中", "已结束"].map((x, i) =>
+      `<button type="button" data-done="${i}" aria-pressed="${DONE === i}">${x}</button>`).join("")}</div>` +
+    (d.items.length ? `<ul class="items">${d.items.map(it => ticketHTML(it, "reported", true, items)).join("")}</ul>`
+      : `<p class="blank">${DONE ? "还没有结束的单" : "没有进行中的单"}</p>`);
+  el.querySelectorAll("[data-done]").forEach(b => b.addEventListener("click", () => {
+    DONE = +b.dataset.done;
+    show(true);
+  }));
+}
+
+// ---------- 操作：底部弹出的表单 ----------
+
+function field(name, label, opts = {}) {
+  const attrs = `name="${name}" maxlength="${opts.max || 200}"${opts.required ? " required" : ""}` +
+    (opts.placeholder ? ` placeholder="${esc(opts.placeholder)}"` : "");
+  const input = opts.line ? `<input type="text" ${attrs}>` : `<textarea rows="${opts.rows || 3}" ${attrs}></textarea>`;
+  return `<label class="f"><span>${esc(label)}</span>${input}</label>`;
+}
+
+function text(fd, k = "text") { return String(fd.get(k) || "").trim(); }
+
+function postTicket(it, body) {
+  return api(`/m/api/tickets/${it.id}/act`, {method: "POST", body});
+}
+
+function postApproval(it, ok, comment) {
+  return api(`/m/api/approvals/${it.id}/act`, {method: "POST", body: {action: ok ? "ok" : "no", comment, step: it.step}});
+}
+
+// 每种操作的表单：title、submit、body（表单内容）、send(FormData) 交给服务端，danger 是退回、驳回这类
+function formFor(it, a, role) {
+  switch (a) {
+    case "resolve": return {title: "处理完了", submit: "标记处理完",
+      body: field("text", "怎么处理的", {max: 500, placeholder: "做了什么、结果怎样，会记进经验库"}) +
+        field("cause", "原因（选填）", {line: true}),
+      send: fd => postTicket(it, {action: "resolve", text: text(fd), cause: text(fd, "cause")})};
+    case "note": return {title: "记进展", submit: "记下",
+      body: field("text", "进展", {required: true, placeholder: "现在做到哪一步了"}),
+      send: fd => {
+        if (!text(fd)) throw new Error("写一句进展");
+        return postTicket(it, {action: "note", text: text(fd)});
+      }};
+    case "snooze": return {title: "延后", submit: "延后",
+      body: `<fieldset class="opts"><legend>延到什么时候</legend>
+        <label class="opt"><input type="radio" name="preset" value="1h" checked><span>1 小时后<small>到 ${esc(it.snooze["1h"])}</small></span></label>
+        <label class="opt"><input type="radio" name="preset" value="morning"><span>早上 9 点<small>到 ${esc(it.snooze.morning)}</small></span></label>
+        <label class="opt"><input type="radio" name="preset" value=""><span>选个时间</span></label>
+        <input type="datetime-local" name="until" aria-label="延到" min="${esc(NOW)}"></fieldset>`,
+      open: f => f.elements.until.addEventListener("input", () => { f.querySelector('[name=preset][value=""]').checked = true; }),
+      send: fd => {
+        const preset = fd.get("preset") || "";
+        if (!preset && !fd.get("until")) throw new Error("选一个时间");
+        return postTicket(it, {action: "snooze", preset, until: String(fd.get("until") || "").replace("T", " ")});
+      }};
+    case "transfer": return {title: "转交", submit: "转交",
+      body: `<input type="search" class="search" placeholder="按名字找" aria-label="按名字找">
+        <div class="opts pick" role="radiogroup" aria-label="转给谁"><p class="empty">加载中…</p></div>
+        ${it.sec === "mine" ? '<label class="chk"><input type="checkbox" name="keep">我继续协办</label>' : ""}
+        ${field("text", "说明（选填）", {max: 120, rows: 2, placeholder: "会写在群里的更新卡片上"})}`,
+      open: async f => {
+        const box = f.querySelector(".pick");
+        try {
+          const d = await api(`/m/api/tickets/${it.id}/people`);
+          box.innerHTML = d.people.length ? d.people.map(p => `<label class="opt" data-name="${esc(p.name)}">
+              <input type="radio" name="to" value="${esc(p.id)}"><span>${esc(p.name)}${p.me ? "（我）" : ""}</span></label>`).join("")
+            : '<p class="empty">这个群里没有别的人</p>';
+        } catch (e) {
+          box.innerHTML = `<p class="err">${esc(e.message)}</p>`;
+        }
+        f.querySelector(".search").addEventListener("input", e => {
+          const q = e.target.value.trim();
+          box.querySelectorAll(".opt").forEach(o => { o.hidden = !!q && !o.dataset.name.includes(q); });
+        });
+      },
+      send: fd => {
+        if (!fd.get("to")) throw new Error("选一个人");
+        return postTicket(it, {action: "transfer", to: fd.get("to"), keep: fd.get("keep") === "on", text: text(fd)});
+      }};
+    case "accept": return {title: "验收通过", submit: "验收通过",
+      body: field("text", "验收意见（选填）", {rows: 2}),
+      send: fd => postTicket(it, {action: "accept", text: text(fd)})};
+    case "reject": return {title: "退回重做", submit: "退回", danger: true,
+      body: field("text", "退回原因", {placeholder: "哪里还不行，会发到群里"}),
+      send: fd => postTicket(it, {action: "reject", text: text(fd)})};
+    case "sign": return {title: "签字" + (role || it.roles.length === 1 ? `（${role || it.roles[0]}）` : ""), submit: "签字",
+      body: field("text", "签字意见（选填）", {rows: 2}),
+      send: fd => postTicket(it, {action: "sign", role, text: text(fd)})};
+    case "sign_no": return {title: "会签不同意", submit: "不同意，退回处理中", danger: true,
+      body: field("text", "不同意的原因", {placeholder: "会发到群里"}),
+      send: fd => postTicket(it, {action: "sign_no", text: text(fd)})};
+    case "ap_ok": return {title: `同意（${it.role}）`, submit: "同意",
+      body: field("text", "意见（选填）", {rows: 2}),
+      send: fd => postApproval(it, true, text(fd))};
+    case "ap_no": return {title: `驳回（${it.role}）`, submit: "驳回", danger: true,
+      body: field("text", "驳回原因", {placeholder: "会写在审批卡上"}),
+      send: fd => postApproval(it, false, text(fd))};
+    case "drop": {
+      const draft = it.state === "draft";
+      return {title: draft ? "不建单" : "撤单", submit: draft ? "不建单" : "撤单", danger: true,
+        body: field("text", "原因（选填）", {rows: 2}),
+        send: fd => postTicket(it, {action: "drop", text: text(fd)})};
+    }
+  }
+  return null;
+}
+
+
+function openSheet(it, form) {
+  const d = $("sheet");
+  const opener = document.activeElement;
+  d.innerHTML = `<form novalidate>
+      <h2 id="sheet-h">${esc(form.title)}</h2>
+      <p class="sheet-sub">${esc(it.code)} ${esc(it.title)}</p>
+      <div class="sheet-b">${form.body}</div>
+      <p class="err" hidden></p>
+      <div class="sheet-acts"><button type="button" class="btn" data-x>取消</button>
+        <button type="submit" class="btn ${form.danger ? "danger" : "primary"}">${esc(form.submit)}</button></div>
+    </form>`;
+  const f = d.querySelector("form");
+  const err = f.querySelector(".err");
+  const go = f.querySelector("[type=submit]");
+  f.querySelector("[data-x]").addEventListener("click", () => d.close());
+  d.onclose = () => {
+    d.innerHTML = "";
+    if (opener && document.contains(opener)) opener.focus();
+  };
+  f.addEventListener("submit", async e => {
+    e.preventDefault();
+    if (go.disabled) return;
+    err.hidden = true;
+    go.disabled = true;
+    const label = go.textContent;
+    go.textContent = "提交中…";
+    let sent = false;  // 表单没填对（还没发出去）时不用刷新列表
+    try {
+      const p = form.send(new FormData(f));
+      sent = true;
+      const r = await p;
+      if (!r.ok) throw new Error(r.msg || "没办成");
+      d.close();
+      toast(r.msg);
+      show(true);
+    } catch (x) {
+      err.textContent = x.message;
+      err.hidden = false;
+      go.disabled = false;
+      go.textContent = label;
+      if (sent) show(true);  // 多半是列表旧了（别人刚办了）：后面的列表刷新成现在的样子
+    }
+  });
+  d.showModal();
+  if (form.open) form.open(f);
+}
+
+function toast(msg, bad = false) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.toggle("bad", bad);
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { t.hidden = true; }, 3500);
+}
+
+async function onAction(e) {
+  const b = e.target.closest("button[data-a]");
+  const it = b && ITEMS.get(b.dataset.k);
+  if (!it) return;
+  const a = b.dataset.a;
+  if (a === "confirm") {  // 确认建单不用填什么，点了就办
+    b.disabled = true;
+    try {
+      const r = await postTicket(it, {action: "confirm"});
+      toast(r.msg, !r.ok);
+      if (r.ok) show(true);
+    } catch (x) {
+      toast(x.message, true);
+    } finally {
+      b.disabled = false;
+    }
+    return;
+  }
+  const form = formFor(it, a, b.dataset.r || "");
+  if (form) openSheet(it, form);
+}
+
+// ---------- 我 ----------
 
 async function renderMe(el) {
   const me = ME;
@@ -60,32 +347,50 @@ async function renderMe(el) {
       ${missing ? `<p class="hint">在别的平台也用 ${esc(me.bot)} 的话，在那边对 ${esc(me.bot)} 说「绑定账号」，两边的账号就算同一个人。</p>` : ""}
     </section>
     <button class="btn" type="button" id="logout">${me.sim ? "换个人" : "退出登录"}</button>`;
-  $("logout").addEventListener("click", async e => {
+  el.querySelector("#logout").addEventListener("click", async e => {
     e.currentTarget.disabled = true;
     try { await api("/m/api/logout", {method: "POST"}); } catch (_) { /* 退不退得掉都回登录页 */ }
     location.replace("/m/login?out=1");
   });
 }
 
+// ---------- 框架 ----------
+
 function current() {
   const key = (location.hash.match(/^#\/([\w-]+)/) || [])[1];
   return VIEWS.find(v => v.key === key) || VIEWS[0];
 }
 
-async function show() {
+function paintTabs() {
   const v = current();
   const tabs = $("tabs");
   tabs.hidden = VIEWS.length < 2;
   document.body.classList.toggle("has-tabs", !tabs.hidden);
-  tabs.innerHTML = VIEWS.map(x => `<a href="#/${x.key}"${x === v ? ' aria-current="page"' : ""}>${x.icon}<span>${esc(x.label)}</span></a>`).join("");
+  tabs.innerHTML = VIEWS.map(x => `<a href="#/${x.key}"${x === v ? ' aria-current="page"' : ""}>${x.icon}<span>${esc(x.label)}</span>` +
+    (x.key === "todo" && COUNT ? `<i class="badge">${COUNT > 99 ? "99+" : COUNT}</i>` : "") + "</a>").join("");
+}
+
+// quiet：办完一件事、切回前台时原地刷新，不先清空成「加载中」（不跳动、不丢滚动位置）。
+// 先画在一个没挂上的盒子里，画完还是最新的那次才换上去：连点标签、旧请求晚回来都不会盖掉现在的视图和按钮数据
+async function show(quiet = false) {
+  const v = current();
+  const seq = ++SEQ;
+  paintTabs();
   document.title = `${v.label} · ${ME.bot}`;
   const el = $("view");
-  el.innerHTML = '<p class="empty">加载中…</p>';
+  if (!quiet) el.innerHTML = '<p class="empty">加载中…</p>';
+  const box = document.createElement("div");
+  const items = new Map();
   try {
-    await v.render(el);
+    await v.render(box, items);
+    if (seq !== SEQ) return;
+    ITEMS = items;
+    el.replaceChildren(...box.childNodes);
   } catch (e) {
+    if (seq !== SEQ) return;
+    if (quiet && el.children.length) { toast(e.message, true); return; }
     el.innerHTML = `<p class="err">${esc(e.message)}</p><button class="btn" type="button" id="again">重试</button>`;
-    $("again").addEventListener("click", show);
+    $("again").addEventListener("click", () => show());
   }
 }
 
@@ -99,7 +404,12 @@ async function boot() {
   }
   $("brand").textContent = ME.bot;
   $("who").textContent = ME.name;
-  window.addEventListener("hashchange", show);
+  $("view").addEventListener("click", onAction);
+  $("sheet").addEventListener("click", e => { if (e.target === $("sheet")) $("sheet").close(); });  // 点遮罩关掉
+  window.addEventListener("hashchange", () => show());
+  document.addEventListener("visibilitychange", () => {  // 从群里回到工作台：刷新一下
+    if (!document.hidden && !$("sheet").open) show(true);
+  });
   show();
 }
 boot();
