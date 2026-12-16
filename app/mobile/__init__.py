@@ -22,7 +22,9 @@ from urllib.parse import quote, unquote
 from fastapi import HTTPException, Request
 from fastapi.responses import RedirectResponse
 
-from ..admin import auth
+# 起别名：包里的名字 auth 要留给子模块 mobile/auth.py。写成 auth 的话，webhook 里 from .mobile import auth
+# 拿到的是看板的登录模块，手机工作台的登录路由挂不上（/m/login 404）
+from ..admin import auth as admin_auth
 from ..config import get_settings
 
 COOKIE = "collie_m"
@@ -53,7 +55,7 @@ def login_url(request: Request) -> str:
 
 
 def session(request: Request) -> dict | None:
-    user = auth.verify(request.cookies.get(COOKIE), aud=AUD)
+    user = admin_auth.verify(request.cookies.get(COOKIE), aud=AUD)
     return user if user and user.get("uid") else None
 
 
@@ -66,7 +68,7 @@ async def current(request: Request) -> dict:
 
 
 def set_session(resp, request: Request, uid: str, name: str, via: str) -> None:
-    resp.set_cookie(COOKIE, auth.sign({"uid": uid, "name": name, "via": via, "exp": int(time.time()) + TTL}, aud=AUD),
+    resp.set_cookie(COOKIE, admin_auth.sign({"uid": uid, "name": name, "via": via, "exp": int(time.time()) + TTL}, aud=AUD),
                     max_age=TTL, httponly=True, samesite="lax", path="/m", secure=https(request))
 
 

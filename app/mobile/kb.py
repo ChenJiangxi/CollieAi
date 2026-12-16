@@ -41,6 +41,12 @@ async def search(request: Request, q: str = "") -> dict:
                                  f"ORDER BY approved_at IS NULL, approved_at DESC, id DESC LIMIT {BROWSE}", sp)
         rules = await db.fetchall(f"SELECT * FROM decisions WHERE status='active'{scope} ORDER BY id DESC LIMIT {BROWSE}", sp)
         exps, paras = [], []
+    return {"q": q, **await present(stds, exps, rules, paras)}
+
+
+async def present(stds: list[dict], exps: list[dict], rules: list[dict], paras: list[dict]) -> dict:
+    """查出来的标准做法、经验、规矩、文档段落整理成页面要的样子（设备档案页 equipment.py 也用）。"""
+    out: dict = {}
     chats = await todo._chat_names()
     bot = get_settings().bot_name
     s_stats = await learning.use_stats("standard", [s["id"] for s in stds])

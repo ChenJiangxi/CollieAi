@@ -39,7 +39,7 @@ from .config import get_settings
 
 app = FastAPI(title="collieAi", docs_url=None, redoc_url=None)
 
-from .admin import agents as admin_agents, api as admin_api, auth as admin_auth, collab as admin_collab, export as admin_export, knowledge as admin_knowledge, pages as admin_pages, persons as admin_persons  # noqa: E402  管理者看板 /admin
+from .admin import agents as admin_agents, api as admin_api, auth as admin_auth, collab as admin_collab, equipment as admin_equipment, export as admin_export, knowledge as admin_knowledge, pages as admin_pages, persons as admin_persons  # noqa: E402  管理者看板 /admin
 
 app.include_router(admin_auth.router)
 app.include_router(admin_api.router)
@@ -49,11 +49,12 @@ app.include_router(admin_collab.router)
 app.include_router(admin_agents.router)
 app.include_router(admin_export.router)
 app.include_router(admin_persons.router)
+app.include_router(admin_equipment.router)
 from .setup import web as setup_web  # noqa: E402  配置向导 /setup
 
 app.include_router(setup_web.router)
-from .mobile import (auth as mobile_auth, detail as mobile_detail, kb as mobile_kb, report as mobile_report,  # noqa: E402
-                     todo as mobile_todo, web as mobile_web)  # 员工手机工作台 /m
+from .mobile import (auth as mobile_auth, detail as mobile_detail, equipment as mobile_equipment, kb as mobile_kb,  # noqa: E402
+                     report as mobile_report, todo as mobile_todo, web as mobile_web)  # 员工手机工作台 /m
 
 app.include_router(mobile_auth.router)
 app.include_router(mobile_web.router)
@@ -61,6 +62,7 @@ app.include_router(mobile_todo.router)
 app.include_router(mobile_detail.router)
 app.include_router(mobile_report.router)
 app.include_router(mobile_kb.router)
+app.include_router(mobile_equipment.router)
 
 
 _UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}

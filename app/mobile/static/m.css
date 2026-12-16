@@ -172,6 +172,15 @@ details .facts, details .meta, details .plain, details .line { margin-top: 6px; 
 .dev.other { border-style: dashed; }
 .dev:active { background: var(--hover); }
 
+/* 设备档案 */
+.refs a.it-title { font-size: 15px; margin: 0 0 2px; }
+.refs a.it-title .code { color: var(--ink-3); font-weight: 400; font-size: 13px; }
+.qr { text-align: center; }
+.qr h2 { text-align: left; }
+.qr-img { width: 168px; margin: 4px auto 0; }
+.qr-img svg { display: block; width: 100%; height: auto; }
+.qr .hint { margin-top: 4px; }
+
 /* 知识速查 */
 .searchbar input { width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 10px; padding: 0 14px; font-size: 16px;
   background: var(--panel); color: var(--ink); }

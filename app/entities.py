@@ -26,6 +26,19 @@ async def all_of(kind: str) -> list[dict]:
     return await db.fetchall("SELECT * FROM entities WHERE kind=? ORDER BY name", (kind,))
 
 
+async def by_id(eid: int) -> dict | None:
+    """按编号找档案。设备上贴的二维码印的是编号：合并时被并掉的那条记下了并到哪（kv entity_moved:编号），跟过去。"""
+    for _ in range(10):  # 合并过几次的一路跟下去；记录坏了成环也不会一直转
+        e = await db.fetchone("SELECT * FROM entities WHERE id=?", (eid,))
+        if e:
+            return e
+        to = await db.kv_get(f"entity_moved:{eid}")
+        if not isinstance(to, int):
+            return None
+        eid = to
+    return None
+
+
 SHORT_NAME_KINDS = ("客户", "项目", "供应商")  # 只有这几类允许用简称；设备、件号的简称容易认错
 AREA = re.compile(r"(线|车间|工段)$")  # 整条线、整个车间：文字比它多出一截时，说的是这条线上的某台设备
 
@@ -115,6 +128,7 @@ async def merge(kind: str, keep: str, other: str) -> tuple[bool, str]:
     if b:
         names |= set(_names(b))
         await db.execute("DELETE FROM entities WHERE id=?", (b["id"],))
+        await db.kv_set(f"entity_moved:{b['id']}", a["id"])  # 贴出去的二维码标签印着旧编号，扫了要打开合并后的这条
     names.discard(a["name"])
     await db.execute("UPDATE entities SET aliases=? WHERE id=?", (json.dumps(sorted(names), ensure_ascii=False), a["id"]))
     field = {"设备": "equipment", "件号": "part"}.get(kind)

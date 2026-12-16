@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设备 · 管理者看板 · Collie</title>
+<link rel="stylesheet" href="/admin/assets/base.css">
+<style>
+  .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .filters input[type="search"] { flex: 1; min-width: 220px; }
+  .picked { font-size: 13px; color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .btn.big { padding: 5px 16px; font-size: 13px; }
+  td.ck, th.ck { width: 28px; padding-right: 4px; }
+  td.ck input, th.ck input { width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--ink); }
+  td .nm { font-weight: 600; overflow-wrap: anywhere; }
+  td .aka { font-size: 12px; color: var(--ink-3); }
+  td.n.hot { color: var(--red); font-weight: 600; }
+  tr.on td { background: #f7f8fa; }
+  .more { font-size: 12px; color: var(--ink-3); margin-top: 10px; }
+  @media (max-width: 760px) { .hide-s { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <b>管理者看板</b>
+    <nav class="tabs" aria-label="看板页面"><a href="/admin">总览</a><a href="/admin/tickets">工单</a><a href="/admin/collab">协作</a><a href="/admin/knowledge">知识</a><a href="/admin/equipment" aria-current="page">设备</a><a href="/admin/agents">岗位助手</a><a href="/admin/people">人员</a><a href="/admin/chats">群设置</a></nav>
+    <span class="grow"></span>
+    <span class="who" id="who"></span>
+  </div>
+</header>
+<main>
+  <section class="filters" aria-label="筛选和打印">
+    <select id="f-chat" aria-label="群"><option value="">全部群</option></select>
+    <input type="search" id="f-q" placeholder="设备名字或别名" aria-label="搜设备">
+    <span class="picked" id="picked" aria-live="polite"></span>
+    <button class="btn" id="clear" hidden>清空</button>
+    <button class="btn primary big" id="print" disabled>打印二维码标签</button>
+  </section>
+  <section id="list" aria-live="polite"><div class="empty">加载中……</div></section>
+</main>
+
+<script>
+// 设备档案列表（admin/equipment.py）：勾选后打开打印页，每台一张二维码标签，扫码打开手机工作台里这台设备的档案。
+// 勾选在换群、搜索时保留，打印页按勾选的先后排。
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const params = new URLSearchParams(location.search);
+const state = { chat: params.get("chat") || "", q: params.get("q") || "" };
+const picked = new Map();  // 编号 -> 名字
+let filled = false, items = [], maxLabels = 210, seq = 0;
+
+async function call(url) {
+  const r = await fetch(url);
+  if (r.status === 401) { location.href = "/admin/login"; throw new Error("没登录"); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || "加载失败");
+  return data;
+}
+
+function paintPicked() {
+  const n = picked.size;
+  $("#picked").textContent = n ? `已选 ${n} 台` + (n > maxLabels ? `（一次最多打 ${maxLabels} 张）` : "") : "";
+  $("#clear").hidden = !n;
+  $("#print").disabled = !n || n > maxLabels;
+  const all = $("#all");
+  if (all) {
+    const on = items.filter((x) => picked.has(x.id)).length;
+    all.checked = !!items.length && on === items.length;
+    all.indeterminate = on > 0 && on < items.length;
+  }
+}
+
+async function load() {
+  const p = new URLSearchParams();
+  for (const k of ["chat", "q"]) if (state[k]) p.set(k, state[k]);
+  history.replaceState(null, "", "/admin/equipment" + (p.toString() ? "?" + p : ""));
+  const n = ++seq;
+  let d;
+  try { d = await call(`/admin/api/equipment?${p}`); }
+  catch (e) { if (n === seq) $("#list").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  if (n !== seq) return;
+  $("#who").innerHTML = `${esc(d.user.name)} · ${d.user.role === "admin" ? "全局管理员<a href=\"/setup\">平台配置</a>" : "群负责人"}<a href="/admin/logout">退出</a>`;
+  maxLabels = d.max_labels;
+  if (!filled) {
+    $("#f-chat").insertAdjacentHTML("beforeend", d.chats.map((c) => `<option value="${esc(c.chat_id)}">${esc(c.name)}${c.external ? "（外部群）" : ""}</option>`).join(""));
+    $("#f-chat").value = state.chat; $("#f-q").value = state.q;
+    filled = true;
+  }
+  items = d.items;
+  $("#list").innerHTML = items.length ? `<table>
+      <thead><tr><th class="ck"><input type="checkbox" id="all" aria-label="全选列出的设备"></th><th>设备</th>
+        <th class="n">报过问题</th><th class="n">近 30 天</th><th class="n">正在处理</th><th class="hide-s">最近一次</th><th class="hide-s"></th></tr></thead>
+      <tbody>${items.map(row).join("")}</tbody></table>
+      ${d.total > items.length ? `<p class="more">共 ${d.total} 台，只列了前 ${items.length} 台，搜名字缩小范围</p>` : ""}`
+    : `<div class="empty">${state.q || state.chat ? "没有符合条件的设备。" : "还没有设备档案。群里报问题、告警派单时提到的设备会自动建档。"}</div>`;
+  paintPicked();
+}
+
+function row(x) {
+  return `<tr class="${picked.has(x.id) ? "on" : ""}">
+    <td class="ck"><input type="checkbox" data-id="${x.id}" aria-label="选 ${esc(x.name)}"${picked.has(x.id) ? " checked" : ""}></td>
+    <td><div class="nm">${esc(x.name)}</div>${x.aliases.length ? `<div class="aka">也叫 ${esc(x.aliases.join("、"))}</div>` : ""}</td>
+    <td class="n">${x.n || "—"}</td><td class="n">${x.recent || "—"}</td><td class="n${x.active ? " hot" : ""}">${x.active || "—"}</td>
+    <td class="num hide-s">${esc(x.latest)}</td>
+    <td class="hide-s">${x.n ? `<a href="/admin/tickets?q=${encodeURIComponent(x.name)}">看单</a>` : ""}</td>
+  </tr>`;
+}
+
+$("#list").addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.id === "all") {
+    items.forEach((x) => t.checked ? picked.set(x.id, x.name) : picked.delete(x.id));
+    $("#list").querySelectorAll("input[data-id]").forEach((b) => { b.checked = t.checked; b.closest("tr").classList.toggle("on", t.checked); });
+  } else if (t.dataset.id) {
+    const x = items.find((i) => i.id === +t.dataset.id);
+    t.checked ? picked.set(x.id, x.name) : picked.delete(x.id);
+    t.closest("tr").classList.toggle("on", t.checked);
+  }
+  paintPicked();
+});
+$("#clear").onclick = () => { picked.clear(); load(); };
+$("#print").onclick = () => window.open(`/admin/equipment/labels?ids=${[...picked.keys()].join(",")}`, "_blank");
+$("#f-chat").onchange = (e) => { state.chat = e.target.value; load(); };
+let timer;
+$("#f-q").addEventListener("input", (e) => { clearTimeout(timer); timer = setTimeout(() => { state.q = e.target.value.trim(); load(); }, 300); });
+load();
+</script>
+</body>
+</html>

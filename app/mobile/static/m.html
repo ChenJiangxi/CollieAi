@@ -17,9 +17,9 @@
 <script>
 "use strict";
 // 手机工作台（app/mobile）：一个页面，#/视图名/参数 切换。每个视图 {key, label, icon, render(el, items)}；
-// hidden 的（工单详情 #/t/编号）不进底部标签栏，keep 的（报问题）切回前台时不自动刷新（拍照回来表单不能丢）。
+// hidden 的（工单详情 #/t/编号、设备档案 #/e/编号）不进底部标签栏，keep 的（报问题）切回前台时不自动刷新（拍照回来表单不能丢）。
 // 待办、我提的（todo.py）、详情（detail.py）：每张单上的按钮照接口给的 actions 画，点了弹出底部的表单，提交给 /m/api/…/act；
-// 权限都在服务端查，这里只管显示。报问题见 report.py，知识速查见 kb.py。
+// 权限都在服务端查，这里只管显示。报问题见 report.py，知识速查见 kb.py，设备档案见 equipment.py。
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 let ME = null;
@@ -62,6 +62,7 @@ const VIEWS = [
   {key: "k", label: "知识", icon: ICONS.kb, render: renderKnowledge},
   {key: "me", label: "我", icon: ICONS.me, render: renderMe},
   {key: "t", label: "工单", render: renderDetail, hidden: true},
+  {key: "e", label: "设备", render: renderEquipment, hidden: true},
 ];
 
 function arg() {  // #/视图/参数 里的参数
@@ -392,7 +393,8 @@ async function renderDetail(el, items) {
     ${it.instructions ? `<div class="box"><b>处置要求</b><br>${esc(it.instructions)}</div>` : ""}
     ${it.result && ["resolved", "signing", "closed"].includes(it.state)
       ? `<div class="box"><b>处理结果</b><br>${esc(it.result)}${it.cause ? `<br>原因：${esc(it.cause)}` : ""}</div>` : ""}
-    ${it.info.length ? `<dl class="facts">${it.info.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : ""}
+    ${it.info.length ? `<dl class="facts">${it.info.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${k === "设备" && it.equipment_id
+      ? `<a href="#/e/${it.equipment_id}">${esc(v)}</a>` : esc(v)}</dd>`).join("")}</dl>` : ""}
     ${buttons(it)}
   </article>`);
   if (d.photos.length) html.push(`<section class="card" aria-labelledby="h-ph"><h2 id="h-ph">照片</h2><div class="shots">${d.photos.map((u, i) =>
@@ -647,14 +649,18 @@ function kbExperience(e) {
       .filter(Boolean).map(esc).join(SEP)}</p></details></li>`;
 }
 
+function kbRule(r) {
+  return `<li class="it"><p class="line"><span class="code">${esc(r.code)}</span> ${r.about ? `［${esc(r.about)}］` : ""}${esc(r.text)}</p>
+    ${r.why ? `<p class="line muted">为什么：${esc(r.why)}</p>` : ""}<p class="meta">${[r.chat, r.date].filter(Boolean).map(esc).join(SEP)}</p></li>`;
+}
+
 async function renderKnowledge(el) {
   const q = arg();
   const d = await api("/m/api/knowledge?q=" + encodeURIComponent(q));
   const secs = [
     ["标准做法", d.standards.map(kbStandard)],
     ["经验", d.experiences.map(kbExperience)],
-    ["规矩", d.rules.map(r => `<li class="it"><p class="line"><span class="code">${esc(r.code)}</span> ${r.about ? `［${esc(r.about)}］` : ""}${esc(r.text)}</p>
-      ${r.why ? `<p class="line muted">为什么：${esc(r.why)}</p>` : ""}<p class="meta">${[r.chat, r.date].filter(Boolean).map(esc).join(SEP)}</p></li>`)],
+    ["规矩", d.rules.map(kbRule)],
     ["文档", d.docs.map(x => `<li class="it"><p class="line">${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">《${esc(x.title)}》</a>`
       : `《${esc(x.title)}》`}</p><p class="line muted">${esc(x.text)}</p>${x.chat ? `<p class="meta">${esc(x.chat)}</p>` : ""}</li>`)],
   ].filter(([, rows]) => rows.length);
@@ -669,6 +675,47 @@ async function renderKnowledge(el) {
     e.target.elements.q.blur();
     location.hash = v ? "#/k/" + encodeURIComponent(v) : "#/k";
   });
+}
+
+// ---------- 设备档案（equipment.py）：#/e/编号，扫设备上贴的二维码打开 ----------
+
+async function renderEquipment(el, items) {
+  const id = parseInt(arg(), 10);
+  if (!id) throw new Error("设备档案里没有这台设备");
+  const d = await api(`/m/api/equipment/${id}`);
+  document.title = `${d.name} · ${ME.bot}`;
+  const stat = d.count ? [`报过 ${d.count} 次问题`, `近 30 天 ${d.recent} 次`] : ["还没报过问题"];
+  if (d.open.length) stat.push(`<b class="red">正在处理 ${d.open.length} 张</b>`);
+  const html = [`<button type="button" class="back" data-back>‹ 返回</button>`];
+  html.push(`<article class="card head">
+    <div class="it-top"><span class="kind">设备档案</span></div>
+    <h1 class="d-title">${esc(d.name)}</h1>
+    ${d.aliases.length ? `<p class="line muted">也叫 ${esc(d.aliases.join("、"))}</p>` : ""}
+    <p class="meta">${stat.join(SEP)}</p>
+    ${d.note ? `<p class="d-text">${esc(d.note)}</p>` : ""}
+    <div class="acts"><button type="button" class="primary" data-report="${esc(d.name)}" data-chat="${esc(d.chat)}">报这台设备的问题</button></div>
+  </article>`);
+  if (d.open.length) html.push(`<section aria-labelledby="h-eo"><h2 class="sec-h" id="h-eo">正在处理<span>${d.open.length}</span></h2>
+    <ul class="items">${d.open.map(it => ticketHTML(it, "detail", true, items)).join("")}</ul></section>`);
+  if (d.history.length) html.push(`<section class="card" aria-labelledby="h-eh"><h2 id="h-eh">以前的问题</h2><ul class="refs">${d.history.map(t =>
+    `<li><a class="it-title" href="#/t/${t.id}"><span class="code">${esc(t.code)}</span> ${esc(t.title)}</a>
+      ${t.result ? `<p class="line muted">${esc(t.result)}</p>` : ""}
+      <p class="meta">${[t.assignee, t.chat, t.date].filter(Boolean).map(esc).join(SEP)}</p></li>`).join("")}</ul></section>`);
+  if (d.experts.length) html.push(`<section class="card" aria-labelledby="h-ex"><h2 id="h-ex">谁修过</h2><ul class="list">${d.experts.map(p =>
+    `<li><span>${esc(p.name)}</span><span class="tag">${p.count} 次</span></li>`).join("")}</ul></section>`);
+  [["标准做法", d.standards.map(kbStandard)], ["经验", d.experiences.map(kbExperience)], ["规矩", d.rules.map(kbRule)]]
+    .filter(([, rows]) => rows.length)
+    .forEach(([title, rows]) => html.push(`<section><h2 class="sec-h">${title}<span>${rows.length}</span></h2><ul class="items">${rows.join("")}</ul></section>`));
+  // 二维码是服务端 segno 画的 SVG（名字已转义）
+  html.push(`<section class="card qr" aria-labelledby="h-qr"><h2 id="h-qr">这台设备的二维码</h2>
+    <div class="qr-img">${d.qr}</div><p class="hint">贴在设备上，扫码直接打开这一页</p></section>`);
+  el.innerHTML = html.join("");
+}
+
+function reportFor(b) {  // 设备档案页「报这台设备的问题」：带上设备，群先选最近报过它的那个（他不在那个群时报问题页会换成别的）
+  DRAFT.equipment = b.dataset.report;
+  if (b.dataset.chat) DRAFT.chat = b.dataset.chat;
+  location.hash = "#/new";
 }
 
 // ---------- 我 ----------
@@ -748,11 +795,14 @@ async function boot() {
   }
   $("brand").textContent = ME.bot;
   $("who").textContent = ME.name;
-  // 群里卡片上的链接是 /m?t=编号（登录跳转只带得回路径和参数，带不回 #）：换成详情视图
-  const t = new URLSearchParams(location.search).get("t");
-  history.replaceState({root: true}, "", /^\d+$/.test(t || "") ? "/m#/t/" + t : location.href);
+  // 群里卡片上的链接是 /m?t=编号、设备上贴的二维码是 /m?e=编号（登录跳转只带得回路径和参数，带不回 #）：换成对应的视图
+  const sp = new URLSearchParams(location.search);
+  const t = sp.get("t"), eq = sp.get("e");
+  history.replaceState({root: true}, "", /^\d+$/.test(t || "") ? "/m#/t/" + t : /^\d+$/.test(eq || "") ? "/m#/e/" + eq : location.href);
   $("view").addEventListener("click", e => {
+    const rb = e.target.closest("[data-report]");
     if (e.target.closest("[data-back]")) goBack();
+    else if (rb) reportFor(rb);
     else onAction(e);
   });
   $("view").addEventListener("change", onStep);

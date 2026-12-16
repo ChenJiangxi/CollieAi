@@ -27,7 +27,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from .. import agents, cards, db, decisions, identity, knowledge, people, signoff, tickets
+from .. import agents, cards, db, decisions, entities, identity, knowledge, people, signoff, tickets
 from .. import timeutil as tu
 from ..admin.pages import SOURCES, _describe, _names
 from ..config import get_settings
@@ -199,7 +199,8 @@ async def detail(tid: int, request: Request) -> dict:
               await db.fetchall("SELECT id FROM ticket_photos WHERE ticket_id=? ORDER BY id", (tid,))]
     return {"now": tu.local().strftime("%Y-%m-%dT%H:%M"),
             "ticket": {**item, "detail": t.get("detail") or "", "instructions": t.get("instructions") or "",
-                       "cause": t.get("cause") or "", "info": [[k, v] for k, v in info if v]},
+                       "cause": t.get("cause") or "", "info": [[k, v] for k, v in info if v],
+                       "equipment_id": (await entities.exact("设备", t.get("equipment") or "") or {}).get("id")},
             "photos": photos, "standards": standards, "experiences": experiences, "rules": rules,
             "own": {"code": f"E-{own['id']}", "title": own["title"]} if own else None,
             "messages": messages, "events": events}
